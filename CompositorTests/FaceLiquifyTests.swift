@@ -186,6 +186,52 @@ import Testing
         #expect(Double(changed.filter { $0 % 257 != 0 }.count) / Double(changed.count) > 0.9, "finer than 8-bit steps")
     }
 
+    /// An HDR layer's half floats are warped as they are: what moves keeps its highlights past white and its fine
+    /// values, rather than going through 8 bits.
+    @Test func hdrPixelsKeepTheirHighlights() throws {
+        let context = try DeepLayer.context(width: Self.width, height: Self.height, hdr: true)
+        let data = try #require(context.data).assumingMemoryBound(to: Float16.self)
+        let row = context.bytesPerRow / 2
+        for y in 0..<Self.height { for x in 0..<Self.width {
+            let i = y * row + x * 4
+            data[i] = Float16(4 * Double(x) / Double(Self.width)); data[i + 1] = Float16(0.5 + 0.4 * sin(Double(y) / 13))
+            data[i + 2] = Float16(0.5 + 0.4 * sin(Double(x + y) / 23)); data[i + 3] = 1
+        } }
+        let image = try #require(context.makeImage())
+        let result = try FaceLiquify.apply(Self.settings(\.eyeSize, 100), faces: [Self.face()], to: image)
+        #expect(result.bitsPerComponent == 16 && result.bitmapInfo.contains(.floatComponents))
+        let before = try #require(image.dataProvider?.data as Data?), after = try #require(result.dataProvider?.data as Data?)
+        let a = before.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)) }, b = after.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)) }
+        let changed = zip(a, b).enumerated().filter { $0.element.0 != $0.element.1 }.map { (index: $0.offset, value: Float($0.element.1)) }
+        #expect(changed.count > 1000)
+        #expect(changed.contains { $0.index % 4 == 0 && $0.value > 1.2 }, "highlights past white moved and stayed past white")
+        let offGrid = changed.filter { abs($0.value * 255 - ($0.value * 255).rounded()) > 0.05 }.count
+        #expect(Double(offGrid) / Double(changed.count) > 0.5, "finer than 8-bit steps")
+    }
+
+    /// Each face has its own sliders: the right face's eyes grow, the left face stays as it was. Last Filter on a
+    /// picture with more faces gives each the sliders of the face in its place, past the last, the last one's.
+    @Test func eachFaceHasItsOwnSettings() throws {
+        let image = try Self.photo(width: 1200, height: Self.height)
+        let faces = [Self.face(center: CGPoint(x: 300, y: 300)), Self.face(center: CGPoint(x: 900, y: 300))]
+        var settings = FaceLiquifySettings(faces: 2)
+        settings.faces[1].eyeSize = 100
+        let result = try Self.bytes(try FaceLiquify.apply(settings, faces: faces, to: image))
+        let untouched = try Self.bytes(image)
+        var left = 0, right = 0
+        for y in 0..<Self.height { for x in 0..<1200 where (0..<4).contains(where: { result[(y * 1200 + x) * 4 + $0] != untouched[(y * 1200 + x) * 4 + $0] }) {
+            if x < 600 { left += 1 } else { right += 1 }
+        } }
+        #expect(left == 0, "\(left) pixels of the left face changed")
+        #expect(right > 1000)
+        settings.selected = 1
+        #expect(settings.current.eyeSize == 100)
+        settings.selected = 0
+        #expect(settings.current.isNeutral)
+        let fitted = settings.fitted(to: 3)
+        #expect(fitted.faces.count == 3 && fitted.faces[0].isNeutral && fitted.faces[1].eyeSize == 100 && fitted.faces[2].eyeSize == 100)
+    }
+
     /// With a selection, what's outside it holds still, as Liquify's does: only the eye inside it grows.
     @Test func aSelectionHoldsTheRestStill() throws {
         let image = try Self.photo()

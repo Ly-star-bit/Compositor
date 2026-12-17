@@ -13,6 +13,8 @@ struct FilterSheet: View {
     }
 
     @State private var showsExclusions = false
+    /// Face-Aware Liquify's group of sliders on show.
+    @State private var faceGroup = FaceLiquifyGroup.eyes
     private var isCameraRaw: Bool { edit?.kind == .cameraRaw }
     /// The widest slider title in the panel, so every slider starts and ends in the same place.
     @State private var labelWidth: CGFloat = 60
@@ -561,12 +563,11 @@ struct FilterSheet: View {
     }
 
     /// The setting put back to its filter's default, as a double-click on a colored slider does.
-    /// Face-Aware Liquify's sliders for the face chosen, Photoshop's, in its groups. Closer together than the other
-    /// panels' rows, so all sixteen fit on a laptop's screen.
+    /// Face-Aware Liquify's sliders for the face chosen, Photoshop's, one group at a time: all sixteen in a column ran
+    /// past the bottom of a laptop's screen. The groups lie one over another, so changing group doesn't resize the panel.
     private var faceLiquifyControls: some View {
         let count = settings.faceLiquify.faces.count
-        let range = FaceAdjustments.range
-        return VStack(alignment: .leading, spacing: 7) {
+        return VStack(alignment: .leading, spacing: 12) {
             if count > 1 {
                 Picker("Face", selection: Binding(get: { settings.faceLiquify.selected },
                                                   set: { index in update { $0.faceLiquify.selected = index } })) {
@@ -574,26 +575,20 @@ struct FilterSheet: View {
                 }
                 .help("The faces are numbered from the picture’s left; each has its own settings")
             }
-            Text("Eyes").font(.headline)
-            control("Eye Size", \.faceLiquify.current.eyeSize, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Eye Height", \.faceLiquify.current.eyeHeight, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Eye Width", \.faceLiquify.current.eyeWidth, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Eye Tilt", \.faceLiquify.current.eyeTilt, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Eye Distance", \.faceLiquify.current.eyeDistance, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            Text("Nose").font(.headline).padding(.top, 4)
-            control("Nose Height", \.faceLiquify.current.noseHeight, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Nose Width", \.faceLiquify.current.noseWidth, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            Text("Mouth").font(.headline).padding(.top, 4)
-            control("Smile", \.faceLiquify.current.smile, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Upper Lip", \.faceLiquify.current.upperLip, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Lower Lip", \.faceLiquify.current.lowerLip, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Mouth Width", \.faceLiquify.current.mouthWidth, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Mouth Height", \.faceLiquify.current.mouthHeight, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            Text("Face Shape").font(.headline).padding(.top, 4)
-            control("Forehead", \.faceLiquify.current.forehead, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Chin Height", \.faceLiquify.current.chinHeight, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Jawline", \.faceLiquify.current.jawline, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
-            control("Face Width", \.faceLiquify.current.faceWidth, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            CompositorSegmentedPicker("Group", selection: $faceGroup, options: FaceLiquifyGroup.allCases) { Text($0.title) }
+            ZStack(alignment: .topLeading) {
+                ForEach(FaceLiquifyGroup.allCases, id: \.self) { group in
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(group.sliders, id: \.key) { slider in
+                            control(slider.title, slider.key, range: FaceAdjustments.range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+                        }
+                    }
+                    // Hidden, and out of the way of clicks and Tab.
+                    .opacity(group == faceGroup ? 1 : 0)
+                    .disabled(group != faceGroup)
+                    .accessibilityHidden(group != faceGroup)
+                }
+            }
             HStack {
                 Button("Reset Face") { update { $0.faceLiquify.current = FaceAdjustments() } }
                     .disabled(settings.faceLiquify.current.isNeutral)
@@ -602,7 +597,6 @@ struct FilterSheet: View {
                         .disabled(settings.faceLiquify.faces.allSatisfy(\.isNeutral))
                 }
             }
-            .padding(.top, 4)
         }
     }
 
@@ -746,5 +740,25 @@ private struct FillExclusions: View {
             .disabled(boxes.isEmpty)
         }
         .padding(.top, 6)
+    }
+}
+
+/// Face-Aware Liquify's sliders, in Photoshop's groups.
+enum FaceLiquifyGroup: String, CaseIterable {
+    case eyes = "Eyes", nose = "Nose", mouth = "Mouth", faceShape = "Face Shape"
+    var title: String { rawValue.localized }
+
+    var sliders: [(title: LocalizedStringResource, key: WritableKeyPath<FilterSettings, Double>)] {
+        switch self {
+        case .eyes: [("Eye Size", \.faceLiquify.current.eyeSize), ("Eye Height", \.faceLiquify.current.eyeHeight),
+                     ("Eye Width", \.faceLiquify.current.eyeWidth), ("Eye Tilt", \.faceLiquify.current.eyeTilt),
+                     ("Eye Distance", \.faceLiquify.current.eyeDistance)]
+        case .nose: [("Nose Height", \.faceLiquify.current.noseHeight), ("Nose Width", \.faceLiquify.current.noseWidth)]
+        case .mouth: [("Smile", \.faceLiquify.current.smile), ("Upper Lip", \.faceLiquify.current.upperLip),
+                      ("Lower Lip", \.faceLiquify.current.lowerLip), ("Mouth Width", \.faceLiquify.current.mouthWidth),
+                      ("Mouth Height", \.faceLiquify.current.mouthHeight)]
+        case .faceShape: [("Forehead", \.faceLiquify.current.forehead), ("Chin Height", \.faceLiquify.current.chinHeight),
+                          ("Jawline", \.faceLiquify.current.jawline), ("Face Width", \.faceLiquify.current.faceWidth)]
+        }
     }
 }
