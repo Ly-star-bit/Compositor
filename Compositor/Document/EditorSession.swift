@@ -580,6 +580,10 @@ final class EditorSession {
     @ObservationIgnored var brushStroke: BrushStroke? { didSet { resumeFileRequests() } }
     /// A Smudge or Liquify stroke in progress.
     @ObservationIgnored var warpStroke: WarpStroke? { didSet { resumeFileRequests() } }
+    /// Liquify's work on a layer across strokes (see `LiquifySession`), kept while the tool is Liquify's.
+    @ObservationIgnored var liquifySession: LiquifySession?
+    /// Liquify › Show Mesh.
+    var showsLiquifyMesh = false
 
     var canTransform: Bool {
         guard canEditLayers else { return false }
@@ -625,6 +629,8 @@ final class EditorSession {
         if tool != value, !finishText() { return }
         guard !isProjectBusy, brushStroke == nil, warpStroke == nil, levels == nil else { return }
         if tool != value { commitTransform(); cancelCrop(); resolveGradient(); cancelLasso(); cancelShape() }
+        // A Liquify session holds a copy of the layer and its offsets on the GPU: let them go with the tool.
+        if value != .blur { liquifySession = nil }
         let from = Self.tipFamily(tool), to = Self.tipFamily(value)
         if from != to, let parked = parkedBrushTips[to] {
             parkedBrushTips[from] = (brushSettings.diameter, brushSettings.hardness, brushSettings.opacity)

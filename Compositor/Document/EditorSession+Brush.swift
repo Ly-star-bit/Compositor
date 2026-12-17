@@ -133,7 +133,13 @@ extension EditorSession {
         } catch { cancelBrush(); brushError = error.localizedDescription }
     }
     func continueBrush(at point: CGPoint, pressure: CGFloat? = nil) {
-        if let warpStroke { warpStroke.append(point, pressure: pressure); lastBrushPoint?.point = point; brushRevision += 1; return }
+        if let warpStroke {
+            warpStroke.append(point, pressure: pressure)
+            lastBrushPoint?.point = point
+            refreshLiquifyOverlaysDuringStroke()
+            brushRevision += 1
+            return
+        }
         guard let brushStroke else { return }
         brushPointer = point
         if let pressure { brushPressure = pressure }
@@ -237,6 +243,8 @@ extension EditorSession {
 
     func cancelBrush() {
         brushInput = []
+        // A Liquify stroke given up has moved the session's copy without the layer: the session no longer matches it.
+        if let warp = warpStroke, warp.mode == .liquify, warp.touched != nil { liquifySession = nil }
         warpStroke = nil
         brushStroke = nil
         brushAnchor = nil

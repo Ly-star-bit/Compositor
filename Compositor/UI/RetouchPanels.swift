@@ -86,11 +86,12 @@ struct PortraitRetouchPanel: View {
                 brushButton("Darken Curve", mark: PortraitRetouchNames.darkenMark, mask: true, session: session)
             }
             Text("Liquify").font(.headline)
-            // Six tools, three to a row.
+            // Liquify's tools, three to a row.
+            let modes = LiquifyMode.allCases
             Grid(alignment: .leading) {
-                ForEach(0..<2, id: \.self) { row in
+                ForEach(Array(stride(from: 0, to: modes.count, by: 3)), id: \.self) { start in
                     GridRow {
-                        ForEach(Array(LiquifyMode.allCases[(row * 3)..<(row * 3 + 3)]), id: \.self) { mode in
+                        ForEach(Array(modes[start..<min(start + 3, modes.count)]), id: \.self) { mode in
                             Button { session.selectLiquify(mode) } label: { Label(mode.title, systemImage: mode.symbol) }
                         }
                     }

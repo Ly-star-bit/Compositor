@@ -409,6 +409,14 @@ struct ContentView: View {
                 ? String(localized: "Hold to twirl pixels clockwise around the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .twirlCounterclockwise
                 ? String(localized: "Hold to twirl pixels counterclockwise around the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : session.brushSettings.liquify == .reconstruct
+                ? String(localized: "Drag or hold to put pixels back where they were before Liquify moved them · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : session.brushSettings.liquify == .smooth
+                ? String(localized: "Drag or hold to even out the kinks Liquify left · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : session.brushSettings.liquify == .freezeMask
+                ? String(localized: "Paint red over what Liquify should leave alone · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : session.brushSettings.liquify == .thawMask
+                ? String(localized: "Paint the red away, so Liquify can move it again · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .pushLeft
                 ? String(localized: "Drag to push pixels to the left of the brush’s way: dragging down pushes them right · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : String(localized: "Drag to push pixels · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan"))

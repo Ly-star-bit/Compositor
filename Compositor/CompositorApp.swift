@@ -487,6 +487,10 @@ struct CompositorApp: App {
                         ForEach(LiquifyMode.allCases, id: \.self) { mode in
                             Button(mode.title) { session.selectLiquify(mode) }
                         }
+                        Divider()
+                        Button("Restore All") { session.restoreLiquify() }.disabled(!session.canRestoreLiquify)
+                        Button("Thaw All") { session.thawLiquify() }.disabled(!session.canThawLiquify)
+                        Toggle("Show Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
                     }
                         .disabled(session.document == nil)
                 }

@@ -28,6 +28,13 @@ import Metal
     /// height); with none, a 1×1 stand-in never read, and an area 0 wide.
     private var freedom: MTLTexture?
     private var freeArea = SIMD4<Int32>(repeating: 0)
+    /// Liquify's freeze mask, painted with Freeze Mask and Thaw Mask: how far each pixel is held still (1 wholly), kept
+    /// for the whole of a Liquify session (`LiquifySession`) as the offsets are. A 1×1 stand-in, never read, until it's
+    /// first painted.
+    private var frozen: MTLTexture?
+    private var frozenStandIn: MTLTexture?
+    /// Some of the freeze mask is painted.
+    private(set) var hasFrozen = false
     private var buffer: MTLCommandBuffer?
     private var encoder: MTLComputeCommandEncoder?
     private var last: MTLCommandBuffer?
@@ -157,7 +164,8 @@ import Metal
                       origin: SIMD2(Int32(x0), Int32(y0)), area: SIMD2(Int32(cw), Int32(ch)),
                       inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: 0, move: move)
         dispatch("warp_copy", dab, textures: [offsets, scratch], threads: max(cw, ch))
-        dispatch("warp_push", dab, textures: [offsets, scratch, original, texture, freedom], threads: 2 * r + 1, area: freeArea)
+        dispatch("warp_push", dab, textures: [offsets, scratch, original, texture, freedom, frozenTexture()], threads: 2 * r + 1,
+                 area: freeArea)
     }
 
     /// Bloat (`rate` above 0) or Pucker, as `WarpStroke.radial`: each pixel under the brush takes what lay nearer its
@@ -176,7 +184,129 @@ import Metal
                       inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: Float(rate),
                       move: SIMD2(Float(turn), 0))
         dispatch("warp_copy", dab, textures: [offsets, scratch], threads: max(cw, ch))
-        dispatch("warp_radial", dab, textures: [offsets, scratch, original, texture, freedom], threads: 2 * r + 1, area: freeArea)
+        dispatch("warp_radial", dab, textures: [offsets, scratch, original, texture, freedom, frozenTexture()], threads: 2 * r + 1,
+                 area: freeArea)
+    }
+
+    /// Reconstruct: each pixel under the brush goes `rate` of the way back to where it was when the session began, most at
+    /// the brush's center.
+    func reconstruct(at center: CGPoint, radius r: Int, diameter: CGFloat, hardness: CGFloat, rate: CGFloat) {
+        offsetDab("warp_reconstruct", at: center, radius: r, margin: 2, diameter: diameter, hardness: hardness, keep: rate)
+    }
+
+    /// Smooth: each pixel's move under the brush goes `rate` of the way to the average of those around it, a sixteenth of
+    /// the brush away, evening out the kinks one stroke leaves against another.
+    func smooth(at center: CGPoint, radius r: Int, diameter: CGFloat, hardness: CGFloat, rate: CGFloat) {
+        offsetDab("warp_smooth", at: center, radius: r, margin: 2 * max(1, r / 8) + 2, diameter: diameter, hardness: hardness, keep: rate)
+    }
+
+    /// The shared part of Reconstruct and Smooth: the offsets in reach copied aside, then `kernel` run over the brush.
+    private func offsetDab(_ kernel: String, at center: CGPoint, radius r: Int, margin: Int, diameter: CGFloat, hardness: CGFloat,
+                           keep: CGFloat) {
+        let cx = Int(center.x.rounded()), cy = Int(center.y.rounded())
+        let x0 = max(0, cx - r - margin), x1 = min(width - 1, cx + r + margin)
+        let y0 = max(0, cy - r - margin), y1 = min(height - 1, cy + r + margin)
+        guard x0 <= x1, y0 <= y1 else { return }
+        let cw = x1 - x0 + 1, ch = y1 - y0 + 1
+        guard let (original, offsets, scratch) = offsetTextures(side: max(cw, ch)), let freedom = freedomTexture() else { return }
+        let dab = Dab(center: SIMD2(Int32(cx), Int32(cy)), radius: Int32(r), size: SIMD2(Int32(width), Int32(height)),
+                      origin: SIMD2(Int32(x0), Int32(y0)), area: SIMD2(Int32(cw), Int32(ch)),
+                      inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: Float(keep), move: .zero)
+        dispatch("warp_copy", dab, textures: [offsets, scratch], threads: max(cw, ch))
+        dispatch(kernel, dab, textures: [offsets, scratch, original, texture, freedom, frozenTexture()], threads: 2 * r + 1, area: freeArea)
+    }
+
+    /// Freeze Mask (`amount` above 0) or Thaw Mask: paints the freeze mask by `amount` at the brush's center.
+    func paintFreeze(at center: CGPoint, radius r: Int, diameter: CGFloat, hardness: CGFloat, amount: CGFloat) {
+        guard amount > 0 || hasFrozen, let frozen = frozenMask() else { return }
+        hasFrozen = true
+        let dab = Dab(center: SIMD2(Int32(center.x.rounded()), Int32(center.y.rounded())), radius: Int32(r),
+                      size: SIMD2(Int32(width), Int32(height)), origin: .zero, area: .zero,
+                      inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: Float(amount), move: .zero)
+        dispatch("warp_freeze", dab, textures: [frozen], threads: 2 * r + 1)
+    }
+
+    /// Thaw All: nothing held still any more.
+    func thawAll() {
+        guard hasFrozen, let frozen else { return }
+        dispatch("warp_clear", Dab(center: .zero, radius: 0, size: SIMD2(Int32(width), Int32(height)), origin: .zero,
+                                   area: SIMD2(Int32(width), Int32(height)), inverseRadius: 0, hardness: 0, keep: 0, move: .zero),
+                 textures: [frozen], threads: max(width, height))
+        commit()
+        hasFrozen = false
+    }
+
+    /// Restore All: every pixel back where it was when the session began.
+    func restoreAll() {
+        guard let original, let offsets else { return }
+        let whole = Dab(center: .zero, radius: 0, size: SIMD2(Int32(width), Int32(height)), origin: .zero,
+                        area: SIMD2(Int32(width), Int32(height)), inverseRadius: 0, hardness: 0, keep: 0, move: .zero)
+        dispatch("warp_copy", whole, textures: [original, texture], threads: max(width, height))
+        dispatch("warp_clear", whole, textures: [offsets], threads: max(width, height))
+        commit()
+    }
+
+    /// The moves at every `step`th pixel across and down, row by row (`columns` to a row): where each pixel draws from,
+    /// less where it is. All zero before anything has moved.
+    func meshOffsets(step: Int) -> (columns: Int, rows: Int, offsets: [SIMD2<Float>]) {
+        let columns = (width - 1) / step + 1, rows = (height - 1) / step + 1
+        guard let offsets else { return (columns, rows, Array(repeating: .zero, count: columns * rows)) }
+        return (columns, rows, sample(offsets, kernel: "warp_sample", step: step, columns: columns, rows: rows,
+                                      format: .rg32Float, as: SIMD2<Float>.self))
+    }
+
+    /// The freeze mask at `columns` × `rows`, a byte each (255 wholly frozen), rows top-down, for drawing over the canvas.
+    func frozenPreview(columns: Int, rows: Int) -> [UInt8]? {
+        guard hasFrozen, let frozen else { return nil }
+        let step = max(1, Int((Double(max(width, height)) / Double(max(columns, rows))).rounded(.up)))
+        return sample(frozen, kernel: "warp_sample", step: step, columns: columns, rows: rows, format: .r8Unorm, as: UInt8.self)
+    }
+
+    /// `source` read at every `step`th pixel into a small texture the CPU can read, once every dab sent so far has run.
+    private func sample<Element>(_ source: MTLTexture, kernel: String, step: Int, columns: Int, rows: Int, format: MTLPixelFormat,
+                                 as: Element.Type) -> [Element] {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: columns, height: rows, mipmapped: false)
+        descriptor.usage = [.shaderWrite, .shaderRead]
+        descriptor.storageMode = .shared
+        guard let small = renderer.device.makeTexture(descriptor: descriptor) else { return [] }
+        dispatch(kernel, Dab(center: .zero, radius: Int32(step), size: SIMD2(Int32(width), Int32(height)), origin: .zero,
+                             area: SIMD2(Int32(columns), Int32(rows)), inverseRadius: 0, hardness: 0, keep: 0, move: .zero),
+                 textures: [source, small], threads: max(columns, rows))
+        commit()
+        last?.waitUntilCompleted()
+        var result = [Element](unsafeUninitializedCapacity: columns * rows) { buffer, count in
+            small.getBytes(buffer.baseAddress!, bytesPerRow: columns * MemoryLayout<Element>.stride,
+                           from: MTLRegionMake2D(0, 0, columns, rows), mipmapLevel: 0)
+            count = columns * rows
+        }
+        if result.count != columns * rows { result = [] }
+        return result
+    }
+
+    /// The freeze mask, made the first time it's painted: all thawed.
+    private func frozenMask() -> MTLTexture? {
+        if let frozen { return frozen }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        descriptor.storageMode = .private
+        guard let made = renderer.device.makeTexture(descriptor: descriptor) else { return nil }
+        dispatch("warp_clear", Dab(center: .zero, radius: 0, size: SIMD2(Int32(width), Int32(height)), origin: .zero,
+                                   area: SIMD2(Int32(width), Int32(height)), inverseRadius: 0, hardness: 0, keep: 0, move: .zero),
+                 textures: [made], threads: max(width, height))
+        frozen = made
+        return made
+    }
+
+    /// What the dabs read the freeze mask from: the mask once painted, else a stand-in they never read.
+    private func frozenTexture() -> MTLTexture {
+        if hasFrozen, let frozen { return frozen }
+        if let frozenStandIn { return frozenStandIn }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)
+        descriptor.usage = .shaderRead
+        descriptor.storageMode = .shared
+        let made = renderer.device.makeTexture(descriptor: descriptor)!
+        frozenStandIn = made
+        return made
     }
 
     /// Holds Liquify still outside a selection, as `WarpStroke` does on the CPU: from here on, each pixel moves only as
@@ -194,6 +324,12 @@ import Metal
         self.freedom = texture
         freeArea = SIMD4(Int32(freedom.x), Int32(freedom.y), Int32(freedom.width), Int32(freedom.height))
         return true
+    }
+
+    /// Drops a selection's hold, for a stroke made without one on a working copy kept from an earlier stroke.
+    func unfreeze() {
+        freedom = nil
+        freeArea = SIMD4(repeating: 0)
     }
 
     /// What the Liquify dabs read their freedom from: the selection's, or with none, a stand-in they never read.
@@ -235,7 +371,8 @@ import Metal
         guard let device = MTLCreateSystemDefaultDevice(), let library = try? device.makeLibrary(source: source, options: nil)
         else { return nil }
         var result: [String: MTLComputePipelineState] = [:]
-        for name in ["warp_pick_up", "warp_smudge", "warp_copy", "warp_clear", "warp_push", "warp_radial"] {
+        for name in ["warp_pick_up", "warp_smudge", "warp_copy", "warp_clear", "warp_push", "warp_radial", "warp_reconstruct",
+                     "warp_smooth", "warp_freeze", "warp_sample"] {
             guard let function = library.makeFunction(name: name),
                   let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
             result[name] = pipeline
@@ -309,6 +446,27 @@ import Metal
         return mask.read(uint2(q)).r;
     }
 
+    // How far Liquify's freeze mask holds the pixel at p still: 0 free, 1 wholly; none before it's painted (a 1×1
+    // stand-in).
+    static inline float held(int2 p, texture2d<float, access::read> frozen) {
+        if (frozen.get_width() < 2) return 0.0f;
+        return frozen.read(uint2(p)).r;
+    }
+
+    // The pixel at p, drawn from the untouched layer through its offset `moved`, which it keeps.
+    static inline void redraw(int2 p, float2 moved, texture2d<float, access::write> offsets, texture2d<float, access::read> original,
+                              texture2d<float, access::write> canvas, constant Dab &d) {
+        offsets.write(float4(moved, 0.0f, 0.0f), uint2(p));
+        // The untouched layer where that offset points, held to its edges.
+        float2 source = clamp(float2(p) + moved, float2(0.0f), float2(d.size - 1));
+        int2 i = min(int2(source), d.size - 2);
+        float2 f = source - float2(i);
+        float4 c00 = original.read(uint2(i)), c10 = original.read(uint2(i + int2(1, 0)));
+        float4 c01 = original.read(uint2(i + int2(0, 1))), c11 = original.read(uint2(i + int2(1, 1)));
+        float4 color = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+        canvas.write(d.steps > 0 ? clamp(round(color * d.steps), 0.0f, d.steps) / d.steps : color, uint2(p));
+    }
+
     // Moves the pixel at p by `move`: the offset it takes is the one found `move` back from it, less `move`; its color
     // is the untouched layer's, there, sampled once.
     static inline void displace(int2 p, float2 move, texture2d<float, access::write> offsets,
@@ -323,15 +481,7 @@ import Metal
         float2 o00 = before.read(uint2(ix, iy)).xy, o10 = before.read(uint2(ix + 1, iy)).xy;
         float2 o01 = before.read(uint2(ix, iy + 1)).xy, o11 = before.read(uint2(ix + 1, iy + 1)).xy;
         float2 moved = mix(mix(o00, o10, fx), mix(o01, o11, fx), fy) - move;
-        offsets.write(float4(moved, 0.0f, 0.0f), uint2(p));
-        // The untouched layer where that offset points, held to its edges.
-        float2 source = clamp(float2(p) + moved, float2(0.0f), float2(d.size - 1));
-        int2 i = min(int2(source), d.size - 2);
-        float2 f = source - float2(i);
-        float4 c00 = original.read(uint2(i)), c10 = original.read(uint2(i + int2(1, 0)));
-        float4 c01 = original.read(uint2(i + int2(0, 1))), c11 = original.read(uint2(i + int2(1, 1)));
-        float4 color = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
-        canvas.write(d.steps > 0 ? clamp(round(color * d.steps), 0.0f, d.steps) / d.steps : color, uint2(p));
+        redraw(p, moved, offsets, original, canvas, d);
     }
 
     // Forward warp: what's under the brush moves with it, most at its center, fading to none at its rim.
@@ -340,6 +490,7 @@ import Metal
                           texture2d<float, access::read> original [[texture(2)]],
                           texture2d<float, access::write> canvas [[texture(3)]],
                           texture2d<float, access::read> mask [[texture(4)]],
+                          texture2d<float, access::read> frozen [[texture(5)]],
                           constant Dab &d [[buffer(0)]], constant int4 &area [[buffer(1)]],
                           uint2 gid [[thread_position_in_grid]]) {
         int side = 2 * d.radius + 1;
@@ -349,7 +500,7 @@ import Metal
         if (p.x < d.origin.x || p.y < d.origin.y || p.x > last.x || p.y > last.y) return;
         // Frozen pixels stay where they are, and partly frozen ones move that much less.
         float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness)
-            * freedom(p, mask, area);
+            * freedom(p, mask, area) * (1.0f - held(p, frozen));
         if (w <= 0.0f) return;
         displace(p, d.move * w, offsets, before, original, canvas, d);
     }
@@ -361,6 +512,7 @@ import Metal
                             texture2d<float, access::read> original [[texture(2)]],
                             texture2d<float, access::write> canvas [[texture(3)]],
                             texture2d<float, access::read> mask [[texture(4)]],
+                            texture2d<float, access::read> frozen [[texture(5)]],
                             constant Dab &d [[buffer(0)]], constant int4 &area [[buffer(1)]],
                             uint2 gid [[thread_position_in_grid]]) {
         int side = 2 * d.radius + 1;
@@ -369,10 +521,88 @@ import Metal
         int2 last = d.origin + d.area - 1;
         if (p.x < d.origin.x || p.y < d.origin.y || p.x > last.x || p.y > last.y) return;
         float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness)
-            * freedom(p, mask, area);
+            * freedom(p, mask, area) * (1.0f - held(p, frozen));
         if (w <= 0.0f) return;
         float2 along = float2(offset);
         displace(p, (along * d.keep + float2(-along.y, along.x) * d.move.x) * w, offsets, before, original, canvas, d);
+    }
+
+    // Reconstruct: each offset under the brush goes `keep` of the way back to none, weighted as a push is.
+    kernel void warp_reconstruct(texture2d<float, access::write> offsets [[texture(0)]],
+                                 texture2d<float, access::read> before [[texture(1)]],
+                                 texture2d<float, access::read> original [[texture(2)]],
+                                 texture2d<float, access::write> canvas [[texture(3)]],
+                                 texture2d<float, access::read> mask [[texture(4)]],
+                                 texture2d<float, access::read> frozen [[texture(5)]],
+                                 constant Dab &d [[buffer(0)]], constant int4 &area [[buffer(1)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+        int side = 2 * d.radius + 1;
+        if (int(gid.x) >= side || int(gid.y) >= side) return;
+        int2 offset = int2(gid) - d.radius, p = d.center + offset;
+        int2 last = d.origin + d.area - 1;
+        if (p.x < d.origin.x || p.y < d.origin.y || p.x > last.x || p.y > last.y) return;
+        float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness)
+            * freedom(p, mask, area) * (1.0f - held(p, frozen));
+        if (w <= 0.0f) return;
+        float2 moved = before.read(uint2(p - d.origin)).xy;
+        if (moved.x == 0.0f && moved.y == 0.0f) return;
+        redraw(p, moved * (1.0f - min(1.0f, d.keep * w)), offsets, original, canvas, d);
+    }
+
+    // Smooth: each offset under the brush goes `keep` of the way to the average of the 5 × 5 around it, a sixteenth of
+    // the brush apart.
+    kernel void warp_smooth(texture2d<float, access::write> offsets [[texture(0)]],
+                            texture2d<float, access::read> before [[texture(1)]],
+                            texture2d<float, access::read> original [[texture(2)]],
+                            texture2d<float, access::write> canvas [[texture(3)]],
+                            texture2d<float, access::read> mask [[texture(4)]],
+                            texture2d<float, access::read> frozen [[texture(5)]],
+                            constant Dab &d [[buffer(0)]], constant int4 &area [[buffer(1)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+        int side = 2 * d.radius + 1;
+        if (int(gid.x) >= side || int(gid.y) >= side) return;
+        int2 offset = int2(gid) - d.radius, p = d.center + offset;
+        int2 last = d.origin + d.area - 1;
+        if (p.x < d.origin.x || p.y < d.origin.y || p.x > last.x || p.y > last.y) return;
+        float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness)
+            * freedom(p, mask, area) * (1.0f - held(p, frozen));
+        if (w <= 0.0f) return;
+        int apart = max(1, d.radius / 8);
+        int2 here = p - d.origin;
+        float2 sum = float2(0.0f);
+        float count = 0.0f;
+        for (int y = -2; y <= 2; y++) {
+            for (int x = -2; x <= 2; x++) {
+                int2 q = here + int2(x, y) * apart;
+                if (q.x < 0 || q.y < 0 || q.x >= d.area.x || q.y >= d.area.y) continue;
+                sum += before.read(uint2(q)).xy;
+                count += 1.0f;
+            }
+        }
+        float2 moved = before.read(uint2(here)).xy;
+        redraw(p, mix(moved, sum / max(count, 1.0f), min(1.0f, d.keep * w)), offsets, original, canvas, d);
+    }
+
+    // Freeze Mask (keep above 0) or Thaw Mask: the freeze mask under the brush raised or lowered by `keep`, weighted.
+    kernel void warp_freeze(texture2d<float, access::read_write> frozen [[texture(0)]],
+                            constant Dab &d [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+        int side = 2 * d.radius + 1;
+        if (int(gid.x) >= side || int(gid.y) >= side) return;
+        int2 offset = int2(gid) - d.radius, p = d.center + offset;
+        if (p.x < 0 || p.y < 0 || p.x >= d.size.x || p.y >= d.size.y) return;
+        float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness);
+        if (w <= 0.0f) return;
+        float value = frozen.read(uint2(p)).r + d.keep * w;
+        frozen.write(float4(clamp(value, 0.0f, 1.0f)), uint2(p));
+    }
+
+    // Every `radius`th pixel of `from`, into the small `to` (`area` across and down).
+    kernel void warp_sample(texture2d<float, access::read> from [[texture(0)]],
+                            texture2d<float, access::write> to [[texture(1)]],
+                            constant Dab &d [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+        if (int(gid.x) >= d.area.x || int(gid.y) >= d.area.y) return;
+        int2 p = min(int2(gid) * d.radius, d.size - 1);
+        to.write(from.read(uint2(p)), gid);
     }
     """
 }

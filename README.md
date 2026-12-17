@@ -61,7 +61,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Pen pressure for the Brush's size and opacity, on a graphics tablet; the Pen and Pencil follow it on their own
 - Spot Healing Brush (content-aware)
 - Clone Stamp, aligned or not, sampling one layer or all of them
-- Blur tool, on pixels or masks, with Smudge and Liquify (Push, and Bloat and Pucker, which swell or draw in what's under the brush while the button is held; with a selection, everything outside it is frozen, as with Photoshop's Freeze Mask)
+- Blur tool, on pixels or masks, with Smudge and Liquify, Photoshop's tools: Push, Reconstruct, Smooth, Twirl Clockwise and Counterclockwise, Pucker, Bloat, Push Left, and Freeze and Thaw Mask, painted in red. Liquify keeps what it has moved on a layer across strokes, so Reconstruct and Restore All put any of it back and Show Mesh draws it; a selection freezes everything outside it, and a pen's pressure can set the strength
 - Gradient tool and Shape tool (rectangles, rounded rectangles, ellipses and lines), which stay editable rather than being rasterized
 - Type tool (T): inline multiline editing in draggable, resizable paragraph boxes; font, size, color, alignment and spacing in the tool header; transform text and use it as a clipping mask
 - Eyedropper and a full color picker

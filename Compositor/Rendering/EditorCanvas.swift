@@ -1577,7 +1577,61 @@ final class CanvasView: NSView {
             let visible = rect.intersection(bounds).intersection(dirtyRect)
             if !visible.isNull, !visible.isEmpty { drawPixelGrid(in: visible, document: document, context: context) }
         }
+        drawLiquifyOverlays(document: document, context: context)
         drawTextBoxDraft()
+    }
+
+    /// While Liquify is the tool: its freeze mask in red, and with Show Mesh, its mesh, bent as the session has moved the
+    /// pixels (a straight grid before anything has).
+    private func drawLiquifyOverlays(document: CanvasDocument, context: CGContext) {
+        guard session.tool == .blur, session.blurMode == .liquify else { return }
+        let liquify = session.currentLiquifySession
+        guard liquify?.frozenOverlay != nil || session.showsLiquifyMesh else { return }
+        // Document points to this view's, however the viewport places them.
+        let viewport = session.viewport
+        let origin = viewport.viewPoint(from: .zero, documentSize: document.size)
+        let across = viewport.viewPoint(from: CGPoint(x: 1, y: 0), documentSize: document.size)
+        let down = viewport.viewPoint(from: CGPoint(x: 0, y: 1), documentSize: document.size)
+        let toView = CGAffineTransform(a: across.x - origin.x, b: across.y - origin.y, c: down.x - origin.x, d: down.y - origin.y,
+                                       tx: origin.x, ty: origin.y)
+        context.saveGState()
+        defer { context.restoreGState() }
+        if let red = liquify?.frozenOverlay {
+            context.saveGState()
+            context.concatenate(toView)
+            // Rows run down here, as in the document; an image draws its first row at the top only the other way up.
+            context.translateBy(x: 0, y: document.size.height)
+            context.scaleBy(x: 1, y: -1)
+            context.interpolationQuality = .low
+            context.draw(red, in: CGRect(origin: .zero, size: document.size))
+            context.restoreGState()
+        }
+        guard session.showsLiquifyMesh else { return }
+        let mesh = liquify?.mesh ?? Self.straightMesh(document.size)
+        guard mesh.columns > 1, mesh.rows > 1, mesh.points.count == mesh.columns * mesh.rows else { return }
+        let path = CGMutablePath()
+        for row in 0..<mesh.rows {
+            path.addLines(between: (0..<mesh.columns).map { mesh.points[row * mesh.columns + $0].applying(toView) })
+        }
+        for column in 0..<mesh.columns {
+            path.addLines(between: (0..<mesh.rows).map { mesh.points[$0 * mesh.columns + column].applying(toView) })
+        }
+        context.addPath(path)
+        context.setStrokeColor(NSColor(white: 0.5, alpha: 0.7).cgColor)
+        context.setLineWidth(1)
+        context.strokePath()
+    }
+
+    /// The mesh before Liquify has moved anything: a grid about 48 cells across the canvas's longer side.
+    private static func straightMesh(_ size: CGSize) -> (columns: Int, rows: Int, points: [CGPoint]) {
+        let width = Int(size.width), height = Int(size.height)
+        let step = max(4, Int((Double(max(width, height)) / 48).rounded()))
+        let columns = (width - 1) / step + 1, rows = (height - 1) / step + 1
+        var points: [CGPoint] = []
+        for row in 0..<rows { for column in 0..<columns {
+            points.append(CGPoint(x: min(column * step, width - 1), y: min(row * step, height - 1)))
+        } }
+        return (columns, rows, points)
     }
 
     /// One-screen-pixel lines on document pixel boundaries, over the image only.

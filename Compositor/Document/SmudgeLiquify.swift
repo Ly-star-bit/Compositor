@@ -13,19 +13,26 @@ nonisolated enum BlurToolMode: String, CaseIterable, Sendable {
     case smudge = "Smudge"
 }
 
-/// Liquify's tools, as Photoshop's are for portraits: Push moves what's under the brush along with it, and Push Left
-/// moves it sideways, to the left of the way the brush goes (up as it goes right: along an arm or a waist, to slim it);
-/// Twirl turns it around the brush's center; Bloat swells it out from the center and Pucker draws it in (an eye a little
-/// larger, a jaw or a nose a little slimmer). Twirl, Bloat and Pucker work on while the button is held, faster at a
-/// higher Strength.
+/// Liquify's tools, as Photoshop's are for portraits, in its order: Push moves what's under the brush along with it;
+/// Reconstruct puts it back where it was when Liquify started on the layer, and Smooth evens out the kinks strokes leave
+/// against each other; Twirl turns it around the brush's center; Pucker draws it in and Bloat swells it out from the
+/// center (an eye a little larger, a jaw or a nose a little slimmer); Push Left moves it sideways, to the left of the way
+/// the brush goes (up as it goes right: along an arm or a waist, to slim it); Freeze Mask paints over what the others
+/// should leave alone, and Thaw Mask paints it away. All but Push and Push Left work on while the button is held, faster
+/// at a higher Strength.
 nonisolated enum LiquifyMode: String, CaseIterable, Sendable {
-    case push = "Push", pushLeft = "Push Left", twirlClockwise = "Twirl Clockwise",
-         twirlCounterclockwise = "Twirl Counterclockwise", bloat = "Bloat", pucker = "Pucker"
+    case push = "Push", reconstruct = "Reconstruct", smooth = "Smooth", twirlClockwise = "Twirl Clockwise",
+         twirlCounterclockwise = "Twirl Counterclockwise", pucker = "Pucker", bloat = "Bloat", pushLeft = "Push Left",
+         freezeMask = "Freeze Mask", thawMask = "Thaw Mask"
     var title: String { rawValue.localized }
     var symbol: String {
         switch self {
         case .push: "hand.point.up.left"
+        case .reconstruct: "arrow.uturn.backward"
+        case .smooth: "water.waves"
         case .pushLeft: "arrow.left.to.line"
+        case .freezeMask: "snowflake"
+        case .thawMask: "drop"
         case .twirlClockwise: "arrow.clockwise"
         case .twirlCounterclockwise: "arrow.counterclockwise"
         case .bloat: "arrow.up.left.and.arrow.down.right"
@@ -50,8 +57,12 @@ nonisolated enum LiquifyMode: String, CaseIterable, Sendable {
         default: 0
         }
     }
-    /// Works around the brush's center while the button is held, rather than moving things along with the brush.
-    var isRadial: Bool { rate != 0 || turn != 0 }
+    /// Works where the brush is while the button is held, rather than moving things along with the brush.
+    var isRadial: Bool { self != .push && self != .pushLeft }
+    /// Paints the freeze mask rather than moving pixels.
+    var paintsFreeze: Bool { self == .freezeMask || self == .thawMask }
+    /// Works on what a whole Liquify session has moved (`LiquifySession`), which only the GPU keeps.
+    var needsSession: Bool { self == .reconstruct || self == .smooth || paintsFreeze }
 }
 
 /// How free Liquify leaves each pixel to move under a selection: everything outside it is frozen, as Photoshop's
@@ -151,8 +162,10 @@ final class WarpStroke {
     /// `deep`: a 16-bit layer's 16-bit pixels (`DeepLayer`). With the GPU the working copy is then 16-bit too, so the
     /// stroke keeps the layer's precision; the CPU dabs work at 8 bits. `freeze`: the selection, outside which Liquify
     /// moves nothing.
+    /// `reusing`: a Liquify session's working copy (`LiquifySession`), which already holds the layer as it is now and
+    /// everything the session has moved; the stroke goes on from there rather than starting a copy of its own.
     init(layer: ImageLayer, image: CGImage, deep: CGImage? = nil, transform: LayerTransform, canvas: CGSize, mode: BlurToolMode,
-         settings: BrushSettings, freeze: SelectionClip? = nil, useGPU: Bool = true) throws {
+         settings: BrushSettings, freeze: SelectionClip? = nil, useGPU: Bool = true, reusing: MetalWarp? = nil) throws {
         self.layer = layer
         self.mode = mode
         liquify = mode == .liquify ? settings.liquify : .push
@@ -167,13 +180,15 @@ final class WarpStroke {
         if useGPU, let deep, MetalWarp.pipelines != nil {
             let wide = try DeepLayer.context(width: width, height: height, hdr: DeepLayer.isHDR(deep))
             LayerRenderer.draw(deep, transform: transform, center: transform.center, in: wide)
-            gpu = MetalWarp(pixels: wide)
+            gpu = reusing ?? MetalWarp(pixels: wide)
             context = wide
         } else {
             context = try BrushRaster.context(width: width, height: height, mask: false)
             LayerRenderer.draw(image, transform: transform, center: transform.center, in: context)
-            if useGPU { gpu = MetalWarp(pixels: context) }
+            if useGPU { gpu = reusing ?? MetalWarp(pixels: context) }
         }
+        // A working copy kept from an earlier stroke may still hold that stroke's selection.
+        if freedom == nil { gpu?.unfreeze() }
         // With no room on the GPU for the selection, the CPU does the dabs: left to the GPU, they'd move what's frozen.
         if let freedom, let working = gpu, !working.freeze(freedom) { gpu = nil }
         if gpu == nil, context.bitsPerComponent != 8 {
@@ -264,11 +279,26 @@ final class WarpStroke {
         refresh()
     }
 
-    /// One Twirl, Bloat or Pucker dab at `center`.
+    /// One dab at `center` of a tool that works where the brush is: Twirl, Bloat or Pucker; Reconstruct or Smooth; or
+    /// the freeze mask's two brushes, which leave the pixels as they are. The session's tools need the GPU, which keeps
+    /// what the session has moved; without it they do nothing.
     private func dab(at center: CGPoint) {
-        let rate = liquify.rate * dabStrength, turn = liquify.turn * dabStrength
-        if let gpu { gpu.radial(at: center, radius: radius, diameter: diameter, hardness: hardness, rate: rate, turn: turn) }
-        else { radial(at: center, rate: rate, turn: turn) }
+        switch liquify {
+        case .reconstruct:
+            gpu?.reconstruct(at: center, radius: radius, diameter: diameter, hardness: hardness, rate: 0.12 * dabStrength)
+        case .smooth:
+            gpu?.smooth(at: center, radius: radius, diameter: diameter, hardness: hardness, rate: 0.25 * dabStrength)
+        case .freezeMask, .thawMask:
+            gpu?.paintFreeze(at: center, radius: radius, diameter: diameter, hardness: hardness,
+                             amount: (liquify == .freezeMask ? 0.35 : -0.35) * dabStrength)
+            points.append(center)
+            return
+        default:
+            let rate = liquify.rate * dabStrength, turn = liquify.turn * dabStrength
+            if let gpu { gpu.radial(at: center, radius: radius, diameter: diameter, hardness: hardness, rate: rate, turn: turn) }
+            else { radial(at: center, rate: rate, turn: turn) }
+        }
+        guard gpu != nil || !liquify.needsSession else { return }
         points.append(center)
         let reach = CGFloat(radius + 2)
         let dab = CGRect(x: center.x - reach, y: center.y - reach, width: reach * 2, height: reach * 2)
@@ -403,12 +433,25 @@ extension EditorSession {
         let layer = pixelEditingLayer(for: active)
         guard let image = layer.asset?.image else { return }
         finishOpacityEdit()
+        let liquifying = blurMode == .liquify
+        let transform = displayedTransform(for: layer)
+        // Reconstruct, Smooth and the freeze mask work on what the session has moved, which only the GPU keeps.
+        if liquifying, brushSettings.liquify.needsSession, MetalWarp.pipelines == nil {
+            brushError = String(localized: "Reconstruct, Smooth and the freeze mask need the graphics processor, which isn’t available.")
+            return
+        }
+        // Liquify carries on the session for this layer if nothing else has changed it since; otherwise starts one.
+        let continuing = liquifying ? liquifySession.flatMap { $0.continues(layer, transform: transform, canvas: document.size) ? $0 : nil } : nil
         do {
             // Liquify moves nothing outside a selection, as Photoshop's freezes it.
-            let freeze = blurMode == .liquify ? try selection?.clip(canvas: document.size) : nil
+            let freeze = liquifying ? try selection?.clip(canvas: document.size) : nil
             let stroke = try WarpStroke(layer: layer, image: image, deep: try layer.asset.flatMap { try DeepLayer.flattened($0) },
-                                        transform: displayedTransform(for: layer),
-                                        canvas: document.size, mode: blurMode, settings: brushSettings, freeze: freeze)
+                                        transform: transform, canvas: document.size, mode: blurMode, settings: brushSettings,
+                                        freeze: freeze, reusing: continuing?.warp)
+            if liquifying, continuing == nil, let original = stroke.image {
+                liquifySession = LiquifySession(layerID: layer.id, transform: transform, canvas: document.size, original: original,
+                                                warp: stroke.gpu, layerImage: layer.asset?.image)
+            }
             stroke.append(point, pressure: pressure)
             warpStroke = stroke
             lastBrushPoint = (point, layer.id, false)
@@ -419,6 +462,7 @@ extension EditorSession {
                     MainActor.assumeIsolated {
                         guard let self, let stroke, self.warpStroke === stroke else { timer.invalidate(); return }
                         stroke.hold()
+                        self.refreshLiquifyOverlaysDuringStroke()
                         self.brushRevision += 1
                     }
                 }
@@ -436,15 +480,39 @@ extension EditorSession {
         warp.holdTimer?.invalidate()
         warpStroke = nil
         brushRevision += 1
+        // The session this stroke went on with, if it was Liquify's.
+        let session = warp.mode == .liquify ? liquifySession.flatMap { $0.layerID == warp.layer.id ? $0 : nil } : nil
+        defer { session?.refreshOverlays(mesh: showsLiquifyMesh) }
+        // The freeze mask's brushes change nothing in the layer.
+        guard !warp.liquify.paintsFreeze || warp.mode != .liquify else { return }
         guard let touched = warp.touched, let result = warp.image,
               let current = document?.layers.first(where: { $0.id == warp.layer.id }),
-              pixelEditTargetMatches(current, original: warp.layer) else { return }
+              pixelEditTargetMatches(current, original: warp.layer) else {
+            // Moved on the GPU but not put into the layer: the session no longer matches it.
+            if warp.touched != nil, session != nil { liquifySession = nil }
+            return
+        }
         do {
             let stroke = try makeRasterEdit(for: current, settings: brushSettings)
             stroke.editName = warp.mode == .liquify && warp.liquify != .push ? warp.liquify.rawValue : warp.mode.rawValue
             if let freedom = warp.freedom { stroke.selectionClip = try freedom.hardClip() }
             try stroke.replace(with: result, in: touched)
             if !stroke.patches.isEmpty { try commitPaintSnapshot(stroke) }
-        } catch { brushError = error.localizedDescription }
+            if let session {
+                session.layerImage = document?.layers.first { $0.id == warp.layer.id }?.asset?.image
+                session.touched = session.touched.map { $0.union(touched) } ?? touched
+            }
+        } catch {
+            if session != nil { liquifySession = nil }
+            brushError = error.localizedDescription
+        }
+    }
+
+    /// While a Liquify stroke paints the freeze mask, or the mesh is showing, both are read back now and then (each
+    /// read waits for the GPU), so they follow the brush.
+    func refreshLiquifyOverlaysDuringStroke() {
+        guard let warp = warpStroke, warp.mode == .liquify, warp.liquify.paintsFreeze || showsLiquifyMesh,
+              brushRevision % 4 == 0, let session = liquifySession, session.layerID == warp.layer.id else { return }
+        session.refreshOverlays(mesh: showsLiquifyMesh)
     }
 }

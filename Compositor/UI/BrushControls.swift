@@ -36,7 +36,15 @@ struct BrushControls: View {
                                 }
                             }
                             .labelsHidden().pickerStyle(.menu).fixedSize()
-                            .help("Push moves pixels along with the brush, Push Left to the side of its way · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · With a selection, everything outside it is frozen")
+                            .help("Push moves pixels along with the brush, Push Left to the side of its way · Reconstruct puts them back, Smooth evens out kinks · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · Freeze Mask holds still what it paints red; so does a selection, everything outside it")
+                            Button("Restore All") { session.restoreLiquify() }
+                                .disabled(!session.canRestoreLiquify)
+                                .help("Put back everything Liquify has moved on this layer since it started on it")
+                            Button("Thaw All") { session.thawLiquify() }
+                                .disabled(!session.canThawLiquify)
+                                .help("Clear the freeze mask, so Liquify can move everything again")
+                            Toggle("Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
+                                .help("Show a grid over the canvas, bent as Liquify has moved the pixels")
                         }
                     }
                     if session.tool == .spotHealing {
