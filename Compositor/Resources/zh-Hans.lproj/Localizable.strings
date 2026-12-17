@@ -1896,3 +1896,6 @@
 "Paint red over what Liquify should leave alone · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan" = "把不想被液化的地方涂成红色 · [ ] 大小 · Shift-[ ] 硬度 · 1–0 强度 · 空格键平移";
 "Paint the red away, so Liquify can move it again · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan" = "擦掉红色，让液化可以再次移动那里 · [ ] 大小 · Shift-[ ] 硬度 · 1–0 强度 · 空格键平移";
 "Reconstruct, Smooth and the freeze mask need the graphics processor, which isn’t available." = "重建、平滑和冻结蒙版需要显卡，但当前无法使用。";
+"Tools" = "工具";
+"Liquify Options" = "液化选项";
+"Restore All puts back everything Liquify has moved on this layer · Thaw All clears the freeze mask · Show Mesh draws a grid bent as the pixels moved" = "恢复全部：把液化在这个图层上移动过的像素全部还原 · 全部解冻：清除冻结蒙版 · 显示网格：画出随像素移动而弯曲的网格";

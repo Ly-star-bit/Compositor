@@ -312,6 +312,24 @@ struct DeepLayerTests {
         #expect(fineShare(after, 84, 124) > 0.8, "and finer than 8 bits")
     }
 
+    /// Liquify › Restore All on a 16-bit layer puts back its 16-bit pixels exactly.
+    @Test func liquifyRestoreAllKeepsSixteenBits() async throws {
+        guard MetalWarp.pipelines != nil else { return }
+        let (session, url) = try await importedSession()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let before = try row(try #require(session.activeLayer?.asset?.deep))
+        session.selectTool(.blur)
+        session.blurMode = .liquify
+        session.brushSettings = BrushSettings(diameter: 8, hardness: 0.5, red: 0, green: 0, blue: 0)
+        session.beginBrush(at: CGPoint(x: 80, y: 4))
+        for x in stride(from: 84.0, through: 170, by: 4) { session.continueBrush(at: CGPoint(x: x, y: 4)) }
+        await session.finishBrush()
+        #expect(try row(try #require(try session.activeLayer?.asset.flatMap { try DeepLayer.flattened($0) })) != before)
+        session.restoreLiquify()
+        let restored = try #require(try session.activeLayer?.asset.flatMap { try DeepLayer.flattened($0) }, "still 16-bit")
+        #expect(try row(restored) == before, "every 16-bit value back")
+    }
+
     /// Dither works at 8 bits (its result is a few levels by design), but the layer stays 16-bit: where it dithered, its
     /// 8-bit values are taken; outside its selection the 16-bit pixels are kept exactly. Convert to 8-Bit alone makes a
     /// layer 8-bit.

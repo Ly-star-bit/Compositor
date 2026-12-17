@@ -392,7 +392,10 @@ final class EditorSession {
     @ObservationIgnored var transformDuplicate: (copies: [UUID], source: Set<UUID>, primary: UUID?)?
     var brushSettings = BrushSettings() { didSet { refreshGradient() } }
     var spotHealingMode: SpotHealingMode = .contentAware
-    var blurMode: BlurToolMode = .liquify
+    var blurMode: BlurToolMode = .liquify {
+        // Blur or Smudge: Liquify's working copy on the GPU can go, as when the tool changes (see `selectTool`).
+        didSet { if blurMode != .liquify { liquifySession?.releaseWorkingCopy() } }
+    }
     /// The Brush's two modes: Paint lays down the foreground color, Erase clears pixels away (B and E).
     var brushMode: BrushToolMode = .paint
     /// The Brush's tip, for painting and erasing alike. Each keeps its own size: a broad airbrush and a fine pen
@@ -629,8 +632,9 @@ final class EditorSession {
         if tool != value, !finishText() { return }
         guard !isProjectBusy, brushStroke == nil, warpStroke == nil, levels == nil else { return }
         if tool != value { commitTransform(); cancelCrop(); resolveGradient(); cancelLasso(); cancelShape() }
-        // A Liquify session holds a copy of the layer and its offsets on the GPU: let them go with the tool.
-        if value != .blur { liquifySession = nil }
+        // A Liquify session holds a copy of the layer and its offsets on the GPU: let them go with the tool, keeping the
+        // freeze mask for when Liquify comes back to the layer.
+        if value != .blur { liquifySession?.releaseWorkingCopy() }
         let from = Self.tipFamily(tool), to = Self.tipFamily(value)
         if from != to, let parked = parkedBrushTips[to] {
             parkedBrushTips[from] = (brushSettings.diameter, brushSettings.hardness, brushSettings.opacity)

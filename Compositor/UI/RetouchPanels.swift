@@ -32,14 +32,35 @@ struct PortraitRetouchPanel: View {
     @State private var frequencyRadius = 5.0
     @State private var autoSmoothing = true
     @State private var smoothingRadius = 15.0
+    /// Setting up, or the tools for working on what's set up: one at a time, as both together ran past the bottom of a
+    /// laptop's screen.
+    @State private var page = PortraitPanelPage.setUp
 
     private var session: EditorSession { workspace.current.session }
 
     var body: some View {
         let session = self.session
         VStack(alignment: .leading, spacing: 12) {
+            CompositorSegmentedPicker("Page", selection: $page, options: PortraitPanelPage.allCases) { Text($0.title) }
+            // The pages lie one over another, so changing page doesn't resize the panel.
+            ZStack(alignment: .topLeading) {
+                setUp(session)
+                    .opacity(page == .setUp ? 1 : 0).disabled(page != .setUp).accessibilityHidden(page != .setUp)
+                tools(session)
+                    .opacity(page == .tools ? 1 : 0).disabled(page != .tools).accessibilityHidden(page != .tools)
+            }
+            // Room kept for it, as the panel is sized once when it opens.
+            Text(session.brushError ?? "").font(.callout).foregroundStyle(.red).lineLimit(2)
+                .frame(height: 32, alignment: .topLeading)
+        }
+        .padding(20)
+        .frame(width: 400)
+    }
+
+    /// The layers a retouch starts from, set up in one go.
+    private func setUp(_ session: EditorSession) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Set Up").font(.headline)
                 Spacer()
                 Button("Everyday") { preset(.daily) }
                     .help("Neutral gray for light and shade, the skin brushed smooth, and the inspection views")
@@ -73,7 +94,12 @@ struct PortraitRetouchPanel: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!session.canBuildPortraitRetouch || options.isEmpty)
             }
-            Divider()
+        }
+    }
+
+    /// The brush set up for each part, Liquify's tools and the inspection views.
+    private func tools(_ session: EditorSession) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Brush").font(.headline)
             HStack {
                 brushButton("Dodge & Burn", mark: PortraitRetouchNames.grayMark, mask: false, session: session)
@@ -86,15 +112,12 @@ struct PortraitRetouchPanel: View {
                 brushButton("Darken Curve", mark: PortraitRetouchNames.darkenMark, mask: true, session: session)
             }
             Text("Liquify").font(.headline)
-            // Liquify's tools, three to a row.
-            let modes = LiquifyMode.allCases
-            Grid(alignment: .leading) {
-                ForEach(Array(stride(from: 0, to: modes.count, by: 3)), id: \.self) { start in
-                    GridRow {
-                        ForEach(Array(modes[start..<min(start + 3, modes.count)]), id: \.self) { mode in
-                            Button { session.selectLiquify(mode) } label: { Label(mode.title, systemImage: mode.symbol) }
-                        }
-                    }
+            // Liquify's ten tools in a row, each named by its tooltip.
+            HStack(spacing: 4) {
+                ForEach(LiquifyMode.allCases, id: \.self) { mode in
+                    Button { session.selectLiquify(mode) } label: { Image(systemName: mode.symbol).frame(width: 16, height: 16) }
+                        .help(mode.title)
+                        .accessibilityLabel(mode.title)
                 }
             }
             .disabled(session.document == nil)
@@ -110,12 +133,7 @@ struct PortraitRetouchPanel: View {
                     .help("Shows or hides the color view: even skin shows gray, redness red, a cast under the eyes blue")
             }
             .disabled(session.retouchLayer(marked: PortraitRetouchNames.inspectionMark) == nil || !session.canEditLayers)
-            // Room kept for it, as the panel is sized once when it opens.
-            Text(session.brushError ?? "").font(.callout).foregroundStyle(.red).lineLimit(2)
-                .frame(height: 32, alignment: .topLeading)
         }
-        .padding(20)
-        .frame(width: 400)
     }
 
     private func preset(_ preset: PortraitRetouchOptions) {
@@ -128,7 +146,11 @@ struct PortraitRetouchPanel: View {
         var options = options
         options.frequencyRadius = autoFrequency ? nil : frequencyRadius
         options.smoothing.radius = autoSmoothing ? nil : smoothingRadius
-        Task { await session.buildPortraitRetouch(options) }
+        Task {
+            await session.buildPortraitRetouch(options)
+            // Built: on to the tools for working on it.
+            if session.brushError == nil { page = .tools }
+        }
     }
 
     private func module(_ isOn: Binding<Bool>, _ title: LocalizedStringKey, note: LocalizedStringKey) -> some View {
@@ -349,4 +371,10 @@ struct AIPanel: View {
             }
         }
     }
+}
+
+/// The Portrait Retouch panel's two pages.
+enum PortraitPanelPage: String, CaseIterable {
+    case setUp = "Set Up", tools = "Tools"
+    var title: String { rawValue.localized }
 }

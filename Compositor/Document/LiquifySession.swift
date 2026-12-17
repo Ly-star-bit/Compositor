@@ -12,14 +12,21 @@ import AppKit
     let canvas: CGSize
     /// The layer as the session found it, at the canvas's size: what Restore All puts back.
     let original: CGImage
-    /// The working copy, with the offsets and freeze mask; nil without a GPU, which leaves Restore All only.
-    let warp: MetalWarp?
+    /// The working copy, with the offsets and freeze mask; nil without a GPU, which leaves Restore All only, or once let
+    /// go (`releaseWorkingCopy`).
+    private(set) var warp: MetalWarp?
+    /// The freeze mask, kept on its own when the working copy is let go, for the next session on this layer to take up.
+    private(set) var keptFreezeMask: MTLTexture?
+    /// The working copy was let go: nothing more can go on with this session but its freeze mask.
+    private(set) var released = false
     /// The layer's pixels as the session's last stroke left them. If the layer holds any others, something else changed it.
     var layerImage: CGImage?
     /// Everywhere the session's strokes have reached, in document points.
     var touched: CGRect?
-    /// The freeze mask in red, to draw over the canvas, at most 1600 pixels across; nil with nothing frozen.
+    /// The freeze mask in red, to draw over the canvas over `frozenOverlayRect` (document points), at most about 1600
+    /// pixels across; nil with nothing frozen.
     private(set) var frozenOverlay: CGImage?
+    private(set) var frozenOverlayRect = CGRect.zero
     /// The mesh: the points a regular grid over the canvas has moved to, `columns` to a row, in document points.
     private(set) var mesh: (columns: Int, rows: Int, points: [CGPoint])?
 
@@ -34,18 +41,43 @@ import AppKit
 
     /// Still the session for `layer`: the same layer, where it was, holding what the last stroke left.
     func continues(_ layer: ImageLayer, transform: LayerTransform, canvas: CGSize) -> Bool {
-        layer.id == layerID && layer.asset?.image === layerImage && transform == self.transform && canvas == self.canvas
+        !released && placed(layer, transform: transform, canvas: canvas) && layer.asset?.image === layerImage
+    }
+
+    /// The same layer, where it was, on a canvas the same size: its freeze mask still fits, whatever its pixels.
+    func placed(_ layer: ImageLayer, transform: LayerTransform, canvas: CGSize) -> Bool {
+        layer.id == layerID && transform == self.transform && canvas == self.canvas
+    }
+
+    /// The freeze mask, from the working copy or kept on its own, for a session going on after this one.
+    var freezeMask: MTLTexture? { warp?.freezeMask ?? keptFreezeMask }
+
+    /// Lets the working copy, original and offsets go (a full copy of the layer and more, on the GPU), keeping only the
+    /// freeze mask and its overlay: for when Liquify isn't the tool.
+    func releaseWorkingCopy() {
+        guard !released else { return }
+        keptFreezeMask = warp?.freezeMask
+        warp = nil
+        mesh = nil
+        released = true
+    }
+
+    /// Thaw All for a session whose working copy has gone: the kept mask, and its red, dropped.
+    func dropKeptFreezeMask() {
+        keptFreezeMask = nil
+        frozenOverlay = nil
     }
 
     /// Reads the freeze mask and, with `mesh`, the offsets back from the GPU, for drawing over the canvas.
     func refreshOverlays(mesh showsMesh: Bool) {
+        guard let warp else { return }
         frozenOverlay = nil
-        if let warp, warp.hasFrozen {
-            let scale = min(1, 1600 / max(canvas.width, canvas.height))
-            let columns = max(1, Int((canvas.width * scale).rounded())), rows = max(1, Int((canvas.height * scale).rounded()))
-            if let mask = warp.frozenPreview(columns: columns, rows: rows), mask.contains(where: { $0 > 0 }) {
-                frozenOverlay = Self.red(mask, columns: columns, rows: rows)
-            }
+        // One overlay pixel to every `step` canvas pixels, sampled at its center: the overlay covers `step` around each.
+        let step = max(1, Int((max(canvas.width, canvas.height) / 1600).rounded(.up)))
+        if let preview = warp.frozenPreview(step: step), preview.mask.contains(where: { $0 > 0 }) {
+            frozenOverlay = Self.red(preview.mask, columns: preview.columns, rows: preview.rows)
+            let half = CGFloat(step) / 2
+            frozenOverlayRect = CGRect(x: -half, y: -half, width: CGFloat(preview.columns * step), height: CGFloat(preview.rows * step))
         }
         mesh = showsMesh ? meshPoints() : nil
     }
@@ -94,6 +126,14 @@ extension EditorSession {
         return session.continues(layer, transform: displayedTransform(for: layer), canvas: document.size) ? session : nil
     }
 
+    /// The session whose freeze mask belongs to the layer Liquify would work on now: the same layer and place, whatever
+    /// has changed its pixels since. Its red shows, and Thaw All clears it, until the next stroke takes it up.
+    var liquifyMaskSession: LiquifySession? {
+        guard let session = liquifySession, let active = activeLayer, let document else { return nil }
+        let layer = pixelEditingLayer(for: active)
+        return session.placed(layer, transform: displayedTransform(for: layer), canvas: document.size) ? session : nil
+    }
+
     /// Liquify › Restore All: everything the session has moved, back as it was, as one step to undo.
     var canRestoreLiquify: Bool {
         canPaint && brushStroke == nil && warpStroke == nil && currentLiquifySession?.touched != nil
@@ -120,11 +160,15 @@ extension EditorSession {
     }
 
     /// Liquify › Thaw All: the whole freeze mask cleared.
-    var canThawLiquify: Bool { warpStroke == nil && currentLiquifySession?.warp?.hasFrozen == true }
+    var canThawLiquify: Bool { warpStroke == nil && liquifyMaskSession?.freezeMask != nil }
     func thawLiquify() {
-        guard canThawLiquify, let session = currentLiquifySession else { return }
-        session.warp?.thawAll()
-        session.refreshOverlays(mesh: showsLiquifyMesh)
+        guard canThawLiquify, let session = liquifyMaskSession else { return }
+        if let warp = session.warp {
+            warp.thawAll()
+            session.refreshOverlays(mesh: showsLiquifyMesh)
+        } else {
+            session.dropKeptFreezeMask()
+        }
         brushRevision += 1
     }
 

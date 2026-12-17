@@ -1585,8 +1585,10 @@ final class CanvasView: NSView {
     /// pixels (a straight grid before anything has).
     private func drawLiquifyOverlays(document: CanvasDocument, context: CGContext) {
         guard session.tool == .blur, session.blurMode == .liquify else { return }
-        let liquify = session.currentLiquifySession
-        guard liquify?.frozenOverlay != nil || session.showsLiquifyMesh else { return }
+        // The red shows whenever the mask belongs to this layer; the mesh bends only while the session goes on.
+        let masked = session.liquifyMaskSession
+        let red = masked?.frozenOverlay.map { ($0, masked?.frozenOverlayRect ?? .zero) }
+        guard red != nil || session.showsLiquifyMesh else { return }
         // Document points to this view's, however the viewport places them.
         let viewport = session.viewport
         let origin = viewport.viewPoint(from: .zero, documentSize: document.size)
@@ -1594,21 +1596,27 @@ final class CanvasView: NSView {
         let down = viewport.viewPoint(from: CGPoint(x: 0, y: 1), documentSize: document.size)
         let toView = CGAffineTransform(a: across.x - origin.x, b: across.y - origin.y, c: down.x - origin.x, d: down.y - origin.y,
                                        tx: origin.x, ty: origin.y)
+        let mesh = session.showsLiquifyMesh ? session.currentLiquifySession?.mesh ?? Self.straightMesh(document.size) : nil
+        Self.drawLiquifyOverlays(in: context, toView: toView, red: red, mesh: mesh)
+    }
+
+    /// Liquify's freeze mask in red, over `rect` (document points), and its mesh, in a context whose rows run down (a
+    /// flipped view's), `toView` taking document points into it.
+    static func drawLiquifyOverlays(in context: CGContext, toView: CGAffineTransform, red: (image: CGImage, rect: CGRect)?,
+                                    mesh: (columns: Int, rows: Int, points: [CGPoint])?) {
         context.saveGState()
         defer { context.restoreGState() }
-        if let red = liquify?.frozenOverlay {
+        if let red {
             context.saveGState()
             context.concatenate(toView)
             // Rows run down here, as in the document; an image draws its first row at the top only the other way up.
-            context.translateBy(x: 0, y: document.size.height)
+            context.translateBy(x: red.rect.minX, y: red.rect.maxY)
             context.scaleBy(x: 1, y: -1)
             context.interpolationQuality = .low
-            context.draw(red, in: CGRect(origin: .zero, size: document.size))
+            context.draw(red.image, in: CGRect(origin: .zero, size: red.rect.size))
             context.restoreGState()
         }
-        guard session.showsLiquifyMesh else { return }
-        let mesh = liquify?.mesh ?? Self.straightMesh(document.size)
-        guard mesh.columns > 1, mesh.rows > 1, mesh.points.count == mesh.columns * mesh.rows else { return }
+        guard let mesh, mesh.columns > 1, mesh.rows > 1, mesh.points.count == mesh.columns * mesh.rows else { return }
         let path = CGMutablePath()
         for row in 0..<mesh.rows {
             path.addLines(between: (0..<mesh.columns).map { mesh.points[row * mesh.columns + $0].applying(toView) })

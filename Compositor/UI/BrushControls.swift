@@ -37,14 +37,18 @@ struct BrushControls: View {
                             }
                             .labelsHidden().pickerStyle(.menu).fixedSize()
                             .help("Push moves pixels along with the brush, Push Left to the side of its way · Reconstruct puts them back, Smooth evens out kinks · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · Freeze Mask holds still what it paints red; so does a selection, everything outside it")
-                            Button("Restore All") { session.restoreLiquify() }
-                                .disabled(!session.canRestoreLiquify)
-                                .help("Put back everything Liquify has moved on this layer since it started on it")
-                            Button("Thaw All") { session.thawLiquify() }
-                                .disabled(!session.canThawLiquify)
-                                .help("Clear the freeze mask, so Liquify can move everything again")
-                            Toggle("Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
-                                .help("Show a grid over the canvas, bent as Liquify has moved the pixels")
+                            // Its three commands, in a menu of their own: as buttons they ran the bar past the window.
+                            Menu {
+                                Button("Restore All") { session.restoreLiquify() }
+                                    .disabled(!session.canRestoreLiquify)
+                                Button("Thaw All") { session.thawLiquify() }
+                                    .disabled(!session.canThawLiquify)
+                                Divider()
+                                Toggle("Show Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
+                            } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("Restore All puts back everything Liquify has moved on this layer · Thaw All clears the freeze mask · Show Mesh draws a grid bent as the pixels moved")
+                            .accessibilityLabel("Liquify Options")
                         }
                     }
                     if session.tool == .spotHealing {

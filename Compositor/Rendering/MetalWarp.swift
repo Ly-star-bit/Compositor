@@ -255,11 +255,23 @@ import Metal
                                       format: .rg32Float, as: SIMD2<Float>.self))
     }
 
-    /// The freeze mask at `columns` × `rows`, a byte each (255 wholly frozen), rows top-down, for drawing over the canvas.
-    func frozenPreview(columns: Int, rows: Int) -> [UInt8]? {
+    /// The freeze mask at every `step`th pixel across and down, a byte each (255 wholly frozen), rows top-down, `columns`
+    /// to a row, for drawing over the canvas.
+    func frozenPreview(step: Int) -> (columns: Int, rows: Int, mask: [UInt8])? {
         guard hasFrozen, let frozen else { return nil }
-        let step = max(1, Int((Double(max(width, height)) / Double(max(columns, rows))).rounded(.up)))
-        return sample(frozen, kernel: "warp_sample", step: step, columns: columns, rows: rows, format: .r8Unorm, as: UInt8.self)
+        let columns = (width - 1) / step + 1, rows = (height - 1) / step + 1
+        return (columns, rows, sample(frozen, kernel: "warp_sample", step: step, columns: columns, rows: rows, format: .r8Unorm, as: UInt8.self))
+    }
+
+    /// The freeze mask, once painted, for a working copy made later for the same layer to go on with (`adopt`).
+    var freezeMask: MTLTexture? { hasFrozen ? frozen : nil }
+
+    /// Goes on with the freeze mask of an earlier working copy of the same canvas: the mask is in the canvas's grid, not
+    /// the layer's pixels, so an undo or another tool in between leaves it as it was.
+    func adopt(freezeMask: MTLTexture) {
+        guard freezeMask.width == width, freezeMask.height == height else { return }
+        frozen = freezeMask
+        hasFrozen = true
     }
 
     /// `source` read at every `step`th pixel into a small texture the CPU can read, once every dab sent so far has run.

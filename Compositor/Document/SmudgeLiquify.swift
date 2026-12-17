@@ -449,8 +449,12 @@ extension EditorSession {
                                         transform: transform, canvas: document.size, mode: blurMode, settings: brushSettings,
                                         freeze: freeze, reusing: continuing?.warp)
             if liquifying, continuing == nil, let original = stroke.image {
+                // The freeze mask goes on from the session before, if it was this layer's, here, on this canvas.
+                let earlierMask = liquifySession.flatMap { $0.placed(layer, transform: transform, canvas: document.size) ? $0.freezeMask : nil }
+                if let earlierMask { stroke.gpu?.adopt(freezeMask: earlierMask) }
                 liquifySession = LiquifySession(layerID: layer.id, transform: transform, canvas: document.size, original: original,
                                                 warp: stroke.gpu, layerImage: layer.asset?.image)
+                if earlierMask != nil { liquifySession?.refreshOverlays(mesh: showsLiquifyMesh) }
             }
             stroke.append(point, pressure: pressure)
             warpStroke = stroke
@@ -480,9 +484,10 @@ extension EditorSession {
         warp.holdTimer?.invalidate()
         warpStroke = nil
         brushRevision += 1
-        // The session this stroke went on with, if it was Liquify's.
+        // The session this stroke went on with, if it was Liquify's. Its overlays are read back from the GPU only if
+        // this stroke changed them: the freeze mask painted, or the mesh showing.
         let session = warp.mode == .liquify ? liquifySession.flatMap { $0.layerID == warp.layer.id ? $0 : nil } : nil
-        defer { session?.refreshOverlays(mesh: showsLiquifyMesh) }
+        defer { if warp.liquify.paintsFreeze || showsLiquifyMesh { session?.refreshOverlays(mesh: showsLiquifyMesh) } }
         // The freeze mask's brushes change nothing in the layer.
         guard !warp.liquify.paintsFreeze || warp.mode != .liquify else { return }
         guard let touched = warp.touched, let result = warp.image,
