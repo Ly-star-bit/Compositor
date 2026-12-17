@@ -125,7 +125,8 @@ struct CompositorApp: App {
                         .disabled(session.document == nil || !applicationDelegate.projects.canStart)
                     Divider()
                     Button("Close Project") {
-                        if let window = NSApp.keyWindow, window.identifier == SettingsWindowMarker.identifier {
+                        if let window = NSApp.keyWindow,
+                           window.identifier == SettingsWindowMarker.identifier || RetouchPanels.contains(window) {
                             window.close()
                             return
                         }

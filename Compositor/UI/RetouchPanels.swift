@@ -6,12 +6,19 @@ import SwiftUI
     private static let portrait = FloatingPanelController(name: "PortraitRetouch")
     private static let ai = FloatingPanelController(name: "AIPanel")
 
+    // Each has a close button: neither has a Cancel or Done to close it by, as the edit dialogs do.
     static func showPortrait(_ workspace: ProjectWorkspace) {
-        portrait.show(title: String(localized: "Portrait Retouch"), content: PortraitRetouchPanel(workspace: workspace))
+        portrait.show(title: String(localized: "Portrait Retouch"), content: PortraitRetouchPanel(workspace: workspace),
+                      showsCloseButton: true)
     }
 
     static func showAI(_ workspace: ProjectWorkspace) {
-        ai.show(title: String(localized: "AI"), content: AIPanel(workspace: workspace))
+        ai.show(title: String(localized: "AI"), content: AIPanel(workspace: workspace), showsCloseButton: true)
+    }
+
+    /// Whether `window` is one of these panels: ⌘W closes the panel then, as it does Settings, not the project behind it.
+    static func contains(_ window: NSWindow) -> Bool {
+        window.identifier == portrait.identifier || window.identifier == ai.identifier
     }
 }
 

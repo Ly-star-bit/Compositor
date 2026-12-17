@@ -48,7 +48,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         identifier = NSUserInterfaceItemIdentifier(name)
     }
 
-    func show(title: String, content: some View, placement: FloatingPanelPlacement = .automatic) {
+    /// `showsCloseButton` for a panel with no Cancel or Done of its own to close it by, such as the Retouch menu's.
+    func show(title: String, content: some View, placement: FloatingPanelPlacement = .automatic, showsCloseButton: Bool = false) {
         self.placement = placement
         let panel = self.panel ?? makePanel()
         let wasVisible = panel.isVisible
@@ -66,7 +67,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             host.autoresizingMask = [.width, .height]
         }
         panel.contentView = host
-        PanelTitleBar.install(in: panel, title: title)
+        PanelTitleBar.install(in: panel, title: title, showsCloseButton: showsCloseButton)
         if placement == .dockedToMainWindowRight {
             applyDockedFrame(panel: panel)
             installFrameObserver(for: panel)
