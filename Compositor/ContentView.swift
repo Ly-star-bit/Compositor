@@ -405,6 +405,12 @@ struct ContentView: View {
                 ? String(localized: "Hold to swell pixels out from the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .pucker
                 ? String(localized: "Hold to draw pixels in toward the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : session.brushSettings.liquify == .twirlClockwise
+                ? String(localized: "Hold to twirl pixels clockwise around the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : session.brushSettings.liquify == .twirlCounterclockwise
+                ? String(localized: "Hold to twirl pixels counterclockwise around the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : session.brushSettings.liquify == .pushLeft
+                ? String(localized: "Drag to push pixels to the left of the brush’s way: dragging down pushes them right · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : String(localized: "Drag to push pixels · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan"))
         case .cloneStamp:
             String(localized: "Option-click to set the source · Drag to clone · [ ] size · Shift-[ ] hardness · 1–0 opacity · Space to pan")

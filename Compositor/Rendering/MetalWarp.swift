@@ -141,8 +141,11 @@ import Metal
 
     /// Forward warp, as `WarpStroke.push`: what's under the brush moves with it, most at its center, fading to none at its
     /// rim — worked on the offsets (see `offsets`), with the pixels under the dab drawn again from the untouched ones.
-    func push(from a: CGPoint, to b: CGPoint, radius r: Int, diameter: CGFloat, hardness: CGFloat, strength: CGFloat) {
-        let move = SIMD2<Float>(Float(b.x - a.x), Float(b.y - a.y)) * Float(strength)
+    /// `sideways`: Push Left, to the left of the brush's way instead.
+    func push(from a: CGPoint, to b: CGPoint, radius r: Int, diameter: CGFloat, hardness: CGFloat, strength: CGFloat,
+              sideways: Bool = false) {
+        let travel = SIMD2<Float>(Float(b.x - a.x), Float(b.y - a.y))
+        let move = (sideways ? SIMD2(travel.y, -travel.x) : travel) * Float(strength)
         let margin = Int(ceil(max(abs(move.x), abs(move.y)))) + 2
         let cx = Int(b.x.rounded()), cy = Int(b.y.rounded())
         let x0 = max(0, cx - r - margin), x1 = min(width - 1, cx + r + margin)
@@ -158,9 +161,10 @@ import Metal
     }
 
     /// Bloat (`rate` above 0) or Pucker, as `WarpStroke.radial`: each pixel under the brush takes what lay nearer its
-    /// center, or farther out, by `rate` of its distance from it — worked on the offsets, as `push` is.
-    func radial(at center: CGPoint, radius r: Int, diameter: CGFloat, hardness: CGFloat, rate: CGFloat) {
-        let margin = Int(ceil(CGFloat(r) * abs(rate))) + 2
+    /// center, or farther out, by `rate` of its distance from it; Twirl turns it about the center by `turn` — worked on
+    /// the offsets, as `push` is.
+    func radial(at center: CGPoint, radius r: Int, diameter: CGFloat, hardness: CGFloat, rate: CGFloat, turn: CGFloat = 0) {
+        let margin = Int(ceil(CGFloat(r) * (abs(rate) + abs(turn)))) + 2
         let cx = Int(center.x.rounded()), cy = Int(center.y.rounded())
         let x0 = max(0, cx - r - margin), x1 = min(width - 1, cx + r + margin)
         let y0 = max(0, cy - r - margin), y1 = min(height - 1, cy + r + margin)
@@ -169,7 +173,8 @@ import Metal
         guard let (original, offsets, scratch) = offsetTextures(side: max(cw, ch)), let freedom = freedomTexture() else { return }
         let dab = Dab(center: SIMD2(Int32(cx), Int32(cy)), radius: Int32(r), size: SIMD2(Int32(width), Int32(height)),
                       origin: SIMD2(Int32(x0), Int32(y0)), area: SIMD2(Int32(cw), Int32(ch)),
-                      inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: Float(rate), move: .zero)
+                      inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: Float(rate),
+                      move: SIMD2(Float(turn), 0))
         dispatch("warp_copy", dab, textures: [offsets, scratch], threads: max(cw, ch))
         dispatch("warp_radial", dab, textures: [offsets, scratch, original, texture, freedom], threads: 2 * r + 1, area: freeArea)
     }
@@ -350,7 +355,7 @@ import Metal
     }
 
     // Bloat (keep above 0) or Pucker: each pixel takes what lay nearer the brush's center, or farther out, by `keep`
-    // of its distance from it, weighted as a push is.
+    // of its distance from it, weighted as a push is; Twirl turns it about the center by move.x radians.
     kernel void warp_radial(texture2d<float, access::write> offsets [[texture(0)]],
                             texture2d<float, access::read> before [[texture(1)]],
                             texture2d<float, access::read> original [[texture(2)]],
@@ -366,7 +371,8 @@ import Metal
         float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness)
             * freedom(p, mask, area);
         if (w <= 0.0f) return;
-        displace(p, float2(offset) * d.keep * w, offsets, before, original, canvas, d);
+        float2 along = float2(offset);
+        displace(p, (along * d.keep + float2(-along.y, along.x) * d.move.x) * w, offsets, before, original, canvas, d);
     }
     """
 }

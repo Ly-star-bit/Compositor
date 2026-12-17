@@ -86,9 +86,14 @@ struct PortraitRetouchPanel: View {
                 brushButton("Darken Curve", mark: PortraitRetouchNames.darkenMark, mask: true, session: session)
             }
             Text("Liquify").font(.headline)
-            HStack {
-                ForEach(LiquifyMode.allCases, id: \.self) { mode in
-                    Button { session.selectLiquify(mode) } label: { Label(mode.title, systemImage: mode.symbol) }
+            // Six tools, three to a row.
+            Grid(alignment: .leading) {
+                ForEach(0..<2, id: \.self) { row in
+                    GridRow {
+                        ForEach(Array(LiquifyMode.allCases[(row * 3)..<(row * 3 + 3)]), id: \.self) { mode in
+                            Button { session.selectLiquify(mode) } label: { Label(mode.title, systemImage: mode.symbol) }
+                        }
+                    }
                 }
             }
             .disabled(session.document == nil)

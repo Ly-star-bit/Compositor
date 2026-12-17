@@ -63,7 +63,7 @@ extension EditorSession {
     /// `pressure` is a pen's, 0–1; nil for a mouse or trackpad, which presses fully.
     func beginBrush(at point: CGPoint, pressure: CGFloat? = nil) {
         // Spot Healing and Clone Stamp rework image pixels; they have nothing to do on a mask.
-        if tool == .blur, blurMode != .blur { beginWarp(at: point); return }
+        if tool == .blur, blurMode != .blur { beginWarp(at: point, pressure: pressure); return }
         guard tool == .brush || tool == .blur || (tool.isBrushTool && !isMaskSelected) else { return }
         guard canPaint, let layer = activeLayer, let document else { brushError = paintRefusal; return }
         var sourceOffset: CGSize?
@@ -133,7 +133,7 @@ extension EditorSession {
         } catch { cancelBrush(); brushError = error.localizedDescription }
     }
     func continueBrush(at point: CGPoint, pressure: CGFloat? = nil) {
-        if let warpStroke { warpStroke.append(point); lastBrushPoint?.point = point; brushRevision += 1; return }
+        if let warpStroke { warpStroke.append(point, pressure: pressure); lastBrushPoint?.point = point; brushRevision += 1; return }
         guard let brushStroke else { return }
         brushPointer = point
         if let pressure { brushPressure = pressure }

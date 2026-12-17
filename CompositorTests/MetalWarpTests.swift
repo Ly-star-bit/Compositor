@@ -270,3 +270,92 @@ import Testing
         #expect(worst <= 1, "\(placement): the layer holds what the stroke showed, to within \(worst)")
     }
 }
+
+/// Liquify's other tools, on the GPU and the CPU: Twirl turns what's under the brush the way it says, Push Left moves it
+/// to the left of the brush's way, and a pen pressing lightly moves it less.
+@MainActor struct LiquifyToolTests {
+    /// A dark picture with a bright dot at `dot`, or bright below `edge` if given.
+    private func picture(dot: CGPoint? = nil, edge: CGFloat? = nil) throws -> CGImage {
+        let context = try BrushRaster.context(width: 300, height: 200, mask: false)
+        context.setFillColor(CGColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        if let dot { context.fillEllipse(in: CGRect(x: dot.x - 6, y: dot.y - 6, width: 12, height: 12)) }
+        if let edge { context.fill(CGRect(x: 0, y: edge, width: 300, height: 200 - edge)) }
+        return try #require(context.makeImage())
+    }
+
+    private func bytes(_ image: CGImage) throws -> [UInt8] {
+        let context = try BrushRaster.copy(image)
+        return Array(UnsafeBufferPointer(start: try #require(context.data).assumingMemoryBound(to: UInt8.self),
+                                         count: context.bytesPerRow * context.height))
+    }
+
+    private func stroke(_ image: CGImage, _ mode: LiquifyMode, gpu: Bool, pressureStrength: Bool = false) throws -> WarpStroke {
+        let layer = ImageLayer(asset: ImportedImage(image: image, thumbnail: image, name: "Picture"), origin: .zero)
+        var settings = BrushSettings()
+        settings.diameter = 120
+        settings.hardness = 0.3
+        settings.opacity = 0.8
+        settings.liquify = mode
+        settings.pressureOpacity = pressureStrength
+        let stroke = try WarpStroke(layer: layer, image: image, transform: layer.transform, canvas: CGSize(width: 300, height: 200),
+                                    mode: .liquify, settings: settings, useGPU: gpu)
+        #expect((stroke.gpu != nil) == gpu)
+        return stroke
+    }
+
+    /// Where the bright pixels are, on average.
+    private func brightCenter(_ pixels: [UInt8]) -> CGPoint {
+        var x = 0.0, y = 0.0, count = 0.0
+        for row in 0..<200 { for column in 0..<300 where pixels[(row * 300 + column) * 4] > 128 {
+            x += Double(column); y += Double(row); count += 1
+        } }
+        return CGPoint(x: x / max(1, count), y: y / max(1, count))
+    }
+
+    /// Held over a dot to the right of the brush's center, Twirl Clockwise carries it down (clockwise on screen, rows
+    /// running down) and Counterclockwise up.
+    @Test(arguments: [false, true], [LiquifyMode.twirlClockwise, .twirlCounterclockwise])
+    func twirlTurnsTheWayItSays(gpu: Bool, mode: LiquifyMode) throws {
+        if gpu, GPUCanvasRenderer.shared == nil { return }
+        let image = try picture(dot: CGPoint(x: 180, y: 100))
+        let stroke = try stroke(image, mode, gpu: gpu)
+        stroke.append(CGPoint(x: 150, y: 100))
+        for _ in 0..<30 { stroke.hold() }
+        let moved = brightCenter(try bytes(try #require(stroke.image)))
+        if mode == .twirlClockwise { #expect(moved.y > 108, "GPU \(gpu): the dot went to \(moved)") }
+        else { #expect(moved.y < 92, "GPU \(gpu): the dot went to \(moved)") }
+        #expect(moved.x < 180, "and round toward the center's side: \(moved)")
+    }
+
+    /// Dragged rightward along the edge of a bright lower half, Push Left pushes the bright part up, over the dark.
+    @Test(arguments: [false, true])
+    func pushLeftMovesToTheLeftOfTheWay(gpu: Bool) throws {
+        if gpu, GPUCanvasRenderer.shared == nil { return }
+        let image = try picture(edge: 100)
+        let stroke = try stroke(image, .pushLeft, gpu: gpu)
+        for x in stride(from: 60.0, through: 240, by: 3) { stroke.append(CGPoint(x: x, y: 100)) }
+        let result = try bytes(try #require(stroke.image)), before = try bytes(image)
+        // Just above the edge, along the middle of the stroke: dark before, bright now.
+        let band = (110..<190).flatMap { x in (88..<98).map { y in (y * 300 + x) * 4 } }
+        let now = band.map { Double(result[$0]) }.reduce(0, +) / Double(band.count)
+        let was = band.map { Double(before[$0]) }.reduce(0, +) / Double(band.count)
+        #expect(now > was + 60, "GPU \(gpu): above the edge went from \(was) to \(now)")
+    }
+
+    /// With pressure for Strength on, a light touch moves pixels much less than a full one.
+    @Test(arguments: [false, true])
+    func aLightTouchMovesLess(gpu: Bool) throws {
+        if gpu, GPUCanvasRenderer.shared == nil { return }
+        let image = try picture(edge: 100)
+        let before = try bytes(image)
+        func change(pressure: CGFloat) throws -> Int {
+            let stroke = try stroke(image, .push, gpu: gpu, pressureStrength: true)
+            for y in stride(from: 140.0, through: 60, by: -3) { stroke.append(CGPoint(x: 150, y: y), pressure: pressure) }
+            return zip(try bytes(try #require(stroke.image)), before).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        }
+        let light = try change(pressure: 0.25), full = try change(pressure: 1)
+        #expect(Double(light) < Double(full) * 0.6, "GPU \(gpu): light \(light), full \(full)")
+    }
+}

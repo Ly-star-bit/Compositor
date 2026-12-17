@@ -1290,7 +1290,7 @@
 "Purple Hue" = "紫色色相";
 "Purples" = "紫色";
 "Push" = "推移";
-"Push moves pixels along with the brush · Bloat swells them out from its center, and Pucker draws them in, while the button is held · With a selection, everything outside it is frozen" = "推移会让像素随画笔移动 · 按住鼠标时，膨胀使像素从中心向外鼓起，收缩则将像素向内拉拢 · 有选区时，选区外的部分全部冻结";
+"Push moves pixels along with the brush, Push Left to the side of its way · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · With a selection, everything outside it is frozen" = "推移让像素随画笔移动，左推让像素移到画笔行进方向的左侧 · 按住鼠标时，旋转扭曲让像素打旋，膨胀使像素从中心向外鼓起，收缩则向内拉拢 · 有选区时，选区外的部分全部冻结";
 "Put each pixel's brightness back afterwards, so only the color moves" = "之后恢复每个像素的亮度，使只有颜色发生变化";
 "Quality" = "品质";
 "Queued (%lld ahead)…" = "排队中（前面还有 %lld 个）…";
@@ -1866,3 +1866,14 @@
 "Reset Face" = "复位脸部";
 "Reset All" = "全部复位";
 "Group" = "分组";
+"Push Left" = "左推";
+"Twirl Clockwise" = "顺时针旋转扭曲";
+"Twirl Counterclockwise" = "逆时针旋转扭曲";
+"Liquify Push Left" = "液化左推";
+"Liquify Twirl Clockwise" = "液化顺时针旋转扭曲";
+"Liquify Twirl Counterclockwise" = "液化逆时针旋转扭曲";
+"Hold to twirl pixels clockwise around the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan" = "按住让像素绕画笔中心顺时针旋转 · [ ] 大小 · Shift-[ ] 硬度 · 1–0 强度 · 空格键平移";
+"Hold to twirl pixels counterclockwise around the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan" = "按住让像素绕画笔中心逆时针旋转 · [ ] 大小 · Shift-[ ] 硬度 · 1–0 强度 · 空格键平移";
+"Drag to push pixels to the left of the brush’s way: dragging down pushes them right · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan" = "拖移把像素推到画笔行进方向的左侧：向下拖则推向右侧 · [ ] 大小 · Shift-[ ] 硬度 · 1–0 强度 · 空格键平移";
+"Pen pressure sets the strength: a light touch moves pixels less, up to the brush’s Strength" = "用笔的压力控制强度：轻按时像素移动得少，最多到画笔设定的强度";
+"Pressure for strength" = "压力控制强度";

@@ -29,10 +29,14 @@ struct BrushControls: View {
                         }.fixedSize()
                         .help("Liquify pushes pixels · Blur softens · Smudge drags color along")
                         if session.blurMode == .liquify {
-                            CompositorSegmentedPicker("Liquify", selection: $session.brushSettings.liquify,
-                                                     options: LiquifyMode.allCases) { Text($0.title) }
-                            .fixedSize()
-                            .help("Push moves pixels along with the brush · Bloat swells them out from its center, and Pucker draws them in, while the button is held · With a selection, everything outside it is frozen")
+                            // Six tools: a menu, where segments would crowd the bar.
+                            Picker("Liquify", selection: $session.brushSettings.liquify) {
+                                ForEach(LiquifyMode.allCases, id: \.self) { mode in
+                                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                                }
+                            }
+                            .labelsHidden().pickerStyle(.menu).fixedSize()
+                            .help("Push moves pixels along with the brush, Push Left to the side of its way · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · With a selection, everything outside it is frozen")
                         }
                     }
                     if session.tool == .spotHealing {
@@ -103,6 +107,13 @@ struct BrushControls: View {
                             .toggleStyle(PenPressureToggleStyle())
                             .help("Pen pressure sets the opacity: a light touch paints fainter, up to the brush’s Opacity")
                             .accessibilityLabel("Pressure for opacity")
+                    }
+                    // Liquify and Smudge go by a pen's pressure too, as Photoshop's Liquify does with Stylus Pressure.
+                    if session.tool == .blur, session.blurMode != .blur, PenInput.shared.seen {
+                        Toggle(isOn: $session.brushSettings.pressureOpacity) { Image(systemName: "pencil.tip.crop.circle") }
+                            .toggleStyle(PenPressureToggleStyle())
+                            .help("Pen pressure sets the strength: a light touch moves pixels less, up to the brush’s Strength")
+                            .accessibilityLabel("Pressure for strength")
                     }
                     // Blur softens by a radius of its own, apart from how strongly it lays the softening down.
                     if session.tool == .blur, session.blurMode == .blur {

@@ -13,15 +13,21 @@ nonisolated enum BlurToolMode: String, CaseIterable, Sendable {
     case smudge = "Smudge"
 }
 
-/// Liquify's tools, as Photoshop's are for portraits: Push moves what's under the brush along with it; Bloat swells it
-/// out from the brush's center and Pucker draws it in (an eye a little larger, a jaw or a nose a little slimmer), both
-/// working on while the button is held, faster at a higher Strength.
+/// Liquify's tools, as Photoshop's are for portraits: Push moves what's under the brush along with it, and Push Left
+/// moves it sideways, to the left of the way the brush goes (up as it goes right: along an arm or a waist, to slim it);
+/// Twirl turns it around the brush's center; Bloat swells it out from the center and Pucker draws it in (an eye a little
+/// larger, a jaw or a nose a little slimmer). Twirl, Bloat and Pucker work on while the button is held, faster at a
+/// higher Strength.
 nonisolated enum LiquifyMode: String, CaseIterable, Sendable {
-    case push = "Push", bloat = "Bloat", pucker = "Pucker"
+    case push = "Push", pushLeft = "Push Left", twirlClockwise = "Twirl Clockwise",
+         twirlCounterclockwise = "Twirl Counterclockwise", bloat = "Bloat", pucker = "Pucker"
     var title: String { rawValue.localized }
     var symbol: String {
         switch self {
         case .push: "hand.point.up.left"
+        case .pushLeft: "arrow.left.to.line"
+        case .twirlClockwise: "arrow.clockwise"
+        case .twirlCounterclockwise: "arrow.counterclockwise"
         case .bloat: "arrow.up.left.and.arrow.down.right"
         case .pucker: "arrow.down.right.and.arrow.up.left"
         }
@@ -30,11 +36,22 @@ nonisolated enum LiquifyMode: String, CaseIterable, Sendable {
     /// Bloat, in for Pucker. Dabs come thirty times a second while the button is held.
     var rate: CGFloat {
         switch self {
-        case .push: 0
         case .bloat: 0.025
         case .pucker: -0.025
+        default: 0
         }
     }
+    /// How far each dab turns what's under the brush, in radians where it turns most, at full strength: about two
+    /// degrees, a full turn's sixth each second held. Clockwise on screen for Twirl Clockwise.
+    var turn: CGFloat {
+        switch self {
+        case .twirlClockwise: 0.035
+        case .twirlCounterclockwise: -0.035
+        default: 0
+        }
+    }
+    /// Works around the brush's center while the button is held, rather than moving things along with the brush.
+    var isRadial: Bool { rate != 0 || turn != 0 }
 }
 
 /// How free Liquify leaves each pixel to move under a selection: everything outside it is frozen, as Photoshop's
@@ -120,8 +137,11 @@ final class WarpStroke {
     private var last: CGPoint?
     /// Bloat and Pucker: dabs again where the brush is while the button is held (see `EditorSession.beginWarp`).
     var holdTimer: Timer?
-    /// Bloat and Pucker swell or draw in around the brush rather than moving along with it.
-    var isRadial: Bool { liquify != .push }
+    /// Twirl, Bloat and Pucker work around the brush rather than moving along with it.
+    var isRadial: Bool { liquify.isRadial }
+    /// A pen's pressure, 0…1, scaling Strength when the brush's pressure for it is on (`pressureOpacity`); 1 otherwise.
+    var pressure: CGFloat = 1
+    private let pressureStrength: Bool
     /// Liquify under a selection: how far each pixel is free to move. Nil with no selection, or for Smudge.
     let freedom: LiquifyFreedom?
     /// Smudge: the color the brush carries, a (2r+1)² RGBA square.
@@ -138,6 +158,7 @@ final class WarpStroke {
         liquify = mode == .liquify ? settings.liquify : .push
         let freedom = mode == .liquify ? try freeze.map(LiquifyFreedom.init) : nil
         self.freedom = freedom
+        pressureStrength = settings.pressureOpacity
         diameter = max(2, settings.diameter)
         hardness = min(0.98, max(0, settings.hardness))
         strength = min(1, max(0.01, settings.opacity))
@@ -176,8 +197,13 @@ final class WarpStroke {
         return t * t * (3 - 2 * t)
     }
 
-    /// Continues the stroke to `point`, dabbing along the way, then refreshes `image`.
-    func append(_ point: CGPoint) {
+    /// Strength as this dab has it: the brush's, times the pen's pressure when that's on.
+    private var dabStrength: CGFloat { pressureStrength ? max(0.01, strength * pressure) : strength }
+
+    /// Continues the stroke to `point`, dabbing along the way, then refreshes `image`. `pressure`: the pen's, when it
+    /// has one.
+    func append(_ point: CGPoint, pressure: CGFloat? = nil) {
+        if let pressure { self.pressure = min(1, max(0, pressure)) }
         guard let from = last else {
             last = point
             if mode == .smudge {
@@ -213,8 +239,11 @@ final class WarpStroke {
             let t = CGFloat(step) / CGFloat(steps)
             let next = CGPoint(x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t)
             if let gpu {
-                if mode == .smudge { gpu.smudge(at: next, radius: radius, diameter: diameter, hardness: hardness, strength: strength) }
-                else { gpu.push(from: previous, to: next, radius: radius, diameter: diameter, hardness: hardness, strength: strength) }
+                if mode == .smudge { gpu.smudge(at: next, radius: radius, diameter: diameter, hardness: hardness, strength: dabStrength) }
+                else {
+                    gpu.push(from: previous, to: next, radius: radius, diameter: diameter, hardness: hardness, strength: dabStrength,
+                             sideways: liquify == .pushLeft)
+                }
             } else if mode == .smudge { smudge(at: next) } else { push(from: previous, to: next) }
             points.append(next)
             // A dab changes only the pixels within its radius of where it lands.
@@ -228,18 +257,18 @@ final class WarpStroke {
         refresh()
     }
 
-    /// Bloat or Pucker once more where the brush is: called while the button is held still.
+    /// Twirl, Bloat or Pucker once more where the brush is: called while the button is held still.
     func hold() {
         guard isRadial, let last else { return }
         dab(at: last)
         refresh()
     }
 
-    /// One Bloat or Pucker dab at `center`.
+    /// One Twirl, Bloat or Pucker dab at `center`.
     private func dab(at center: CGPoint) {
-        let rate = liquify.rate * strength
-        if let gpu { gpu.radial(at: center, radius: radius, diameter: diameter, hardness: hardness, rate: rate) }
-        else { radial(at: center, rate: rate) }
+        let rate = liquify.rate * dabStrength, turn = liquify.turn * dabStrength
+        if let gpu { gpu.radial(at: center, radius: radius, diameter: diameter, hardness: hardness, rate: rate, turn: turn) }
+        else { radial(at: center, rate: rate, turn: turn) }
         points.append(center)
         let reach = CGFloat(radius + 2)
         let dab = CGRect(x: center.x - reach, y: center.y - reach, width: reach * 2, height: reach * 2)
@@ -276,7 +305,7 @@ final class WarpStroke {
     private func smudge(at center: CGPoint) {
         let r = radius, side = 2 * r + 1
         let cx = Int(center.x.rounded()), cy = Int(center.y.rounded())
-        let keep = Float(strength), invR = 1 / Float(diameter / 2)
+        let keep = Float(dabStrength), invR = 1 / Float(diameter / 2)
         for dy in -r...r {
             let y = cy + dy
             guard y >= 0, y < height else { continue }
@@ -300,17 +329,22 @@ final class WarpStroke {
         }
     }
 
-    /// Forward warp: pixels under the brush move with it, most at its center, fading to none at its rim.
+    /// Forward warp: pixels under the brush move with it, most at its center, fading to none at its rim. Push Left moves
+    /// them as far, to the left of the brush's way (rows run down, so that's (dy, −dx)).
     private func push(from a: CGPoint, to b: CGPoint) {
-        let move = SIMD2<Float>(Float(b.x - a.x), Float(b.y - a.y)) * Float(strength)
+        let travel = SIMD2<Float>(Float(b.x - a.x), Float(b.y - a.y))
+        let move = (liquify == .pushLeft ? SIMD2(travel.y, -travel.x) : travel) * Float(dabStrength)
         displace(around: b, margin: Int(ceil(max(abs(move.x), abs(move.y)))) + 2) { _, w in move * w }
     }
 
     /// Bloat (`rate` above 0) or Pucker: each pixel under the brush takes what lay nearer its center, or farther out, by
-    /// `rate` of its distance from it, most halfway out, none at the center or the rim.
-    private func radial(at center: CGPoint, rate: CGFloat) {
-        let rate = Float(rate)
-        displace(around: center, margin: Int(ceil(Float(radius) * abs(rate))) + 2) { offset, w in offset * rate * w }
+    /// `rate` of its distance from it, most halfway out, none at the center or the rim. Twirl: each turns about the
+    /// center by `turn` (radians; above 0 clockwise on screen, rows running down), as far out as Bloat's reach.
+    private func radial(at center: CGPoint, rate: CGFloat, turn: CGFloat) {
+        let rate = Float(rate), turn = Float(turn)
+        displace(around: center, margin: Int(ceil(Float(radius) * (abs(rate) + abs(turn)))) + 2) { offset, w in
+            (offset * rate + SIMD2(-offset.y, offset.x) * turn) * w
+        }
     }
 
     /// Redraws each pixel within the brush around `center` from the pixels as they were, `move` (given its offset from
@@ -360,7 +394,7 @@ final class WarpStroke {
 }
 
 extension EditorSession {
-    func beginWarp(at point: CGPoint) {
+    func beginWarp(at point: CGPoint, pressure: CGFloat? = nil) {
         guard canPaint, !isMaskSelected, let active = activeLayer, let document else {
             brushError = isMaskSelected ? String(localized: "Smudge and Liquify work on a layer's pixels, not its mask.") : paintRefusal
             return
@@ -375,12 +409,12 @@ extension EditorSession {
             let stroke = try WarpStroke(layer: layer, image: image, deep: try layer.asset.flatMap { try DeepLayer.flattened($0) },
                                         transform: displayedTransform(for: layer),
                                         canvas: document.size, mode: blurMode, settings: brushSettings, freeze: freeze)
-            stroke.append(point)
+            stroke.append(point, pressure: pressure)
             warpStroke = stroke
             lastBrushPoint = (point, layer.id, false)
             brushRevision += 1
             if stroke.isRadial {
-                // Bloat and Pucker go on while the button is held, as Photoshop's do, even with the pointer still.
+                // Twirl, Bloat and Pucker go on while the button is held, as Photoshop's do, even with the pointer still.
                 let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self, weak stroke] timer in
                     MainActor.assumeIsolated {
                         guard let self, let stroke, self.warpStroke === stroke else { timer.invalidate(); return }
