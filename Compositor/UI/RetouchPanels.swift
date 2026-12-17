@@ -93,6 +93,9 @@ struct PortraitRetouchPanel: View {
             }
             .disabled(session.document == nil)
             .help("To freeze what shouldn’t move, as with Photoshop’s Freeze Mask, select what should first: everything outside the selection stays where it is")
+            Button { session.beginFilter(.faceLiquify) } label: { Label("Face-Aware Liquify…", systemImage: "face.smiling") }
+                .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
+                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
             Text("Inspect").font(.headline)
             HStack {
                 Button("Black & White") { session.toggleInspection(blackWhite: true) }

@@ -210,6 +210,8 @@ struct FilterSheet: View {
                 control("Remove Distortion", \.distortion, range: -100...100, unit: "", decimals: 0, logarithmic: false)
                 Text("Positive straightens lines that bow outward (barrel); negative, lines that bow inward (pincushion).")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            case .faceLiquify:
+                faceLiquifyControls
             }
             // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
             if session.adjustmentOriginal == nil {
@@ -559,6 +561,51 @@ struct FilterSheet: View {
     }
 
     /// The setting put back to its filter's default, as a double-click on a colored slider does.
+    /// Face-Aware Liquify's sliders for the face chosen, Photoshop's, in its groups. Closer together than the other
+    /// panels' rows, so all sixteen fit on a laptop's screen.
+    private var faceLiquifyControls: some View {
+        let count = settings.faceLiquify.faces.count
+        let range = FaceAdjustments.range
+        return VStack(alignment: .leading, spacing: 7) {
+            if count > 1 {
+                Picker("Face", selection: Binding(get: { settings.faceLiquify.selected },
+                                                  set: { index in update { $0.faceLiquify.selected = index } })) {
+                    ForEach(0..<count, id: \.self) { Text("Face \($0 + 1)") }
+                }
+                .help("The faces are numbered from the picture’s left; each has its own settings")
+            }
+            Text("Eyes").font(.headline)
+            control("Eye Size", \.faceLiquify.current.eyeSize, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Eye Height", \.faceLiquify.current.eyeHeight, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Eye Width", \.faceLiquify.current.eyeWidth, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Eye Tilt", \.faceLiquify.current.eyeTilt, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Eye Distance", \.faceLiquify.current.eyeDistance, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            Text("Nose").font(.headline).padding(.top, 4)
+            control("Nose Height", \.faceLiquify.current.noseHeight, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Nose Width", \.faceLiquify.current.noseWidth, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            Text("Mouth").font(.headline).padding(.top, 4)
+            control("Smile", \.faceLiquify.current.smile, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Upper Lip", \.faceLiquify.current.upperLip, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Lower Lip", \.faceLiquify.current.lowerLip, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Mouth Width", \.faceLiquify.current.mouthWidth, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Mouth Height", \.faceLiquify.current.mouthHeight, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            Text("Face Shape").font(.headline).padding(.top, 4)
+            control("Forehead", \.faceLiquify.current.forehead, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Chin Height", \.faceLiquify.current.chinHeight, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Jawline", \.faceLiquify.current.jawline, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            control("Face Width", \.faceLiquify.current.faceWidth, range: range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            HStack {
+                Button("Reset Face") { update { $0.faceLiquify.current = FaceAdjustments() } }
+                    .disabled(settings.faceLiquify.current.isNeutral)
+                if count > 1 {
+                    Button("Reset All") { update { $0.faceLiquify.faces = Array(repeating: FaceAdjustments(), count: count) } }
+                        .disabled(settings.faceLiquify.faces.allSatisfy(\.isNeutral))
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
     static func resetting(_ key: WritableKeyPath<FilterSettings, Double>, in settings: FilterSettings) -> FilterSettings {
         var value = settings
         value[keyPath: key] = FilterSettings()[keyPath: key]

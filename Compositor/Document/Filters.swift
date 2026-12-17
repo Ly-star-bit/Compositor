@@ -22,6 +22,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     case volumetricLight = "Volumetric Light"
     case rimLight = "Rim Light"
     case lensCorrection = "Lens Correction"
+    case faceLiquify = "Face-Aware Liquify"
     case cameraRaw = "Camera Raw Filter"
     case removeBackground = "Remove Background"
     case contentAwareFill = "Content-Aware Fill"
@@ -39,7 +40,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     /// 16-bit pixels, rather than three times through `DeepLayer.run`.
     var runsAtSixteenBits: Bool {
         self == .gaussianBlur || self == .motionBlur || self == .progressiveBlur || self == .bloomGlow || self == .lensEffects
-            || self == .sharpen || self == .rimLight || self == .volumetricLight
+            || self == .sharpen || self == .rimLight || self == .volumetricLight || self == .faceLiquify
     }
     /// Filters whose output channels each depend on all three input channels (Camera Raw's color, and the ones that work
     /// from brightness), which a 16-bit layer runs the slower, channel-by-channel way (`DeepLayer.run`).
@@ -163,6 +164,8 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     var matteContrast: Double = 25
     /// Remove Background: contracts (negative) or expands (positive) the mask edge, in layer pixels.
     var shiftEdge: Double = 0
+    /// Face-Aware Liquify: each face's sliders. The faces themselves are found as the panel opens (`FilterEdit.faces`).
+    var faceLiquify = FaceLiquifySettings()
     var normalized: Self {
         func clamp(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
             value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
@@ -210,6 +213,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
         result.rimLight = rimLight.normalized
         result.volumetric = volumetric.normalized
         result.cameraRaw = cameraRaw.normalized
+        result.faceLiquify = faceLiquify.normalized
         return result
     }
 }
@@ -242,6 +246,8 @@ nonisolated struct FilterJob: @unchecked Sendable {
     var noiseOrigin: CGPoint = .zero
     /// A 16-bit layer's pixels, for a filter that works in Core Image (`FilterKind.runsAtSixteenBits`): rendered at 16 bits.
     var sixteenBit = false
+    /// Face-Aware Liquify: the faces, in the layer's own pixels (`scale` takes them into `image`'s).
+    var faces: [FaceLandmarks] = []
     /// Camera Raw's Option-drag clipping view. Preview only; committing leaves this nil.
     var cameraRawClipping: CameraRawClipping? = nil
     /// Persistent histogram clipping indicators. Preview only; committing leaves these off.
@@ -356,6 +362,14 @@ nonisolated enum PixelFilter {
         let edges = CIImage(cgImage: job.image)
         let image: CGImage
         switch job.kind {
+        case .faceLiquify:
+            // Held still outside a selection, a soft edge partly, as Liquify is, rather than blended back in through it
+            // after (below), which would leave a seam where a moved edge met the unmoved picture.
+            let freedom = try job.selection.map {
+                try FaceLiquify.freedom($0, width: job.image.width, height: job.image.height, pixelToDocument: job.mapping)
+            }
+            return try FaceLiquify.apply(settings.faceLiquify, faces: job.faces.map { $0.scaled(by: job.scale) }, to: job.image,
+                                         freedom: freedom)
         case .curves: image = try settings.curves.apply(job.image)
         case .exposure: image = try settings.exposure.apply(job.image)
         case .gradientMap: image = try settings.gradientMap.apply(job.image)
@@ -606,6 +620,9 @@ final class FilterEdit {
     var preparing = false
     /// Add Noise's grain, fixed while the panel is open so changing Amount doesn't reshuffle it.
     let seed = UInt32.random(in: .min ... .max)
+    /// Face-Aware Liquify: the faces found as the panel opened, in the layer's pixels, which the preview and OK both
+    /// reshape, so OK makes what the preview showed.
+    var faces: [FaceLandmarks] = []
     /// Camera Raw panel eyes. Off drops that group's amounts from the preview and from OK, without clearing the sliders.
     var showsCameraRawLight = true
     var showsCameraRawColor = true
@@ -828,6 +845,7 @@ final class FilterEdit {
                             mapping: previewMapping, seed: seed)
         job.canvas = canvas
         job.canvasSides = canvasSides
+        job.faces = faces
         job.cameraRawClipping = cameraRawClipping
         job.showsShadowClipping = showsShadowClipping
         job.showsHighlightClipping = showsHighlightClipping
@@ -867,6 +885,21 @@ extension EditorSession {
                 layer.asset = ImportedImage(image: clear, thumbnail: try PixelAdjust.thumbnail(of: clear), name: layer.name)
             }
             var settings = filterSettings
+            // Face-Aware Liquify finds the faces first: none, and there's nothing for it to do. Each opens with its
+            // sliders at 0; Last Filter gives each the sliders of the face in its place last time.
+            var faces: [FaceLandmarks] = []
+            if kind == .faceLiquify {
+                guard !isMaskSelected else {
+                    brushError = String(localized: "Face-Aware Liquify reshapes a layer’s pixels, not its mask.")
+                    return
+                }
+                if let image = layer.asset?.image { faces = try FaceLiquify.detect(in: image) }
+                guard !faces.isEmpty else {
+                    brushError = String(localized: "No face found on this layer. Select the photo’s layer: the faces in it should be large enough to see clearly, and not turned far away.")
+                    return
+                }
+                settings.faceLiquify = repeating ? settings.faceLiquify.fitted(to: faces.count) : FaceLiquifySettings(faces: faces.count)
+            }
             // Progressive Blur starts sharp at the top of the layer's visible part, blurring to its foot; Last Filter
             // keeps the line it had.
             if kind == .progressiveBlur, !repeating {
@@ -903,6 +936,7 @@ extension EditorSession {
             let edit = try FilterEdit(kind: kind, layer: layer, selection: selection?.clip(canvas: document.size), settings: settings,
                                       growingTo: area, canvas: document.size)
             if fillsCanvas { edit.canvas = canvas }
+            edit.faces = faces
             edit.startedEmpty = startedEmpty
             edit.repeating = repeating
             filterEdit = edit
@@ -1169,6 +1203,7 @@ extension EditorSession {
                             settings: edit.renderSettings(), scale: 1, selection: edit.selection, mapping: mapping, seed: edit.seed)
         job.canvas = edit.canvas
         job.canvasSides = edit.canvasSides
+        job.faces = edit.faces
         let cached = edit.kind.isAutomatic && edit.preparedSettings == edit.settings ? edit.preparedPreview : nil
         do {
             let grown = keepsOutline ? nil : edit.grownTransform

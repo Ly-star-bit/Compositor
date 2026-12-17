@@ -69,6 +69,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 ### Portrait retouching
 - The Portrait Retouch panel (Retouch menu) sets up a retouch in one click, as ordinary layers to go on working on: frequency separation (Linear Light, rebuilding the photo to within a level, 16-bit for a 16-bit photo), skin smoothing behind a black mask to brush in, a neutral gray layer for dodge and burn, dual curves, and hidden black-and-white and color inspection views tuned to the face. Everyday and Studio presets; radii sized from the face Vision finds
 - One-click brush set-ups for dodge and burn, skin smoothing and the dual curves, and Liquify's tools
+- Face-Aware Liquify (Filter or Retouch menu): Vision finds each face, and sixteen sliders, Photoshop's, reshape its eyes, nose, mouth and face shape without a brush. Sized from the face's own landmarks, so they fit a face of any size turned any way; each face has its own settings; 16-bit and HDR layers are reshaped at their own depth; with a selection, what's outside it holds still
 - Layers are named as the compositor-retouch skill names its own, by the emoji they begin with, so each recognizes what the other made
 
 ### AI

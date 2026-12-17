@@ -482,6 +482,7 @@ struct CompositorApp: App {
                     Button("Inspection Layers") { buildRetouch { $0.inspection = true } }
                         .disabled(!session.canBuildPortraitRetouch)
                     Divider()
+                    filterMenuItem(.faceLiquify)
                     Menu("Liquify") {
                         ForEach(LiquifyMode.allCases, id: \.self) { mode in
                             Button(mode.title) { session.selectLiquify(mode) }
