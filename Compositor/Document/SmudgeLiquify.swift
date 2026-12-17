@@ -37,6 +37,50 @@ nonisolated enum LiquifyMode: String, CaseIterable, Sendable {
     }
 }
 
+/// How free Liquify leaves each pixel to move under a selection: everything outside it is frozen, as Photoshop's
+/// Liquify freezes what's outside a selection, and a feathered edge partly so. The selection's coverage, a byte a pixel
+/// (255 wholly free), over the rectangle at `x`, `y`, top-left rows; nothing outside that moves.
+nonisolated struct LiquifyFreedom: Sendable {
+    let x: Int, y: Int, width: Int, height: Int
+    let bytes: [UInt8]
+
+    init(_ clip: SelectionClip) throws {
+        guard let coverage = clip.coverage, clip.rect.width >= 1, clip.rect.height >= 1 else {
+            // An empty selection: nothing is free to move.
+            x = 0; y = 0; width = 1; height = 1; bytes = [0]
+            return
+        }
+        x = Int(clip.rect.minX.rounded()); y = Int(clip.rect.minY.rounded())
+        width = coverage.width; height = coverage.height
+        // Drawn into a gray context as it is, unflipped, the image's top row stays the first in memory: the
+        // selection's top row, as `SelectionClip.apply` places it.
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = context.data else { throw ExportError.render }
+        context.draw(coverage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        bytes = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: width * height))
+    }
+
+    /// The selection with its soft edge made hard, for putting the result into the layer: the stroke has already held
+    /// still what's frozen, and moved a soft edge only partly, so clipped to that edge again on the way in, it would
+    /// land less moved than the stroke showed it. Everything it could move, and nothing else.
+    func hardClip() throws -> SelectionClip {
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = context.data?.assumingMemoryBound(to: UInt8.self) else { throw ExportError.render }
+        for (i, byte) in bytes.enumerated() { data[i] = byte > 0 ? 255 : 0 }
+        guard let image = context.makeImage() else { throw ExportError.render }
+        return SelectionClip(rect: CGRect(x: x, y: y, width: width, height: height), coverage: image)
+    }
+
+    /// How free the document pixel at `px`, `py` is, from 0 (frozen) to 1.
+    func at(_ px: Int, _ py: Int) -> Float {
+        let u = px - x, v = py - y
+        guard u >= 0, v >= 0, u < width, v < height else { return 0 }
+        return Float(bytes[v * width + u]) / 255
+    }
+}
+
 /// A Smudge or Liquify stroke in progress. It works on the active layer as the canvas shows it, at document size,
 /// changing it dab by dab; the canvas shows that working copy in place of the layer. When the stroke ends, the result
 /// is painted into the layer's own pixels along the stroke's path (see `EditorSession.finishWarp`).
@@ -78,17 +122,22 @@ final class WarpStroke {
     var holdTimer: Timer?
     /// Bloat and Pucker swell or draw in around the brush rather than moving along with it.
     var isRadial: Bool { liquify != .push }
+    /// Liquify under a selection: how far each pixel is free to move. Nil with no selection, or for Smudge.
+    let freedom: LiquifyFreedom?
     /// Smudge: the color the brush carries, a (2r+1)² RGBA square.
     private var carried: [Float] = []
     private var scratch: [Float] = []
 
     /// `deep`: a 16-bit layer's 16-bit pixels (`DeepLayer`). With the GPU the working copy is then 16-bit too, so the
-    /// stroke keeps the layer's precision; the CPU dabs work at 8 bits.
+    /// stroke keeps the layer's precision; the CPU dabs work at 8 bits. `freeze`: the selection, outside which Liquify
+    /// moves nothing.
     init(layer: ImageLayer, image: CGImage, deep: CGImage? = nil, transform: LayerTransform, canvas: CGSize, mode: BlurToolMode,
-         settings: BrushSettings, useGPU: Bool = true) throws {
+         settings: BrushSettings, freeze: SelectionClip? = nil, useGPU: Bool = true) throws {
         self.layer = layer
         self.mode = mode
         liquify = mode == .liquify ? settings.liquify : .push
+        let freedom = mode == .liquify ? try freeze.map(LiquifyFreedom.init) : nil
+        self.freedom = freedom
         diameter = max(2, settings.diameter)
         hardness = min(0.98, max(0, settings.hardness))
         strength = min(1, max(0.01, settings.opacity))
@@ -104,6 +153,8 @@ final class WarpStroke {
             LayerRenderer.draw(image, transform: transform, center: transform.center, in: context)
             if useGPU { gpu = MetalWarp(pixels: context) }
         }
+        // With no room on the GPU for the selection, the CPU does the dabs: left to the GPU, they'd move what's frozen.
+        if let freedom, let working = gpu, !working.freeze(freedom) { gpu = nil }
         if gpu == nil, context.bitsPerComponent != 8 {
             context = try BrushRaster.context(width: width, height: height, mask: false)
             LayerRenderer.draw(image, transform: transform, center: transform.center, in: context)
@@ -286,7 +337,8 @@ final class WarpStroke {
             for dx in -r...r {
                 let x = cx + dx
                 guard x >= x0, x <= x1 else { continue }
-                let w = weight(Float(dx * dx + dy * dy).squareRoot() * invR)
+                // Frozen pixels stay where they are, and partly frozen ones move that much less.
+                let w = weight(Float(dx * dx + dy * dy).squareRoot() * invR) * (freedom?.at(x, y) ?? 1)
                 guard w > 0 else { continue }
                 // Bilinear sample of the old pixels, from behind the brush's travel.
                 let moved = move(SIMD2(Float(dx), Float(dy)), w)
@@ -318,9 +370,11 @@ extension EditorSession {
         guard let image = layer.asset?.image else { return }
         finishOpacityEdit()
         do {
+            // Liquify moves nothing outside a selection, as Photoshop's freezes it.
+            let freeze = blurMode == .liquify ? try selection?.clip(canvas: document.size) : nil
             let stroke = try WarpStroke(layer: layer, image: image, deep: try layer.asset.flatMap { try DeepLayer.flattened($0) },
                                         transform: displayedTransform(for: layer),
-                                        canvas: document.size, mode: blurMode, settings: brushSettings)
+                                        canvas: document.size, mode: blurMode, settings: brushSettings, freeze: freeze)
             stroke.append(point)
             warpStroke = stroke
             lastBrushPoint = (point, layer.id, false)
@@ -354,6 +408,7 @@ extension EditorSession {
         do {
             let stroke = try makeRasterEdit(for: current, settings: brushSettings)
             stroke.editName = warp.mode == .liquify && warp.liquify != .push ? warp.liquify.rawValue : warp.mode.rawValue
+            if let freedom = warp.freedom { stroke.selectionClip = try freedom.hardClip() }
             try stroke.replace(with: result, in: touched)
             if !stroke.patches.isEmpty { try commitPaintSnapshot(stroke) }
         } catch { brushError = error.localizedDescription }

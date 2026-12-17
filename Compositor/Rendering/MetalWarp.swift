@@ -24,6 +24,10 @@ import Metal
     private var offsets: MTLTexture?
     /// Liquify: the offsets in the dab's area as they were before the dab, which the dab reads.
     private var scratch: MTLTexture?
+    /// Liquify under a selection: how free each pixel is to move (see `LiquifyFreedom`), over `freeArea` (x, y, width,
+    /// height); with none, a 1×1 stand-in never read, and an area 0 wide.
+    private var freedom: MTLTexture?
+    private var freeArea = SIMD4<Int32>(repeating: 0)
     private var buffer: MTLCommandBuffer?
     private var encoder: MTLComputeCommandEncoder?
     private var last: MTLCommandBuffer?
@@ -88,7 +92,7 @@ import Metal
         return renderer.device.makeTexture(descriptor: descriptor)
     }
 
-    private func dispatch(_ name: String, _ dab: Dab, textures: [MTLTexture], threads: Int) {
+    private func dispatch(_ name: String, _ dab: Dab, textures: [MTLTexture], threads: Int, area: SIMD4<Int32>? = nil) {
         guard let pipeline = Self.pipelines?[name] else { return }
         var dab = dab
         dab.steps = steps
@@ -102,6 +106,7 @@ import Metal
         encoder.setComputePipelineState(pipeline)
         for (index, texture) in textures.enumerated() { encoder.setTexture(texture, index: index) }
         encoder.setBytes(&dab, length: MemoryLayout<Dab>.stride, index: 0)
+        if var area { encoder.setBytes(&area, length: MemoryLayout<SIMD4<Int32>>.stride, index: 1) }
         let group = MTLSize(width: 16, height: 16, depth: 1)
         encoder.dispatchThreadgroups(MTLSize(width: (threads + 15) / 16, height: (threads + 15) / 16, depth: 1),
                                      threadsPerThreadgroup: group)
@@ -144,12 +149,12 @@ import Metal
         let y0 = max(0, cy - r - margin), y1 = min(height - 1, cy + r + margin)
         guard x0 <= x1, y0 <= y1 else { return }
         let cw = x1 - x0 + 1, ch = y1 - y0 + 1
-        guard let (original, offsets, scratch) = offsetTextures(side: max(cw, ch)) else { return }
+        guard let (original, offsets, scratch) = offsetTextures(side: max(cw, ch)), let freedom = freedomTexture() else { return }
         let dab = Dab(center: SIMD2(Int32(cx), Int32(cy)), radius: Int32(r), size: SIMD2(Int32(width), Int32(height)),
                       origin: SIMD2(Int32(x0), Int32(y0)), area: SIMD2(Int32(cw), Int32(ch)),
                       inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: 0, move: move)
         dispatch("warp_copy", dab, textures: [offsets, scratch], threads: max(cw, ch))
-        dispatch("warp_push", dab, textures: [offsets, scratch, original, texture], threads: 2 * r + 1)
+        dispatch("warp_push", dab, textures: [offsets, scratch, original, texture, freedom], threads: 2 * r + 1, area: freeArea)
     }
 
     /// Bloat (`rate` above 0) or Pucker, as `WarpStroke.radial`: each pixel under the brush takes what lay nearer its
@@ -161,12 +166,39 @@ import Metal
         let y0 = max(0, cy - r - margin), y1 = min(height - 1, cy + r + margin)
         guard x0 <= x1, y0 <= y1 else { return }
         let cw = x1 - x0 + 1, ch = y1 - y0 + 1
-        guard let (original, offsets, scratch) = offsetTextures(side: max(cw, ch)) else { return }
+        guard let (original, offsets, scratch) = offsetTextures(side: max(cw, ch)), let freedom = freedomTexture() else { return }
         let dab = Dab(center: SIMD2(Int32(cx), Int32(cy)), radius: Int32(r), size: SIMD2(Int32(width), Int32(height)),
                       origin: SIMD2(Int32(x0), Int32(y0)), area: SIMD2(Int32(cw), Int32(ch)),
                       inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: Float(rate), move: .zero)
         dispatch("warp_copy", dab, textures: [offsets, scratch], threads: max(cw, ch))
-        dispatch("warp_radial", dab, textures: [offsets, scratch, original, texture], threads: 2 * r + 1)
+        dispatch("warp_radial", dab, textures: [offsets, scratch, original, texture, freedom], threads: 2 * r + 1, area: freeArea)
+    }
+
+    /// Holds Liquify still outside a selection, as `WarpStroke` does on the CPU: from here on, each pixel moves only as
+    /// far as `freedom` frees it to. False when there's no room for it on the GPU.
+    func freeze(_ freedom: LiquifyFreedom) -> Bool {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: freedom.width,
+                                                                  height: freedom.height, mipmapped: false)
+        descriptor.usage = .shaderRead
+        descriptor.storageMode = .shared
+        guard let texture = renderer.device.makeTexture(descriptor: descriptor) else { return false }
+        freedom.bytes.withUnsafeBytes {
+            texture.replace(region: MTLRegionMake2D(0, 0, freedom.width, freedom.height), mipmapLevel: 0,
+                            withBytes: $0.baseAddress!, bytesPerRow: freedom.width)
+        }
+        self.freedom = texture
+        freeArea = SIMD4(Int32(freedom.x), Int32(freedom.y), Int32(freedom.width), Int32(freedom.height))
+        return true
+    }
+
+    /// What the Liquify dabs read their freedom from: the selection's, or with none, a stand-in they never read.
+    private func freedomTexture() -> MTLTexture? {
+        if let freedom { return freedom }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)
+        descriptor.usage = .shaderRead
+        descriptor.storageMode = .shared
+        freedom = renderer.device.makeTexture(descriptor: descriptor)
+        return freedom
     }
 
     /// The untouched layer, the offsets and a scratch square at least `side` across. The first dab keeps the layer as
@@ -263,6 +295,15 @@ import Metal
         to.write(float4(0.0f), gid);
     }
 
+    // How free a selection leaves the pixel at p to move: its coverage over `area` (x, y, width, height), none outside
+    // it; with no selection (an area 0 wide), all of it.
+    static inline float freedom(int2 p, texture2d<float, access::read> mask, constant int4 &area) {
+        if (area.z == 0) return 1.0f;
+        int2 q = p - area.xy;
+        if (q.x < 0 || q.y < 0 || q.x >= area.z || q.y >= area.w) return 0.0f;
+        return mask.read(uint2(q)).r;
+    }
+
     // Moves the pixel at p by `move`: the offset it takes is the one found `move` back from it, less `move`; its color
     // is the untouched layer's, there, sampled once.
     static inline void displace(int2 p, float2 move, texture2d<float, access::write> offsets,
@@ -293,13 +334,17 @@ import Metal
                           texture2d<float, access::read> before [[texture(1)]],
                           texture2d<float, access::read> original [[texture(2)]],
                           texture2d<float, access::write> canvas [[texture(3)]],
-                          constant Dab &d [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+                          texture2d<float, access::read> mask [[texture(4)]],
+                          constant Dab &d [[buffer(0)]], constant int4 &area [[buffer(1)]],
+                          uint2 gid [[thread_position_in_grid]]) {
         int side = 2 * d.radius + 1;
         if (int(gid.x) >= side || int(gid.y) >= side) return;
         int2 offset = int2(gid) - d.radius, p = d.center + offset;
         int2 last = d.origin + d.area - 1;
         if (p.x < d.origin.x || p.y < d.origin.y || p.x > last.x || p.y > last.y) return;
-        float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness);
+        // Frozen pixels stay where they are, and partly frozen ones move that much less.
+        float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness)
+            * freedom(p, mask, area);
         if (w <= 0.0f) return;
         displace(p, d.move * w, offsets, before, original, canvas, d);
     }
@@ -310,13 +355,16 @@ import Metal
                             texture2d<float, access::read> before [[texture(1)]],
                             texture2d<float, access::read> original [[texture(2)]],
                             texture2d<float, access::write> canvas [[texture(3)]],
-                            constant Dab &d [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+                            texture2d<float, access::read> mask [[texture(4)]],
+                            constant Dab &d [[buffer(0)]], constant int4 &area [[buffer(1)]],
+                            uint2 gid [[thread_position_in_grid]]) {
         int side = 2 * d.radius + 1;
         if (int(gid.x) >= side || int(gid.y) >= side) return;
         int2 offset = int2(gid) - d.radius, p = d.center + offset;
         int2 last = d.origin + d.area - 1;
         if (p.x < d.origin.x || p.y < d.origin.y || p.x > last.x || p.y > last.y) return;
-        float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness);
+        float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness)
+            * freedom(p, mask, area);
         if (w <= 0.0f) return;
         displace(p, float2(offset) * d.keep * w, offsets, before, original, canvas, d);
     }

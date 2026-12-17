@@ -32,7 +32,7 @@ struct BrushControls: View {
                             CompositorSegmentedPicker("Liquify", selection: $session.brushSettings.liquify,
                                                      options: LiquifyMode.allCases) { Text($0.title) }
                             .fixedSize()
-                            .help("Push moves pixels along with the brush · Bloat swells them out from its center, and Pucker draws them in, while the button is held")
+                            .help("Push moves pixels along with the brush · Bloat swells them out from its center, and Pucker draws them in, while the button is held · With a selection, everything outside it is frozen")
                         }
                     }
                     if session.tool == .spotHealing {

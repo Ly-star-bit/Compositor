@@ -399,6 +399,8 @@ struct ContentView: View {
                 ? String(localized: "Drag to soften · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.blurMode == .smudge
                 ? String(localized: "Drag to smudge · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : session.selection != nil
+                ? String(localized: "Liquify moves only what’s selected: outside the selection is frozen · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .bloat
                 ? String(localized: "Hold to swell pixels out from the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .pucker

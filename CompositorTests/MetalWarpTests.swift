@@ -143,3 +143,100 @@ import Testing
         #expect(worst <= 1, "\(mode.rawValue): the layer differs from the stroke by \(worst)")
     }
 }
+
+/// Liquify under a selection holds everything outside it still, as Photoshop's does, on the GPU and the CPU alike: a
+/// stroke across the selection's edge moves what's inside and leaves the outside exactly as it was, so nothing jumps
+/// back with a seam when the stroke is let go.
+@MainActor struct LiquifyFreezeTests {
+    /// Checks down and across, so a move either way shows.
+    private func photo() throws -> CGImage {
+        let context = try BrushRaster.context(width: 300, height: 200, mask: false)
+        let data = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        for y in 0..<200 { for x in 0..<300 {
+            let i = y * context.bytesPerRow + x * 4
+            data[i] = UInt8(x * 255 / 300); data[i + 1] = UInt8(y * 255 / 200)
+            data[i + 2] = (x / 8 + y / 8) % 2 == 0 ? 230 : 30; data[i + 3] = 255
+        } }
+        return try #require(context.makeImage())
+    }
+
+    private func bytes(_ image: CGImage) throws -> [UInt8] {
+        let context = try BrushRaster.copy(image)
+        return Array(UnsafeBufferPointer(start: try #require(context.data).assumingMemoryBound(to: UInt8.self),
+                                         count: context.bytesPerRow * context.height))
+    }
+
+    /// The selection: a triangle in the top-left corner, its long edge running from (150, 0) to (0, 100). Unlike a
+    /// rectangle, it isn't the same turned upside down within the box around it.
+    private let selection = DocumentSelection(path: {
+        let path = CGMutablePath()
+        path.addLines(between: [CGPoint(x: 0, y: 0), CGPoint(x: 150, y: 0), CGPoint(x: 0, y: 100)])
+        path.closeSubpath()
+        return path
+    }())
+
+    /// How much the pixels wholly inside and wholly outside the selection changed, all channels summed; those its edge
+    /// crosses, partly frozen, count in neither.
+    private func change(_ result: [UInt8], from untouched: [UInt8]) -> (inside: Int, outside: Int) {
+        var inside = 0, outside = 0
+        for y in 0..<200 { for x in 0..<300 {
+            let i = (y * 300 + x) * 4
+            let difference = (0..<4).reduce(0) { $0 + abs(Int(result[i + $1]) - Int(untouched[i + $1])) }
+            if Double(x + 1) / 150 + Double(y + 1) / 100 <= 1 { inside += difference }
+            else if Double(x) / 150 + Double(y) / 100 >= 1 { outside += difference }
+        } }
+        return (inside, outside)
+    }
+
+    @Test(arguments: [false, true], [LiquifyMode.push, .bloat])
+    func outsideTheSelectionStaysPut(gpu: Bool, mode: LiquifyMode) throws {
+        if gpu, GPUCanvasRenderer.shared == nil { return }
+        let image = try photo()
+        let layer = ImageLayer(asset: ImportedImage(image: image, thumbnail: image, name: "Photo"), origin: .zero)
+        var settings = BrushSettings()
+        settings.diameter = 120
+        settings.hardness = 0.3
+        settings.opacity = 0.8
+        settings.liquify = mode
+        let stroke = try WarpStroke(layer: layer, image: image, transform: layer.transform, canvas: CGSize(width: 300, height: 200),
+                                    mode: .liquify, settings: settings,
+                                    freeze: try selection.clip(canvas: CGSize(width: 300, height: 200)), useGPU: gpu)
+        #expect((stroke.gpu != nil) == gpu)
+        if mode == .push {
+            // Out across the long edge, then on down the canvas.
+            for x in stride(from: 20.0, through: 200, by: 4) { stroke.append(CGPoint(x: x, y: 30)) }
+            for y in stride(from: 30.0, through: 170, by: 4) { stroke.append(CGPoint(x: 200, y: y)) }
+        } else {
+            // Swelling out from the middle of the long edge, where half the brush is frozen.
+            stroke.append(CGPoint(x: 75, y: 50))
+            for _ in 0..<40 { stroke.hold() }
+        }
+        let moved = change(try bytes(try #require(stroke.image)), from: try bytes(image))
+        #expect(moved.outside == 0, "\(mode.rawValue), GPU \(gpu): outside the selection changed by \(moved.outside)")
+        #expect(moved.inside > 50_000, "\(mode.rawValue), GPU \(gpu): inside it moved too little, \(moved.inside)")
+    }
+
+    /// The same through the editor: with a selection, letting go of a Liquify stroke leaves the layer outside it as it
+    /// was, and the inside as the stroke showed it.
+    @Test func releasingKeepsTheOutsideAsItWas() throws {
+        let session = EditorSession()
+        session.createDocument(width: 300, height: 200)
+        let image = try photo()
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Photo"))
+        session.setSelection(selection, name: "Select")
+        session.selectTool(.blur)
+        session.blurMode = .liquify
+        session.brushSettings.liquify = .push
+        session.brushSettings.diameter = 120
+        session.beginBrush(at: CGPoint(x: 20, y: 30))
+        for step in 1...45 { session.continueBrush(at: CGPoint(x: 20 + Double(step) * 4, y: 30)) }
+        let shown = try bytes(try #require(session.warpStroke?.image))
+        session.finishBrushImmediately()
+        let result = try bytes(try #require(session.activeLayer?.asset?.image))
+        let moved = change(result, from: try bytes(image))
+        #expect(moved.outside == 0, "outside the selection changed by \(moved.outside)")
+        #expect(moved.inside > 50_000, "inside it moved too little, \(moved.inside)")
+        let worst = zip(result, shown).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+        #expect(worst <= 1, "the layer holds what the stroke showed, to within \(worst)")
+    }
+}

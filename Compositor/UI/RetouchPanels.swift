@@ -92,6 +92,7 @@ struct PortraitRetouchPanel: View {
                 }
             }
             .disabled(session.document == nil)
+            .help("To freeze what shouldn’t move, as with Photoshop’s Freeze Mask, select what should first: everything outside the selection stays where it is")
             Text("Inspect").font(.headline)
             HStack {
                 Button("Black & White") { session.toggleInspection(blackWhite: true) }

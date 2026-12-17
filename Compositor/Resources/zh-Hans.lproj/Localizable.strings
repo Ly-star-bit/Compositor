@@ -1290,7 +1290,7 @@
 "Purple Hue" = "紫色色相";
 "Purples" = "紫色";
 "Push" = "推移";
-"Push moves pixels along with the brush · Bloat swells them out from its center, and Pucker draws them in, while the button is held" = "推移会让像素随画笔移动 · 按住鼠标时，膨胀使像素从中心向外鼓起，收缩则将像素向内拉拢";
+"Push moves pixels along with the brush · Bloat swells them out from its center, and Pucker draws them in, while the button is held · With a selection, everything outside it is frozen" = "推移会让像素随画笔移动 · 按住鼠标时，膨胀使像素从中心向外鼓起，收缩则将像素向内拉拢 · 有选区时，选区外的部分全部冻结";
 "Put each pixel's brightness back afterwards, so only the color moves" = "之后恢复每个像素的亮度，使只有颜色发生变化";
 "Quality" = "品质";
 "Queued (%lld ahead)…" = "排队中（前面还有 %lld 个）…";
@@ -1833,3 +1833,5 @@
 "“%@” has nothing to export" = "“%@”没有可导出的内容";
 "“%@” isn't a web address. Check the base URL in Settings › AI." = "“%@”不是网址。请在“设置 › AI”中检查接口地址。";
 "“%@” was changed on disk." = "“%@”已在磁盘上被更改。";
+"Liquify moves only what’s selected: outside the selection is frozen · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan" = "液化只移动选区内的部分，选区外已冻结 · [ ] 大小 · Shift-[ ] 硬度 · 1–0 强度 · 空格键平移";
+"To freeze what shouldn’t move, as with Photoshop’s Freeze Mask, select what should first: everything outside the selection stays where it is" = "想像 Photoshop 的冻结蒙版那样固定不该动的地方，先选中要液化的部分：选区外的一切都保持不动";
