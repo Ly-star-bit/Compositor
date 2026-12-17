@@ -23,7 +23,7 @@ struct ShapeControls: View {
                 session.shapeKind = kind
             }),
                                      options: ShapeKind.allCases) {
-                Text($0.rawValue)
+                Text($0.rawValue.localized)
             }.fixedSize()
             .help("Shift-U (or Tab) steps through Rectangle, Ellipse and Line")
             HStack(spacing: 6) {
@@ -79,7 +79,7 @@ struct ShapeControls: View {
                     Picker("Style", selection: Binding(get: { session.displayedLineStyle },
                                                       set: { session.setDisplayedLineStyle($0) })) {
                         ForEach(ShapeLineStyle.allCases, id: \.self) { style in
-                            Image(nsImage: LineSample.style(style)).accessibilityLabel(style.rawValue).tag(style)
+                            Image(nsImage: LineSample.style(style)).accessibilityLabel(style.rawValue.localized).tag(style)
                         }
                     }
                     .pickerStyle(.menu).labelsHidden().fixedSize()
@@ -91,7 +91,7 @@ struct ShapeControls: View {
                     Picker("Cap", selection: Binding(get: { session.displayedLineCap },
                                                     set: { session.setDisplayedLineCap($0) })) {
                         ForEach(ShapeLineCap.allCases, id: \.self) { cap in
-                            Label { Text(cap.rawValue) } icon: { Image(nsImage: LineSample.cap(cap)) }.tag(cap)
+                            Label { Text(cap.rawValue.localized) } icon: { Image(nsImage: LineSample.cap(cap)) }.tag(cap)
                         }
                     }
                     .pickerStyle(.menu).labelsHidden().fixedSize()

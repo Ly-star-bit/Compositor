@@ -92,7 +92,7 @@ struct ColorPaletteControls: View {
         }
     }
     private func swatch(background: Bool) -> some View {
-        let label = background ? "Background color" : "Foreground color"
+        let label = background ? String(localized: "Background color") : String(localized: "Foreground color")
         return Button {
             // With a picker open, the swatch is one more color to sample into it, as the canvas is.
             if session.colorPicker != nil { session.sampleSwatchIntoColorPicker(background: background); return }

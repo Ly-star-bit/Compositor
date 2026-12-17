@@ -406,7 +406,7 @@ private struct ProjectTabButton: View {
         .foregroundStyle(active ? Color.primary : inactiveText)
         .background(tabFill, in: Capsule())
         .overlay(Capsule().strokeBorder(targeted ? Color.accentColor : .clear, lineWidth: 2))
-        .help(targeted ? "Add to \(tab.title)" : tab.title)
+        .help(targeted ? String(localized: "Add to \(tab.title)") : tab.title)
         .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier, ProjectWorkspace.layerType], delegate:
             ProjectTabDropDelegate(workspace: workspace, destination: tab.id, targeted: $targeted))
     }

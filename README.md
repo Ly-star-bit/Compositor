@@ -61,10 +61,19 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Pen pressure for the Brush's size and opacity, on a graphics tablet; the Pen and Pencil follow it on their own
 - Spot Healing Brush (content-aware)
 - Clone Stamp, aligned or not, sampling one layer or all of them
-- Blur tool, on pixels or masks
+- Blur tool, on pixels or masks, with Smudge and Liquify (Push, and Bloat and Pucker, which swell or draw in what's under the brush while the button is held)
 - Gradient tool and Shape tool (rectangles, rounded rectangles, ellipses and lines), which stay editable rather than being rasterized
 - Type tool (T): inline multiline editing in draggable, resizable paragraph boxes; font, size, color, alignment and spacing in the tool header; transform text and use it as a clipping mask
 - Eyedropper and a full color picker
+
+### Portrait retouching
+- The Portrait Retouch panel (Retouch menu) sets up a retouch in one click, as ordinary layers to go on working on: frequency separation (Linear Light, rebuilding the photo to within a level, 16-bit for a 16-bit photo), skin smoothing behind a black mask to brush in, a neutral gray layer for dodge and burn, dual curves, and hidden black-and-white and color inspection views tuned to the face. Everyday and Studio presets; radii sized from the face Vision finds
+- One-click brush set-ups for dodge and burn, skin smoothing and the dual curves, and Liquify's tools
+- Layers are named as the compositor-retouch skill names its own, by the emoji they begin with, so each recognizes what the other made
+
+### AI
+- The AI panel (Retouch menu) removes objects, fills a selection from a description, replaces the background (the subject found by Vision) and grows the canvas, through a service set up in Settings › AI: an OpenAI-compatible endpoint, Google Gemini, ComfyUI on your Mac or network with your own workflows, Stability AI, Replicate or fal. Keys stay in the keychain, and only the area being edited is sent, when you click Generate
+- Results go in as a new layer whose mask shows them only where they belong; up to four results to choose between
 
 ### Adjustments and filters
 - Camera Raw filter: light, color, curves, color mixer, color grading, detail, optics and geometry, in a panel beside the canvas; each section resets to its defaults from its header
@@ -104,7 +113,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 
 ## Translations
 
-Compositor is English only for now, and translation pull requests aren't being accepted. It's maintained by one person, every new string would need translating from then on, and translations in languages I don't read can't be reviewed. I'll revisit this once the app settles; until then, please don't open localization PRs.
+Compositor is in English and Simplified Chinese. It follows the system's language, or the one chosen in Settings › General › Language. The Chinese is in `Compositor/Resources/zh-Hans.lproj/Localizable.strings`, keyed by the English text; text held in a `String` is written with `String(localized:)`, and names that are also identifiers (an enum's raw value saved in projects) are shown through `.localized` (see `UI/Localization.swift`).
 
 ## Other platforms
 

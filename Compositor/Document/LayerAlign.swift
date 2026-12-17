@@ -6,6 +6,8 @@ nonisolated enum LayerAlignment: String, CaseIterable, Sendable {
     case left = "Left Edges", horizontalCenter = "Horizontal Centers", right = "Right Edges"
     case top = "Top Edges", verticalCenter = "Vertical Centers", bottom = "Bottom Edges"
 
+    var title: String { rawValue.localized }
+
     var symbol: String {
         switch self {
         case .left: return "align.horizontal.left"
@@ -33,6 +35,8 @@ nonisolated enum LayerAlignment: String, CaseIterable, Sendable {
 nonisolated enum LayerDistribution: String, CaseIterable, Sendable {
     case horizontalCenters = "Horizontal Centers", verticalCenters = "Vertical Centers"
     case horizontalSpacing = "Horizontal Spacing", verticalSpacing = "Vertical Spacing"
+
+    var title: String { rawValue.localized }
 
     var symbol: String {
         switch self {

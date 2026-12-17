@@ -29,6 +29,8 @@ nonisolated struct BrushSettings: Sendable {
     var smoothing: CGFloat = 0
     /// Blur: how far it softens, in canvas pixels, whatever the brush's size. Strength sets how much.
     var blurRadius: CGFloat = 5
+    /// Liquify: push, or swell out or draw in what's under the brush.
+    var liquify = LiquifyMode.push
     /// Spot-healing uses nearby source pixels instead of the foreground color.
     /// Erase: the stroke clears the layer's pixels instead of painting color on them.
     var erasing = false

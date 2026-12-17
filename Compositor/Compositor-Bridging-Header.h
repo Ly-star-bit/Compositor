@@ -8,4 +8,5 @@
 #import "Rendering/AdjustPixels.h"
 #import "Rendering/DitherPixels.h"
 #import "Rendering/DeepPixels.h"
+#import "Rendering/RetouchPixels.h"
 #import "ThirdParty/libwebp/src/webp/encode.h"

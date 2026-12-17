@@ -177,9 +177,12 @@ extension CommandPaletteEntry {
         let selected = session.selection != nil
         return [
             CommandPaletteEntry(id: selected ? "Layer › Add Layer Mask from Selection" : "Layer › Add Layer Mask",
+                                title: selected ? String(localized: "Layer › Add Layer Mask from Selection") : String(localized: "Layer › Add Layer Mask"),
                                 shortcut: nil, isEnabled: canAdd,
                                 perform: { [weak session] in session?.addMask(revealing: true) }),
             CommandPaletteEntry(id: selected ? "Layer › Add Layer Mask Hiding Selection" : "Layer › Add Layer Mask (Hide All)",
+                                title: selected ? String(localized: "Layer › Add Layer Mask Hiding Selection")
+                                    : String(localized: "Layer › Add Layer Mask (Hide All)"),
                                 shortcut: nil, isEnabled: canAdd,
                                 perform: { [weak session] in session?.addMask(revealing: false) }),
         ]
@@ -190,7 +193,7 @@ extension CommandPaletteEntry {
     /// command's shortcut would.
     static func tools(for session: EditorSession) -> [CommandPaletteEntry] {
         typealias Setup = (EditorSession) -> Void
-        let tools: [(String, String, NavigationTool, Setup?)] = [
+        let tools: [(LocalizedStringResource, String, NavigationTool, Setup?)] = [
             ("Move / Transform", "V", .move, nil),
             ("Rectangular Marquee", "M", .marquee, { $0.marqueeKind = .rectangle }),
             ("Elliptical Marquee", "M", .marquee, { $0.marqueeKind = .ellipse }),
@@ -203,7 +206,9 @@ extension CommandPaletteEntry {
             ("Eraser", "E", .brush, { $0.brushMode = .erase }),
             ("Spot Healing Brush", "J", .spotHealing, nil),
             ("Clone Stamp", "S", .cloneStamp, nil),
-            ("Liquify", "R", .blur, { $0.blurMode = .liquify }),
+            ("Liquify", "R", .blur, { $0.blurMode = .liquify; $0.brushSettings.liquify = .push }),
+            ("Liquify Bloat", "R", .blur, { $0.blurMode = .liquify; $0.brushSettings.liquify = .bloat }),
+            ("Liquify Pucker", "R", .blur, { $0.blurMode = .liquify; $0.brushSettings.liquify = .pucker }),
             ("Blur", "R", .blur, { $0.blurMode = .blur }),
             ("Smudge", "R", .blur, { $0.blurMode = .smudge }),
             ("Gradient", "G", .gradient, nil),
@@ -216,7 +221,8 @@ extension CommandPaletteEntry {
             ("Zoom", "Z", .zoom, nil),
         ]
         return tools.map { name, key, tool, setup in
-            CommandPaletteEntry(id: "Tool › \(name)", shortcut: key, isEnabled: session.document != nil,
+            CommandPaletteEntry(id: "Tool › \(name.key)", title: String(localized: "Tool › \(String(localized: name))"),
+                                shortcut: key, isEnabled: session.document != nil,
                                 perform: { [weak session] in
                                     guard let session else { return }
                                     session.selectTool(tool)

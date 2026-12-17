@@ -10,13 +10,13 @@ struct BrushControls: View {
                     if session.tool == .brush {
                         CompositorSegmentedPicker("Mode", selection: $session.brushMode,
                                                  options: BrushToolMode.allCases) {
-                            Text($0.rawValue)
+                            Text($0.rawValue.localized)
                         }.fixedSize()
                         .help("Paint with the foreground color (B), or erase pixels away (E)")
                         // After Paint and Erase, which Tab switches: the tip serves both.
                         Picker("Brush", selection: $session.brushKind) {
                             ForEach(BrushKind.allCases, id: \.self) { kind in
-                                Label(kind.rawValue, systemImage: kind.symbol).tag(kind)
+                                Label(kind.rawValue.localized, systemImage: kind.symbol).tag(kind)
                             }
                         }
                         .labelsHidden().pickerStyle(.menu).fixedSize()
@@ -25,14 +25,20 @@ struct BrushControls: View {
                     if session.tool == .blur {
                         CompositorSegmentedPicker("Mode", selection: $session.blurMode,
                                                  options: BlurToolMode.allCases) {
-                            Text($0.rawValue)
+                            Text($0.rawValue.localized)
                         }.fixedSize()
                         .help("Liquify pushes pixels · Blur softens · Smudge drags color along")
+                        if session.blurMode == .liquify {
+                            CompositorSegmentedPicker("Liquify", selection: $session.brushSettings.liquify,
+                                                     options: LiquifyMode.allCases) { Text($0.title) }
+                            .fixedSize()
+                            .help("Push moves pixels along with the brush · Bloat swells them out from its center, and Pucker draws them in, while the button is held")
+                        }
                     }
                     if session.tool == .spotHealing {
                         CompositorSegmentedPicker("Type", selection: $session.spotHealingMode,
                                                  options: SpotHealingMode.allCases) {
-                            Text($0.rawValue)
+                            Text($0.rawValue.localized)
                         }.fixedSize()
                         .accessibilityIdentifier("spotHealingType")
                     }

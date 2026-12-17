@@ -61,7 +61,7 @@ struct CameraRawSlider: View {
     var value: Double
     var range: ClosedRange<Double>
     var track: CameraRawSliderTrack
-    var help: String
+    var help: LocalizedStringResource
     var onChange: (Double) -> Void
     var onReset: () -> Void
 

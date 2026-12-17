@@ -71,8 +71,11 @@ struct CommandPaletteView: View {
 @MainActor
 final class CommandPaletteController {
     static let shared = CommandPaletteController()
-    /// Left out of the palette: the palette itself and the system menus.
-    static let skipped: Set<String> = ["Search Commands…", "Window", "Help", "Services"]
+    /// Left out of the palette: the palette itself and the system menus, by their titles in English and as shown.
+    static var skipped: Set<String> {
+        let titles = ["Search Commands…", "Window", "Help", "Services"]
+        return Set(titles + titles.map(\.localized) + [NSApp.windowsMenu, NSApp.helpMenu, NSApp.servicesMenu].compactMap { $0?.title })
+    }
 
     private(set) var panel: PalettePanel?
     private weak var window: NSWindow?

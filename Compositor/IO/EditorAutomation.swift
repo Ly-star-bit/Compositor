@@ -129,10 +129,10 @@ final class EditorAutomation {
                 throw Failure("Close the current dialog and try the MCP request again.")
             }
             let alert = NSAlert()
-            alert.messageText = "Allow MCP control?"
-            alert.informativeText = "Local MCP clients can view and edit open projects, import media, and save or export your work. You can change this in Settings → General."
-            alert.addButton(withTitle: "Don’t Allow").keyEquivalent = "\u{1b}"
-            alert.addButton(withTitle: "Allow").keyEquivalent = ""
+            alert.messageText = String(localized: "Allow MCP control?")
+            alert.informativeText = String(localized: "Local MCP clients can view and edit open projects, import media, and save or export your work. You can change this in Settings → General.")
+            alert.addButton(withTitle: String(localized: "Don’t Allow")).keyEquivalent = "\u{1b}"
+            alert.addButton(withTitle: String(localized: "Allow")).keyEquivalent = ""
             NSApp.activate()
             let answer: NSApplication.ModalResponse
             if let window, window.isVisible {
@@ -450,9 +450,9 @@ final class EditorAutomation {
     private var busy: Failure { Failure("Finish the current editor operation and make sure a project is open.") }
 
     private func commands(_ session: EditorSession) -> [CommandPaletteEntry] {
-        let editorMenus = Set(["Image", "Layer", "Select", "Filter", "View"])
+        let editorMenus = Set(["Image", "Layer", "Select", "Filter", "View"].flatMap { [$0, $0.localized] })
         let menuEntries = NSApp.mainMenu.map { menu in
-            CommandPaletteMenu.entries(in: menu, skipping: ["File", "Edit", "Window", "Help"])
+            CommandPaletteMenu.entries(in: menu, skipping: Set(["File", "Edit", "Window", "Help"].flatMap { [$0, $0.localized] }))
                 .filter { editorMenus.contains(String($0.title.split(separator: "›", maxSplits: 1)[0]).trimmingCharacters(in: .whitespaces)) }
         } ?? []
         return menuEntries + CommandPaletteEntry.tools(for: session)

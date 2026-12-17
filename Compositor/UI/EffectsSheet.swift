@@ -167,11 +167,11 @@ struct EffectsSheet: View {
             ColorSwatch(color: Color(red: Double(color?.red ?? 0), green: Double(color?.green ?? 0), blue: Double(color?.blue ?? 0)))
         }
         .buttonStyle(.plain)
-        .help(kind.rawValue + " color")
-        .accessibilityLabel(kind.rawValue + " color")
+        .help(String(localized: "\(kind.title) color"))
+        .accessibilityLabel(String(localized: "\(kind.title) color"))
     }
 
-    private func slider(_ title: String, value: Binding<CGFloat>, range: ClosedRange<CGFloat>,
+    private func slider(_ title: LocalizedStringResource, value: Binding<CGFloat>, range: ClosedRange<CGFloat>,
                         inputRange: ClosedRange<CGFloat>? = nil, unit: String) -> some View {
         let limits = inputRange ?? range
         let setAmount: (Double) -> Void = { amount in
@@ -185,7 +185,7 @@ struct EffectsSheet: View {
             // to the end of the slider until the user drags it again.
             AppSlider(value: Binding(get: { min(range.upperBound, max(range.lowerBound, value.wrappedValue)) },
                                   set: { value.wrappedValue = $0 }), in: range)
-            TextField(title, value: Binding(get: { Double(value.wrappedValue) },
+            TextField(String(localized: title), value: Binding(get: { Double(value.wrappedValue) },
                                             set: setAmount),
                       format: .number.precision(.fractionLength(0)))
                 .frame(width: 48).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)

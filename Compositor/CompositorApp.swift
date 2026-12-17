@@ -8,7 +8,7 @@ struct CompositorApp: App {
     @AppStorage("navigator.visible") private var showsNavigator = false
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
-        Button("\(kind.rawValue)…") { session.beginFilter(kind) }
+        Button(kind.title + "…") { session.beginFilter(kind) }
             .disabled(!(kind == .vignette ? session.canVignette : session.canAdjustColors) || session.hueSaturation != nil)
     }
     var body: some Scene {
@@ -70,12 +70,12 @@ struct CompositorApp: App {
                             .configuredKeyboardShortcut("z", modifiers: [.command, .shift]).disabled(!session.canRedoHueSaturationChange)
                     } else {
                         // A Save or Open panel's name field undoes its own typing (see `isEditingText`).
-                        Button(session.history.canUndo ? "Undo \(session.history.undoName)" : "Undo") {
+                        Button(session.history.canUndo ? String(localized: "Undo \(session.history.undoName.localized)") : String(localized: "Undo")) {
                             if NSApp.keyWindow is NSSavePanel { NSApp.sendAction(NSSelectorFromString("undo:"), to: nil, from: nil) }
                             else { session.undo() }
                         }
                             .configuredKeyboardShortcut("z").disabled(!session.canUndo)
-                        Button(session.history.canRedo ? "Redo \(session.history.redoName)" : "Redo") {
+                        Button(session.history.canRedo ? String(localized: "Redo \(session.history.redoName.localized)") : String(localized: "Redo")) {
                             if NSApp.keyWindow is NSSavePanel { NSApp.sendAction(NSSelectorFromString("redo:"), to: nil, from: nil) }
                             else { session.redo() }
                         }
@@ -346,7 +346,7 @@ struct CompositorApp: App {
                     Button("Hue/Saturation…") { session.beginHueSaturation() }
                         .configuredKeyboardShortcut("u").disabled(!session.canAdjustColors)
                     ForEach([FilterKind.blackWhite, .colorBalance, .exposure, .gradientMap, .grain], id: \.self) { kind in
-                        Button("\(kind.rawValue)…") { session.beginFilter(kind) }
+                        Button(kind.title + "…") { session.beginFilter(kind) }
                             .disabled(!session.canAdjustColors || session.hueSaturation != nil)
                     }
                     Button(session.isMaskSelected ? "Invert Mask" : "Invert") { Task { await session.invertPixels() } }
@@ -374,7 +374,7 @@ struct CompositorApp: App {
                     }
                 }
                 CommandMenu("Filter") {
-                    Button(session.lastFilter.map { "Last Filter: " + $0.rawValue } ?? "Last Filter") {
+                    Button(session.lastFilter.map { String(localized: "Last Filter: \($0.title)") } ?? String(localized: "Last Filter")) {
                         Task { await session.repeatLastFilter() }
                     }
                         // ⌃⌘F, as in Photoshop; ⌘F is the command palette.
@@ -387,15 +387,16 @@ struct CompositorApp: App {
                     Divider()
                     ForEach(others, id: \.self) { filterMenuItem($0) }
                 }
+                Group {
                 CommandMenu("Layer") {
                     Menu("New Adjustment Layer") {
                         // The Image menu's adjustments, then the Filter menu's filters.
                         ForEach(AdjustmentKind.imageAdjustments, id: \.self) { kind in
-                            Button(kind.rawValue + (kind.isEditable ? "…" : "")) { session.addAdjustment(kind) }
+                            Button(kind.title + (kind.isEditable ? "…" : "")) { session.addAdjustment(kind) }
                         }
                         Divider()
                         ForEach(AdjustmentKind.filters, id: \.self) { kind in
-                            Button(kind.rawValue + "…") { session.addAdjustment(kind) }
+                            Button(kind.title + "…") { session.addAdjustment(kind) }
                         }
                     }.disabled(!session.canEditLayers || session.document == nil)
                     Button("Edit Adjustment…") {
@@ -447,22 +448,46 @@ struct CompositorApp: App {
                             .disabled(!session.canTransform)
                         Menu("Align") {
                             ForEach(LayerAlignment.allCases, id: \.self) { alignment in
-                                Button(alignment.rawValue) { session.alignLayers(alignment) }
+                                Button(alignment.title) { session.alignLayers(alignment) }
                             }
                         }
                             .disabled(!session.canAlignLayers)
                         Menu("Distribute") {
                             ForEach(LayerDistribution.allCases, id: \.self) { distribution in
-                                Button(distribution.rawValue) { session.distributeLayers(distribution) }
+                                Button(distribution.title) { session.distributeLayers(distribution) }
                             }
                         }
                             .disabled(!session.canDistributeLayers)
                     }
                     Divider()
-                    Button(session.selectedEffect != nil ? "Delete " + session.selectedEffect!.kind.rawValue : session.isMaskSelected && session.activeLayer.flatMap({ session.selectedMask(for: $0) }) != nil ? "Delete Layer Mask" : session.selectedLayerIDs.count > 1 ? "Delete Layers" : "Delete Layer") {
+                    Button(session.selectedEffect.map { String(localized: "Delete \($0.kind.title)") } ?? (session.isMaskSelected && session.activeLayer.flatMap({ session.selectedMask(for: $0) }) != nil ? String(localized: "Delete Layer Mask") : session.selectedLayerIDs.count > 1 ? String(localized: "Delete Layers") : String(localized: "Delete Layer"))) {
                         session.deleteLayerOrMask()
                     }
                         .disabled(!session.canEditLayers || session.activeLayer == nil)
+                }
+                // Portrait work: the panel that sets a retouch up in one go, the AI panel, and each part on its own.
+                CommandMenu("Retouch") {
+                    Button("Portrait Retouch Panel…") { RetouchPanels.showPortrait(applicationDelegate.workspace) }
+                    Button("AI Panel…") { RetouchPanels.showAI(applicationDelegate.workspace) }
+                    Divider()
+                    Button("Frequency Separation") { buildRetouch { $0.frequencySeparation = true } }
+                        .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                    Button("Skin Smoothing") { buildRetouch { $0.skinSmoothing = true } }
+                        .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                    Button("Neutral Gray Layer") { buildRetouch { $0.neutralGray = true } }
+                        .disabled(!session.canBuildPortraitRetouch)
+                    Button("Dual Curves") { buildRetouch { $0.dualCurves = true } }
+                        .disabled(!session.canBuildPortraitRetouch)
+                    Button("Inspection Layers") { buildRetouch { $0.inspection = true } }
+                        .disabled(!session.canBuildPortraitRetouch)
+                    Divider()
+                    Menu("Liquify") {
+                        ForEach(LiquifyMode.allCases, id: \.self) { mode in
+                            Button(mode.title) { session.selectLiquify(mode) }
+                        }
+                    }
+                        .disabled(session.document == nil)
+                }
                 }
             }
         Settings {
@@ -470,11 +495,20 @@ struct CompositorApp: App {
         }
     }
 
+    /// One part of a portrait retouch, from the Retouch menu, with its settings left automatic.
+    private func buildRetouch(_ part: (inout PortraitRetouchOptions) -> Void) {
+        var options = PortraitRetouchOptions(frequencySeparation: false, skinSmoothing: false, neutralGray: false,
+                                             dualCurves: false, inspection: false)
+        part(&options)
+        let session = session
+        Task { await session.buildPortraitRetouch(options) }
+    }
+
     /// View › CMYK › Profile › Load Profile: a CMYK ICC profile picked from anywhere, kept and chosen.
     private func loadCMYKProfile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "icc") ?? .data, UTType(filenameExtension: "icm") ?? .data]
-        panel.message = "Choose a CMYK ICC profile, such as the one your printer gave you"
+        panel.message = String(localized: "Choose a CMYK ICC profile, such as the one your printer gave you")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { session.proofProfile = try CMYK.load(url) }
         catch { session.importError = error.localizedDescription }

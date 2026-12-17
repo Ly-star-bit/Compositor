@@ -21,7 +21,7 @@ struct LevelsSheet: View {
             // The channel at the histogram's left edge, Reset across from it.
             HStack {
                 Picker("Channel", selection: Binding(get: { settings.channel }, set: { channel in update { $0.channel = channel } })) {
-                    ForEach(LevelsChannel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(LevelsChannel.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.fixedSize()
                 Spacer()
                 Button("Reset") { edit?.sampleMode = nil; update { $0 = LevelsSettings() } }
@@ -57,19 +57,19 @@ struct LevelsSheet: View {
                         edit?.sampleMode = edit?.sampleMode == mode ? nil : mode
                         session.brushRevision += 1
                     } label: {
-                        Label(mode.rawValue, systemImage: "eyedropper")
+                        Label(mode.title, systemImage: "eyedropper")
                     }.tint(edit?.sampleMode == mode ? .accentColor : .secondary)
                 }
             }
             if let mode = edit?.sampleMode {
-                Text("Click the original layer to set \(mode.rawValue.lowercased()). Click the eyedropper again to stop.")
+                Text(sampleHint(mode))
                     .font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Auto").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     ForEach(LevelsAuto.allCases, id: \.self) { mode in
-                        Button(mode.rawValue) { session.autoLevels(mode) }
+                        Button(mode.title) { session.autoLevels(mode) }
                     }
                 }.disabled(edit?.histogramReady != true)
             }
@@ -96,15 +96,23 @@ struct LevelsSheet: View {
     private func field(_ name: String, _ binding: Binding<Double>, decimals: Int) -> some View {
         let range: ClosedRange<Double> = name == "Gamma" ? 0.1...9.99 : 0...255
         return VStack(alignment: .leading, spacing: 5) {
-            Text(name).font(.caption).foregroundStyle(.secondary)
+            Text(name.localized).font(.caption).foregroundStyle(.secondary)
                 .scrubbable(sensitivity: decimals == 0 ? 1 : 0.01, value: binding, range: range)
-            TextField(name, value: binding, format: .number.precision(.fractionLength(decimals)))
+            TextField(name.localized, value: binding, format: .number.precision(.fractionLength(decimals)))
                 .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 80)
                 .arrowSteps(ArrowStep.step(in: range), value: { binding.wrappedValue }, change: { stepped in
                     let step = pow(10, Double(decimals))
                     binding.wrappedValue = min(range.upperBound, max(range.lowerBound, (stepped * step).rounded() / step))
                 })
                 .accessibilityIdentifier("levels\(name.replacingOccurrences(of: " ", with: ""))")
+        }
+    }
+    /// What a click on the layer sets with each eyedropper.
+    private func sampleHint(_ mode: LevelsSample) -> LocalizedStringResource {
+        switch mode {
+        case .black: "Click the original layer to set black. Click the eyedropper again to stop."
+        case .gray: "Click the original layer to set gray. Click the eyedropper again to stop."
+        case .white: "Click the original layer to set white. Click the eyedropper again to stop."
         }
     }
     private var histogram: some View {
@@ -120,7 +128,7 @@ struct LevelsSheet: View {
             }
             let color: Color = switch settings.channel { case .rgb: light ? Color(white: 0.4) : .gray; case .red: .red; case .green: .green; case .blue: .blue }
             context.fill(path, with: .color(color))
-        }.accessibilityLabel("Original \(settings.channel.rawValue) histogram")
+        }.accessibilityLabel("Original \(settings.channel.title) histogram")
         .help("Linear histogram with automatic vertical scaling. Tall spikes may extend beyond the graph; all tones from 0 to 255 remain included.")
     }
     private func handles(output: Bool) -> some View {
@@ -156,7 +164,7 @@ struct LevelsSheet: View {
                                 $0.current = range
                             }
                         })
-                    .accessibilityLabel(names[index])
+                    .accessibilityLabel(names[index].localized)
             }
         }.coordinateSpace(name: output ? "levelsOutput" : "levelsInput")
     }

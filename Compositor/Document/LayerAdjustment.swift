@@ -10,6 +10,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
     case progressiveBlur = "Progressive Blur", bloomGlow = "Bloom / Glow", rgbSplit = "RGB Split"
     case vignette = "Vignette", lensEffects = "Lens Effects", tonalContrast = "Tonal Contrast"
     case sharpen = "Sharpen", reduceNoise = "Reduce Noise"
+    var title: String { rawValue.localized }
     /// The menus' two groups, each in the order of the menu it comes from: the Image menu's color adjustments, then
     /// the Filter menu's filters.
     static let imageAdjustments: [Self] = [.curves, .levels, .hsv, .blackWhite, .colorBalance, .exposure, .gradientMap, .grain, .invert]
@@ -271,7 +272,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
 extension EditorSession {
     func addAdjustment(_ kind: AdjustmentKind, opensEditor: Bool = true) {
         guard canEditLayers, let document, document.layers.count < 10_000 else { return }
-        var layer = ImageLayer(name: kind.rawValue, blankSize: document.size)
+        var layer = ImageLayer(name: kind.title, blankSize: document.size)
         var adjustment = LayerAdjustment(kind: kind)
         // A new Gradient Map runs from the foreground to the background color, as in Photoshop;
         // each Grain layer gets a pattern of its own.

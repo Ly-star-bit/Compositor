@@ -1,0 +1,124 @@
+name: Release
+
+# A tag (v1.9.5-zh.1) builds the app and publishes it as that tag's GitHub Release, a DMG and a zip to download. By hand
+# from the Actions tab, it builds an existing tag again and replaces its files.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing tag to build and publish, such as v1.9.5-zh.1
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Select Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+
+      - name: Resolve Swift packages
+        run: >
+          xcodebuild -resolvePackageDependencies
+          -project Compositor.xcodeproj
+          -scheme Compositor
+          -onlyUsePackageVersionsFromResolvedFile
+
+      # Upstream's feed would offer its own releases, signed with its key, which would install over this build and take
+      # away what this fork adds. This build checks the fork's feed (appcast-zh.xml) instead.
+      - name: Point updates at this fork's feed
+        run: >
+          /usr/libexec/PlistBuddy -c
+          "Set :SUFeedURL https://raw.githubusercontent.com/${{ github.repository }}/main/appcast-zh.xml"
+          Config/Info.plist
+
+      # Signed ad hoc: there's no Developer ID here to sign and notarize with, so macOS asks once before opening it
+      # (see the release notes). The hardened runtime only matters to notarization.
+      - name: Build
+        run: >
+          xcodebuild build
+          -project Compositor.xcodeproj
+          -scheme Compositor
+          -configuration Release
+          -destination 'generic/platform=macOS'
+          -derivedDataPath DerivedData
+          CODE_SIGN_IDENTITY=-
+          CODE_SIGN_STYLE=Manual
+          DEVELOPMENT_TEAM=
+          ENABLE_HARDENED_RUNTIME=NO
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          app=DerivedData/Build/Products/Release/Compositor.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test -f "$app/Contents/Resources/zh-Hans.lproj/Localizable.strings"
+          version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")
+          echo "Compositor $version, tag $TAG"
+          mkdir -p dist stage
+          ditto -c -k --keepParent "$app" "dist/Compositor-$TAG.zip"
+          cp -R "$app" stage/
+          ln -s /Applications stage/Applications
+          # hdiutil now and then finds the volume busy on a hosted runner; a moment later it goes through.
+          for attempt in 1 2 3 4 5; do
+            hdiutil create -volname Compositor -srcfolder stage -ov -format UDZO "dist/Compositor-$TAG.dmg" && break
+            [[ $attempt == 5 ]] && exit 1
+            sleep $((attempt * 5))
+          done
+          (cd dist && shasum -a 256 Compositor-* > SHA256SUMS.txt)
+          ls -l dist
+
+      - name: Write release notes
+        run: |
+          cat > notes.md <<'NOTES'
+          ## 下载
+
+          - **Compositor-${{ env.TAG }}.dmg**：打开后把 Compositor 拖进“应用程序”。
+          - **Compositor-${{ env.TAG }}.zip**：解压即可。
+          - 需要 macOS 26 或更高版本，Apple 芯片的 Mac。
+
+          ## 第一次打开
+
+          这个版本没有 Apple 开发者签名和公证，macOS 第一次会拦下它。任选一种方式放行：
+
+          1. 打开一次被拦下后，到“系统设置 › 隐私与安全性”，在底部点“仍要打开”；或者
+          2. 在“终端”里运行：`xattr -dr com.apple.quarantine /Applications/Compositor.app`
+
+          之后就能正常打开。AI 服务的密钥存在钥匙串里，换成新版本后第一次读取时 macOS 可能会请你允许访问。
+
+          ## 这个版本有什么
+
+          - 简体中文界面：跟随系统语言，或在“设置 › 通用 › 语言”中切换。
+          - 修图 › 人像精修面板：一键创建高低频、磨皮（黑蒙版手动刷出）、中性灰、双曲线和观察组，提供“日常”“影棚”预设和加深减淡画笔设置。
+          - 液化新增“膨胀”“收缩”，按住即可持续作用。
+          - 修图 › AI 面板：去除杂物、生成式填充、替换背景、扩图，可接入 OpenAI 兼容接口、Gemini、本地 ComfyUI、Stability AI、Replicate 和 fal（在“设置 › AI”中添加）。
+          NOTES
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "Compositor $TAG" --notes-file notes.md
+          fi

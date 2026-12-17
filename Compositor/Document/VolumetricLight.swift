@@ -604,7 +604,7 @@ extension EditorSession {
               let index = document?.layers.firstIndex(where: { $0.id == source.id }) else { NSSound.beep(); return }
         var layer = ImageLayer(asset: ImportedImage(image: map, thumbnail: thumbnail, name: "Depth"), origin: source.origin)
         layer.transform = source.transform
-        layer.name = "Depth"
+        layer.name = String(localized: "Depth")
         layer.parentID = source.parentID
         beginEdit("Extract Depth")
         document?.layers.insert(layer, at: index + 1)

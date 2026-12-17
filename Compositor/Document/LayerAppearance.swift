@@ -12,6 +12,8 @@ nonisolated enum LayerBlendMode: String, Codable, CaseIterable, Sendable {
     case difference = "Difference", exclusion = "Exclusion", subtract = "Subtract", divide = "Divide"
     case hue = "Hue", saturation = "Saturation", color = "Color", luminosity = "Luminosity"
 
+    var title: String { rawValue.localized }
+
     /// Photoshop's grouping: darkening modes together, then lightening, then contrast, then the
     /// comparative ones, then the component modes. The menu draws a line between each group.
     static let groups: [[LayerBlendMode]] = [

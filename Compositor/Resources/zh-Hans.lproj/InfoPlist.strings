@@ -1,0 +1,2 @@
+/* Simplified Chinese for the Info.plist texts macOS shows. */
+"NSLocalNetworkUsageDescription" = "当你在“设置 › AI”中选择局域网中的 ComfyUI 服务器时，Compositor 会连接它。";

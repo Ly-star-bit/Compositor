@@ -12,6 +12,7 @@ nonisolated enum CameraRawGroup: String, CaseIterable, Sendable {
     case optics = "Optics"
     case geometry = "Geometry"
     case calibration = "Calibration"
+    var title: String { rawValue.localized }
 }
 
 nonisolated extension CameraRawSettings {

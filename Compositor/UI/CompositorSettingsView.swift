@@ -3,19 +3,28 @@ import SwiftUI
 
 struct CompositorSettingsView: View {
     private enum Page: String, CaseIterable {
-        case general = "General", shortcuts = "Shortcuts", updates = "Updates"
+        case general = "General", shortcuts = "Shortcuts", ai = "AI", updates = "Updates"
 
         var symbol: String {
             switch self {
             case .general: "gearshape"
             case .shortcuts: "keyboard"
+            case .ai: "sparkles"
             case .updates: "arrow.down.circle"
             }
         }
     }
 
+    /// The page shown, kept so the AI panel's gear can open Settings on its page.
+    static let pageKey = "settings.page"
+    static let aiPage = Page.ai.rawValue
+
     let updater: SPUUpdater
-    @State private var page = Page.general
+    @AppStorage(pageKey) private var pageName = Page.general.rawValue
+    private var page: Page {
+        get { Page(rawValue: pageName) ?? .general }
+        nonmutating set { pageName = newValue.rawValue }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,7 +35,7 @@ struct CompositorSettingsView: View {
                     } label: {
                         VStack(spacing: 4) {
                             Image(systemName: tab.symbol).font(.system(size: 20)).frame(height: 24)
-                            Text(tab.rawValue)
+                            Text(tab.rawValue.localized)
                         }
                         .frame(width: 78, height: 52)
                         .foregroundStyle(page == tab ? .primary : .secondary)
@@ -35,7 +44,7 @@ struct CompositorSettingsView: View {
                         .contentShape(.rect(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(tab.rawValue)
+                    .accessibilityLabel(tab.rawValue.localized)
                     .accessibilityAddTraits(page == tab ? .isSelected : [])
                 }
             }
@@ -46,13 +55,15 @@ struct CompositorSettingsView: View {
                     .accessibilityHidden(page != .general)
                 KeyboardShortcutsSettings(settings: .shared).opacity(page == .shortcuts ? 1 : 0)
                     .disabled(page != .shortcuts).allowsHitTesting(page == .shortcuts).accessibilityHidden(page != .shortcuts)
+                AIProvidersSettings().opacity(page == .ai ? 1 : 0).allowsHitTesting(page == .ai)
+                    .accessibilityHidden(page != .ai)
                 UpdateSettings(updater: updater).opacity(page == .updates ? 1 : 0).allowsHitTesting(page == .updates)
                     .accessibilityHidden(page != .updates)
             }
         }
         .frame(width: 560, height: 580)
         .panelSurface()
-        .panelTitle("Settings")
+        .panelTitle(String(localized: "Settings"))
         .toolbar(removing: .title)
         // The toolbar's glass blurred the header drawn under it.
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -72,7 +83,7 @@ struct SettingsWindowMarker: NSViewRepresentable {
             window?.identifier = SettingsWindowMarker.identifier
             DispatchQueue.main.async { [weak self] in
                 guard let window = self?.window else { return }
-                PanelTitleBar.install(in: window, title: "Settings", showsCloseButton: true)
+                PanelTitleBar.install(in: window, title: String(localized: "Settings"), showsCloseButton: true)
             }
         }
     }
@@ -81,7 +92,9 @@ struct SettingsWindowMarker: NSViewRepresentable {
 private struct GeneralSettings: View {
     @AppStorage(CompositorAppearance.defaultsKey) private var appearance = CompositorAppearance.dark
     @AppStorage(MCPAccess.defaultsKey) private var access = MCPAccess.undecided
-    private let mcpDescription = "Lets AI apps view and edit your open projects."
+    @State private var language = AppLanguage.chosen
+    @State private var offersRestart = false
+    private let mcpDescription = String(localized: "Lets AI apps view and edit your open projects.")
 
     var body: some View {
         ScrollView {
@@ -94,9 +107,37 @@ private struct GeneralSettings: View {
                         CompositorSegmentedPicker("Appearance", selection: Binding(get: { appearance }, set: { option in
                             appearance = option
                             option.apply()
-                        }), options: CompositorAppearance.allCases) { Text($0.rawValue) }
+                        }), options: CompositorAppearance.allCases) { Text($0.rawValue.localized) }
                         .fixedSize()
                     }
+                }
+                SettingsCard {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Language").font(SettingsText.title)
+                            Text("Takes effect when Compositor next opens.").font(SettingsText.note).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("Language", selection: Binding(get: { language }, set: { choice in
+                            guard choice != language else { return }
+                            language = choice
+                            choice.choose()
+                            offersRestart = choice != AppLanguage.showing
+                        })) {
+                            ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
+                .alert("Restart Compositor to change its language?", isPresented: $offersRestart) {
+                    Button("Restart Now") {
+                        AppLanguage.relaunchesOnQuit = true
+                        NSApp.terminate(nil)
+                    }
+                    Button("Later", role: .cancel) {}
+                } message: {
+                    Text("Open projects with unsaved changes ask to be saved first.")
                 }
                 SettingsCard {
                     HStack {
@@ -141,7 +182,7 @@ private struct UpdateSettings: View {
     @State private var lastChecked: Date?
 
     private var installedVersion: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? String(localized: "Development")
         guard let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return version }
         return "\(version) (\(build))"
     }
@@ -154,7 +195,7 @@ private struct UpdateSettings: View {
                 SettingsCard {
                     Text("Software Update").font(.headline)
                     detail("Installed version", value: installedVersion)
-                    detail("Last checked", value: lastChecked?.formatted(date: .abbreviated, time: .shortened) ?? "Never")
+                    detail("Last checked", value: lastChecked?.formatted(date: .abbreviated, time: .shortened) ?? String(localized: "Never"))
                     Divider()
                     Toggle("Check for updates automatically", isOn: Binding(get: { checksAutomatically }, set: {
                         checksAutomatically = $0
@@ -189,7 +230,7 @@ private struct UpdateSettings: View {
         .onReceive(updater.publisher(for: \.lastUpdateCheckDate)) { lastChecked = $0 }
     }
 
-    private func detail(_ label: String, value: String) -> some View {
+    private func detail(_ label: LocalizedStringKey, value: String) -> some View {
         HStack(spacing: 8) {
             Text(label).foregroundStyle(.secondary)
             Text(value)
@@ -217,23 +258,23 @@ private struct MCPClientRow: View {
     private var note: String {
         if !allowed {
             switch client {
-            case .chatGPT: return "Adds Compositor to ChatGPT."
-            case .claude: return "Adds Compositor to Claude as an extension."
-            case .claudeCode: return "Paste into Terminal."
+            case .chatGPT: return String(localized: "Adds Compositor to ChatGPT.")
+            case .claude: return String(localized: "Adds Compositor to Claude as an extension.")
+            case .claudeCode: return String(localized: "Paste into Terminal.")
             }
         }
         switch client {
         case .chatGPT:
-            if MCPConnect.installed(MCPConnect.chatGPTBundleIDs) == nil { return "ChatGPT isn't on this Mac." }
-            if !connect.chatGPTConnected { return "Adds Compositor to ChatGPT." }
-            return connect.chatGPTNeedsRestart ? "Connected. Restart ChatGPT to start using it." : "Connected. Ask ChatGPT in a new chat."
+            if MCPConnect.installed(MCPConnect.chatGPTBundleIDs) == nil { return String(localized: "ChatGPT isn't on this Mac.") }
+            if !connect.chatGPTConnected { return String(localized: "Adds Compositor to ChatGPT.") }
+            return connect.chatGPTNeedsRestart ? String(localized: "Connected. Restart ChatGPT to start using it.") : String(localized: "Connected. Ask ChatGPT in a new chat.")
         case .claude:
-            if MCPConnect.installed([MCPConnect.claudeBundleID]) == nil { return "Claude isn't on this Mac." }
-            if connect.claudeConnected { return "Connected. Ask Claude in a new chat." }
-            if connect.claudeInstalled { return "Disconnected. To remove it from Claude too, use Claude's Settings › Plugins." }
-            return connect.claudeWaiting ? "Click Install in Claude to finish." : "Adds Compositor to Claude as an extension."
+            if MCPConnect.installed([MCPConnect.claudeBundleID]) == nil { return String(localized: "Claude isn't on this Mac.") }
+            if connect.claudeConnected { return String(localized: "Connected. Ask Claude in a new chat.") }
+            if connect.claudeInstalled { return String(localized: "Disconnected. To remove it from Claude too, use Claude's Settings › Plugins.") }
+            return connect.claudeWaiting ? String(localized: "Click Install in Claude to finish.") : String(localized: "Adds Compositor to Claude as an extension.")
         case .claudeCode:
-            return "Paste into Terminal."
+            return String(localized: "Paste into Terminal.")
         }
     }
 
@@ -262,11 +303,11 @@ private struct MCPClientRow: View {
                 if connect.claudeConnected {
                     Button("Disconnect") { connect.disconnectClaude() }
                 } else {
-                    Button(connect.claudeWaiting ? "Open Again" : "Connect") { connect.connectClaude() }
+                    Button(connect.claudeWaiting ? String(localized: "Open Again") : String(localized: "Connect")) { connect.connectClaude() }
                         .disabled(MCPConnect.installed([MCPConnect.claudeBundleID]) == nil)
                 }
             case .claudeCode:
-                Button(copied ? "Copied" : "Copy Setup") {
+                Button(copied ? String(localized: "Copied") : String(localized: "Copy Setup")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(claudeCodeSetup, forType: .string)
                     copied = true

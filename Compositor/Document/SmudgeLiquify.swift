@@ -13,12 +13,38 @@ nonisolated enum BlurToolMode: String, CaseIterable, Sendable {
     case smudge = "Smudge"
 }
 
+/// Liquify's tools, as Photoshop's are for portraits: Push moves what's under the brush along with it; Bloat swells it
+/// out from the brush's center and Pucker draws it in (an eye a little larger, a jaw or a nose a little slimmer), both
+/// working on while the button is held, faster at a higher Strength.
+nonisolated enum LiquifyMode: String, CaseIterable, Sendable {
+    case push = "Push", bloat = "Bloat", pucker = "Pucker"
+    var title: String { rawValue.localized }
+    var symbol: String {
+        switch self {
+        case .push: "hand.point.up.left"
+        case .bloat: "arrow.up.left.and.arrow.down.right"
+        case .pucker: "arrow.down.right.and.arrow.up.left"
+        }
+    }
+    /// How far each dab moves a pixel, as a share of its distance from the brush's center, at full strength: out for
+    /// Bloat, in for Pucker. Dabs come thirty times a second while the button is held.
+    var rate: CGFloat {
+        switch self {
+        case .push: 0
+        case .bloat: 0.025
+        case .pucker: -0.025
+        }
+    }
+}
+
 /// A Smudge or Liquify stroke in progress. It works on the active layer as the canvas shows it, at document size,
 /// changing it dab by dab; the canvas shows that working copy in place of the layer. When the stroke ends, the result
 /// is painted into the layer's own pixels along the stroke's path (see `EditorSession.finishWarp`).
 final class WarpStroke {
     let layer: ImageLayer
     let mode: BlurToolMode
+    /// Liquify's tool; Push for Smudge.
+    let liquify: LiquifyMode
     let diameter: CGFloat
     let hardness: CGFloat
     let strength: CGFloat
@@ -48,6 +74,10 @@ final class WarpStroke {
         return cpuImage
     }
     private var last: CGPoint?
+    /// Bloat and Pucker: dabs again where the brush is while the button is held (see `EditorSession.beginWarp`).
+    var holdTimer: Timer?
+    /// Bloat and Pucker swell or draw in around the brush rather than moving along with it.
+    var isRadial: Bool { liquify != .push }
     /// Smudge: the color the brush carries, a (2r+1)² RGBA square.
     private var carried: [Float] = []
     private var scratch: [Float] = []
@@ -58,6 +88,7 @@ final class WarpStroke {
          settings: BrushSettings, useGPU: Bool = true) throws {
         self.layer = layer
         self.mode = mode
+        liquify = mode == .liquify ? settings.liquify : .push
         diameter = max(2, settings.diameter)
         hardness = min(0.98, max(0, settings.hardness))
         strength = min(1, max(0.01, settings.opacity))
@@ -104,6 +135,20 @@ final class WarpStroke {
             return
         }
         let distance = hypot(point.x - from.x, point.y - from.y)
+        if isRadial {
+            // Every tenth of the brush along the way, so a quick sweep still covers its path; held still, `hold` dabs.
+            let spacing = max(1, diameter * 0.1)
+            // A small move dabs nothing yet, but held there, the brush works where the pointer now is.
+            guard distance >= spacing else { last = point; return }
+            let steps = Int((distance / spacing).rounded(.up))
+            for step in 1...steps {
+                let t = CGFloat(step) / CGFloat(steps)
+                dab(at: CGPoint(x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t))
+            }
+            last = point
+            refresh()
+            return
+        }
         // Smudge drags the pixels one dab's spacing at a time and mixes them with what's there: spaced widely, each step
         // left a faint copy of what it dragged, echoes along the stroke. A pixel apart (a little more for a huge brush)
         // the steps run together into one smear, as Photoshop's does. Liquify moves the layer's untouched pixels by a
@@ -129,6 +174,30 @@ final class WarpStroke {
             previous = next
         }
         last = point
+        refresh()
+    }
+
+    /// Bloat or Pucker once more where the brush is: called while the button is held still.
+    func hold() {
+        guard isRadial, let last else { return }
+        dab(at: last)
+        refresh()
+    }
+
+    /// One Bloat or Pucker dab at `center`.
+    private func dab(at center: CGPoint) {
+        let rate = liquify.rate * strength
+        if let gpu { gpu.radial(at: center, radius: radius, diameter: diameter, hardness: hardness, rate: rate) }
+        else { radial(at: center, rate: rate) }
+        points.append(center)
+        let reach = CGFloat(radius + 2)
+        let dab = CGRect(x: center.x - reach, y: center.y - reach, width: reach * 2, height: reach * 2)
+        touched = touched.map { $0.union(dab) } ?? dab
+        if gpu != nil { unread = unread.map { $0.union(dab) } ?? dab }
+    }
+
+    /// Sends the dabs and has `image` made afresh.
+    private func refresh() {
         if let gpu {
             gpu.commit()
             cpuImage = nil
@@ -182,10 +251,22 @@ final class WarpStroke {
 
     /// Forward warp: pixels under the brush move with it, most at its center, fading to none at its rim.
     private func push(from a: CGPoint, to b: CGPoint) {
-        let r = radius
         let move = SIMD2<Float>(Float(b.x - a.x), Float(b.y - a.y)) * Float(strength)
-        let margin = Int(ceil(max(abs(move.x), abs(move.y)))) + 2
-        let cx = Int(b.x.rounded()), cy = Int(b.y.rounded())
+        displace(around: b, margin: Int(ceil(max(abs(move.x), abs(move.y)))) + 2) { _, w in move * w }
+    }
+
+    /// Bloat (`rate` above 0) or Pucker: each pixel under the brush takes what lay nearer its center, or farther out, by
+    /// `rate` of its distance from it, most halfway out, none at the center or the rim.
+    private func radial(at center: CGPoint, rate: CGFloat) {
+        let rate = Float(rate)
+        displace(around: center, margin: Int(ceil(Float(radius) * abs(rate))) + 2) { offset, w in offset * rate * w }
+    }
+
+    /// Redraws each pixel within the brush around `center` from the pixels as they were, `move` (given its offset from
+    /// the center and the brush's weight there) back from it; `margin` covers the farthest a move reaches.
+    private func displace(around center: CGPoint, margin: Int, move: (SIMD2<Float>, Float) -> SIMD2<Float>) {
+        let r = radius
+        let cx = Int(center.x.rounded()), cy = Int(center.y.rounded())
         // A copy of the area as it was before this dab, which the dab samples from.
         let x0 = max(0, cx - r - margin), x1 = min(width - 1, cx + r + margin)
         let y0 = max(0, cy - r - margin), y1 = min(height - 1, cy + r + margin)
@@ -208,8 +289,9 @@ final class WarpStroke {
                 let w = weight(Float(dx * dx + dy * dy).squareRoot() * invR)
                 guard w > 0 else { continue }
                 // Bilinear sample of the old pixels, from behind the brush's travel.
-                let sx = min(Float(cw - 1), max(0, Float(x - x0) - move.x * w))
-                let sy = min(Float(ch - 1), max(0, Float(y - y0) - move.y * w))
+                let moved = move(SIMD2(Float(dx), Float(dy)), w)
+                let sx = min(Float(cw - 1), max(0, Float(x - x0) - moved.x))
+                let sy = min(Float(ch - 1), max(0, Float(y - y0) - moved.y))
                 let ix = min(cw - 2, Int(sx)), iy = min(ch - 2, Int(sy))
                 guard ix >= 0, iy >= 0 else { continue }
                 let fx = sx - Float(ix), fy = sy - Float(iy)
@@ -228,7 +310,7 @@ final class WarpStroke {
 extension EditorSession {
     func beginWarp(at point: CGPoint) {
         guard canPaint, !isMaskSelected, let active = activeLayer, let document else {
-            brushError = isMaskSelected ? "Smudge and Liquify work on a layer's pixels, not its mask." : paintRefusal
+            brushError = isMaskSelected ? String(localized: "Smudge and Liquify work on a layer's pixels, not its mask.") : paintRefusal
             return
         }
         pauseGIFForEditing(for: active.id)
@@ -243,6 +325,18 @@ extension EditorSession {
             warpStroke = stroke
             lastBrushPoint = (point, layer.id, false)
             brushRevision += 1
+            if stroke.isRadial {
+                // Bloat and Pucker go on while the button is held, as Photoshop's do, even with the pointer still.
+                let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self, weak stroke] timer in
+                    MainActor.assumeIsolated {
+                        guard let self, let stroke, self.warpStroke === stroke else { timer.invalidate(); return }
+                        stroke.hold()
+                        self.brushRevision += 1
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                stroke.holdTimer = timer
+            }
         } catch { brushError = error.localizedDescription }
     }
 
@@ -251,6 +345,7 @@ extension EditorSession {
     /// it, as this once did, was most of the wait on letting go of a big brush.
     func finishWarp() {
         guard let warp = warpStroke else { return }
+        warp.holdTimer?.invalidate()
         warpStroke = nil
         brushRevision += 1
         guard let touched = warp.touched, let result = warp.image,
@@ -258,7 +353,7 @@ extension EditorSession {
               pixelEditTargetMatches(current, original: warp.layer) else { return }
         do {
             let stroke = try makeRasterEdit(for: current, settings: brushSettings)
-            stroke.editName = warp.mode.rawValue
+            stroke.editName = warp.mode == .liquify && warp.liquify != .push ? warp.liquify.rawValue : warp.mode.rawValue
             try stroke.replace(with: result, in: touched)
             if !stroke.patches.isEmpty { try commitPaintSnapshot(stroke) }
         } catch { brushError = error.localizedDescription }

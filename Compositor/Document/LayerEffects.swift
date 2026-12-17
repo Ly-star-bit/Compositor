@@ -260,6 +260,8 @@ nonisolated struct LayerEffects: Codable, Equatable, Sendable {
 nonisolated enum LayerEffectKind: String, CaseIterable, Sendable {
     case fill = "Fill"
     case stroke = "Stroke", shadow = "Drop Shadow", colorOverlay = "Color Overlay", innerShadow = "Inner Shadow", outerGlow = "Outer Glow", innerGlow = "Inner Glow"
+
+    var title: String { rawValue.localized }
 }
 
 struct LayerEffectSelection: Equatable {

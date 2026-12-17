@@ -15,7 +15,7 @@ struct ColorRangeSheet: View {
                         .background(edit?.effectiveMode == mode ? Color.accentColor.opacity(0.25) : .clear,
                                     in: RoundedRectangle(cornerRadius: 4))
                         .help(help(mode))
-                        .accessibilityLabel("\(mode.rawValue) color")
+                        .accessibilityLabel(mode.label)
                 }
                 Spacer()
             }
@@ -74,7 +74,7 @@ struct ColorRangeSheet: View {
         })
     }
 
-    private func help(_ mode: HueSampleMode) -> String {
+    private func help(_ mode: HueSampleMode) -> LocalizedStringResource {
         switch mode {
         case .replace: "Click the image to select that color"
         case .add: "Click the image to add that color to the selection"

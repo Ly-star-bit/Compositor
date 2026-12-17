@@ -61,6 +61,8 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
         // AppKit's own switches for two of the Edit menu's text extras (see `removeSystemExtras`).
         UserDefaults.standard.register(defaults: ["NSDisabledDictationMenuItem": true, "NSDisabledCharacterPaletteMenuItem": true])
         CompositorAppearance.saved.apply()
+        // The language this run shows, read now, before Settings can change the choice for the next one.
+        _ = AppLanguage.showing
         // The Brush's pressure buttons wait for a tablet pen.
         PenInput.install()
     }
@@ -234,8 +236,14 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // What's still open (a dialog, a gradient waiting for Apply) is settled by confirmQuit, which beeps if
         // something, a save still running say, has to finish first.
-        guard !workspace.isManaging else { return .terminateCancel }
-        Task { sender.reply(toApplicationShouldTerminate: await workspace.confirmQuit()) }
+        guard !workspace.isManaging else { AppLanguage.relaunchesOnQuit = false; return .terminateCancel }
+        Task {
+            let quits = await workspace.confirmQuit()
+            // Settings' Restart Now, for a new language: the new copy opens as this one goes, unless the quit was cancelled.
+            if quits, AppLanguage.relaunchesOnQuit { AppLanguage.relaunch() }
+            AppLanguage.relaunchesOnQuit = false
+            sender.reply(toApplicationShouldTerminate: quits)
+        }
         return .terminateLater
     }
 }

@@ -144,24 +144,47 @@ import Metal
         let y0 = max(0, cy - r - margin), y1 = min(height - 1, cy + r + margin)
         guard x0 <= x1, y0 <= y1 else { return }
         let cw = x1 - x0 + 1, ch = y1 - y0 + 1
-        let whole = Dab(center: .zero, radius: 0, size: SIMD2(Int32(width), Int32(height)), origin: .zero,
-                        area: SIMD2(Int32(width), Int32(height)), inverseRadius: 0, hardness: 0, keep: 0, move: .zero)
-        // The first push keeps the layer as it is, and starts every offset at nothing.
-        if original == nil {
-            guard let original = sized(width: width, height: height, format: format),
-                  let offsets = sized(width: width, height: height, format: .rg32Float) else { return }
-            self.original = original
-            self.offsets = offsets
-            dispatch("warp_copy", whole, textures: [texture, original], threads: max(width, height))
-            dispatch("warp_clear", whole, textures: [offsets], threads: max(width, height))
-        }
-        guard let original, let offsets, let scratch = texture(scratch, side: max(cw, ch), format: .rg32Float) else { return }
-        self.scratch = scratch
+        guard let (original, offsets, scratch) = offsetTextures(side: max(cw, ch)) else { return }
         let dab = Dab(center: SIMD2(Int32(cx), Int32(cy)), radius: Int32(r), size: SIMD2(Int32(width), Int32(height)),
                       origin: SIMD2(Int32(x0), Int32(y0)), area: SIMD2(Int32(cw), Int32(ch)),
                       inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: 0, move: move)
         dispatch("warp_copy", dab, textures: [offsets, scratch], threads: max(cw, ch))
         dispatch("warp_push", dab, textures: [offsets, scratch, original, texture], threads: 2 * r + 1)
+    }
+
+    /// Bloat (`rate` above 0) or Pucker, as `WarpStroke.radial`: each pixel under the brush takes what lay nearer its
+    /// center, or farther out, by `rate` of its distance from it — worked on the offsets, as `push` is.
+    func radial(at center: CGPoint, radius r: Int, diameter: CGFloat, hardness: CGFloat, rate: CGFloat) {
+        let margin = Int(ceil(CGFloat(r) * abs(rate))) + 2
+        let cx = Int(center.x.rounded()), cy = Int(center.y.rounded())
+        let x0 = max(0, cx - r - margin), x1 = min(width - 1, cx + r + margin)
+        let y0 = max(0, cy - r - margin), y1 = min(height - 1, cy + r + margin)
+        guard x0 <= x1, y0 <= y1 else { return }
+        let cw = x1 - x0 + 1, ch = y1 - y0 + 1
+        guard let (original, offsets, scratch) = offsetTextures(side: max(cw, ch)) else { return }
+        let dab = Dab(center: SIMD2(Int32(cx), Int32(cy)), radius: Int32(r), size: SIMD2(Int32(width), Int32(height)),
+                      origin: SIMD2(Int32(x0), Int32(y0)), area: SIMD2(Int32(cw), Int32(ch)),
+                      inverseRadius: 1 / Float(diameter / 2), hardness: Float(hardness), keep: Float(rate), move: .zero)
+        dispatch("warp_copy", dab, textures: [offsets, scratch], threads: max(cw, ch))
+        dispatch("warp_radial", dab, textures: [offsets, scratch, original, texture], threads: 2 * r + 1)
+    }
+
+    /// The untouched layer, the offsets and a scratch square at least `side` across. The first dab keeps the layer as
+    /// it is, and starts every offset at nothing.
+    private func offsetTextures(side: Int) -> (MTLTexture, MTLTexture, MTLTexture)? {
+        if original == nil {
+            let whole = Dab(center: .zero, radius: 0, size: SIMD2(Int32(width), Int32(height)), origin: .zero,
+                            area: SIMD2(Int32(width), Int32(height)), inverseRadius: 0, hardness: 0, keep: 0, move: .zero)
+            guard let original = sized(width: width, height: height, format: format),
+                  let offsets = sized(width: width, height: height, format: .rg32Float) else { return nil }
+            self.original = original
+            self.offsets = offsets
+            dispatch("warp_copy", whole, textures: [texture, original], threads: max(width, height))
+            dispatch("warp_clear", whole, textures: [offsets], threads: max(width, height))
+        }
+        guard let original, let offsets, let scratch = texture(scratch, side: side, format: .rg32Float) else { return nil }
+        self.scratch = scratch
+        return (original, offsets, scratch)
     }
 
     private func sized(width: Int, height: Int, format: MTLPixelFormat) -> MTLTexture? {
@@ -175,7 +198,7 @@ import Metal
         guard let device = MTLCreateSystemDefaultDevice(), let library = try? device.makeLibrary(source: source, options: nil)
         else { return nil }
         var result: [String: MTLComputePipelineState] = [:]
-        for name in ["warp_pick_up", "warp_smudge", "warp_copy", "warp_clear", "warp_push"] {
+        for name in ["warp_pick_up", "warp_smudge", "warp_copy", "warp_clear", "warp_push", "warp_radial"] {
             guard let function = library.makeFunction(name: name),
                   let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
             result[name] = pipeline
@@ -240,9 +263,32 @@ import Metal
         to.write(float4(0.0f), gid);
     }
 
-    // Forward warp: what's under the brush moves with it, most at its center, fading to none at its rim. The offset
-    // a pixel takes is the one found behind the brush's travel, less the travel; its color is the untouched layer's,
-    // there, sampled once.
+    // Moves the pixel at p by `move`: the offset it takes is the one found `move` back from it, less `move`; its color
+    // is the untouched layer's, there, sampled once.
+    static inline void displace(int2 p, float2 move, texture2d<float, access::write> offsets,
+                                texture2d<float, access::read> before, texture2d<float, access::read> original,
+                                texture2d<float, access::write> canvas, constant Dab &d) {
+        // Bilinear sample of the offsets as they were, from behind the brush's travel.
+        float sx = min(float(d.area.x - 1), max(0.0f, float(p.x - d.origin.x) - move.x));
+        float sy = min(float(d.area.y - 1), max(0.0f, float(p.y - d.origin.y) - move.y));
+        int ix = min(d.area.x - 2, int(sx)), iy = min(d.area.y - 2, int(sy));
+        if (ix < 0 || iy < 0) return;
+        float fx = sx - float(ix), fy = sy - float(iy);
+        float2 o00 = before.read(uint2(ix, iy)).xy, o10 = before.read(uint2(ix + 1, iy)).xy;
+        float2 o01 = before.read(uint2(ix, iy + 1)).xy, o11 = before.read(uint2(ix + 1, iy + 1)).xy;
+        float2 moved = mix(mix(o00, o10, fx), mix(o01, o11, fx), fy) - move;
+        offsets.write(float4(moved, 0.0f, 0.0f), uint2(p));
+        // The untouched layer where that offset points, held to its edges.
+        float2 source = clamp(float2(p) + moved, float2(0.0f), float2(d.size - 1));
+        int2 i = min(int2(source), d.size - 2);
+        float2 f = source - float2(i);
+        float4 c00 = original.read(uint2(i)), c10 = original.read(uint2(i + int2(1, 0)));
+        float4 c01 = original.read(uint2(i + int2(0, 1))), c11 = original.read(uint2(i + int2(1, 1)));
+        float4 color = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+        canvas.write(d.steps > 0 ? clamp(round(color * d.steps), 0.0f, d.steps) / d.steps : color, uint2(p));
+    }
+
+    // Forward warp: what's under the brush moves with it, most at its center, fading to none at its rim.
     kernel void warp_push(texture2d<float, access::write> offsets [[texture(0)]],
                           texture2d<float, access::read> before [[texture(1)]],
                           texture2d<float, access::read> original [[texture(2)]],
@@ -255,24 +301,24 @@ import Metal
         if (p.x < d.origin.x || p.y < d.origin.y || p.x > last.x || p.y > last.y) return;
         float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness);
         if (w <= 0.0f) return;
-        // Bilinear sample of the offsets as they were, from behind the brush's travel.
-        float sx = min(float(d.area.x - 1), max(0.0f, float(p.x - d.origin.x) - d.move.x * w));
-        float sy = min(float(d.area.y - 1), max(0.0f, float(p.y - d.origin.y) - d.move.y * w));
-        int ix = min(d.area.x - 2, int(sx)), iy = min(d.area.y - 2, int(sy));
-        if (ix < 0 || iy < 0) return;
-        float fx = sx - float(ix), fy = sy - float(iy);
-        float2 o00 = before.read(uint2(ix, iy)).xy, o10 = before.read(uint2(ix + 1, iy)).xy;
-        float2 o01 = before.read(uint2(ix, iy + 1)).xy, o11 = before.read(uint2(ix + 1, iy + 1)).xy;
-        float2 moved = mix(mix(o00, o10, fx), mix(o01, o11, fx), fy) - d.move * w;
-        offsets.write(float4(moved, 0.0f, 0.0f), uint2(p));
-        // The untouched layer where that offset points, held to its edges.
-        float2 source = clamp(float2(p) + moved, float2(0.0f), float2(d.size - 1));
-        int2 i = min(int2(source), d.size - 2);
-        float2 f = source - float2(i);
-        float4 c00 = original.read(uint2(i)), c10 = original.read(uint2(i + int2(1, 0)));
-        float4 c01 = original.read(uint2(i + int2(0, 1))), c11 = original.read(uint2(i + int2(1, 1)));
-        float4 color = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
-        canvas.write(d.steps > 0 ? clamp(round(color * d.steps), 0.0f, d.steps) / d.steps : color, uint2(p));
+        displace(p, d.move * w, offsets, before, original, canvas, d);
+    }
+
+    // Bloat (keep above 0) or Pucker: each pixel takes what lay nearer the brush's center, or farther out, by `keep`
+    // of its distance from it, weighted as a push is.
+    kernel void warp_radial(texture2d<float, access::write> offsets [[texture(0)]],
+                            texture2d<float, access::read> before [[texture(1)]],
+                            texture2d<float, access::read> original [[texture(2)]],
+                            texture2d<float, access::write> canvas [[texture(3)]],
+                            constant Dab &d [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+        int side = 2 * d.radius + 1;
+        if (int(gid.x) >= side || int(gid.y) >= side) return;
+        int2 offset = int2(gid) - d.radius, p = d.center + offset;
+        int2 last = d.origin + d.area - 1;
+        if (p.x < d.origin.x || p.y < d.origin.y || p.x > last.x || p.y > last.y) return;
+        float w = weight(sqrt(float(offset.x * offset.x + offset.y * offset.y)) * d.inverseRadius, d.hardness);
+        if (w <= 0.0f) return;
+        displace(p, float2(offset) * d.keep * w, offsets, before, original, canvas, d);
     }
     """
 }

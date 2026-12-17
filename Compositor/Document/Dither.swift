@@ -13,6 +13,7 @@ nonisolated enum DitherStyle: String, CaseIterable, Sendable {
     case diamonds = "Halftone Diamonds"
     case patterns = "Mac Patterns"
     case ascii = "ASCII"
+    var title: String { rawValue.localized }
 
     static let groups: [[DitherStyle]] = [
         [.atkinson, .floydSteinberg],
@@ -37,12 +38,14 @@ nonisolated enum DitherStyle: String, CaseIterable, Sendable {
 nonisolated enum DitherPixelShape: String, CaseIterable, Sendable {
     case square = "Square"
     case dot = "Dot"
+    var title: String { rawValue.localized }
 }
 
 nonisolated enum DitherColors: String, CaseIterable, Sendable {
     case blackWhite = "Black & White"
     case twoColors = "Two Colors"
     case original = "Original"
+    var title: String { rawValue.localized }
 }
 
 nonisolated struct DitherSettings: Equatable, Sendable {

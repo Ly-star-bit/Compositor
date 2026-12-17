@@ -57,6 +57,14 @@
 			<string>Alternate</string>
 		</dict>
 	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- The AI panel reaches a ComfyUI on this Mac or the local network, which serves plain HTTP. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Compositor connects to a ComfyUI server on your network when you choose one in Settings › AI.</string>
 	<key>SUEnableInstallerLauncherService</key>
 	<true/>
 	<key>SUFeedURL</key>
