@@ -150,19 +150,66 @@ nonisolated struct WarpMesh: Equatable {
         var points: [CGPoint] = []
         points.reserveCapacity((divisions + 1) * (divisions + 1))
         for row in 0...divisions {
-            let v = Double(row) / Double(divisions), y = min(2, Int(v * 3))
-            let t = Self.smooth(v * 3 - Double(y))
+            let v = Double(row) / Double(divisions)
             for column in 0...divisions {
-                let u = Double(column) / Double(divisions), x = min(2, Int(u * 3))
-                let s = Self.smooth(u * 3 - Double(x)), i = y * 4 + x
-                let top = local[i] * (1 - s) + local[i + 1] * s
-                let bottom = local[i + 4] * (1 - s) + local[i + 5] * s
-                let offset = base(u, v) + top * (1 - t) + bottom * t
-                let p = transform.point(CGPoint(x: u, y: v))
-                points.append(CGPoint(x: p.x + offset.x, y: p.y + offset.y))
+                points.append(placed(Double(column) / Double(divisions), v, transform: transform, local: local))
             }
         }
         return points
+    }
+
+    /// Where the unit point (u, v) of the box lands on the surface; `local` is `residuals()`, worked out once for many points.
+    private func placed(_ u: Double, _ v: Double, transform: LayerTransform, local: [Vector]) -> CGPoint {
+        let y = min(2, Int(v * 3)), x = min(2, Int(u * 3))
+        let t = Self.smooth(v * 3 - Double(y)), s = Self.smooth(u * 3 - Double(x)), i = y * 4 + x
+        let top = local[i] * (1 - s) + local[i + 1] * s
+        let bottom = local[i + 4] * (1 - s) + local[i + 5] * s
+        let offset = base(u, v) + top * (1 - t) + bottom * t
+        let p = transform.point(CGPoint(x: u, y: v))
+        return CGPoint(x: p.x + offset.x, y: p.y + offset.y)
+    }
+
+    /// A selection's outline carried through the warp, as the pixels it was drawn round are: `path` in document pixels,
+    /// round pixels lifted to `pixelSize` and first placed by `pixelToDocument`, now warped in `transform`'s box. Straight
+    /// runs are carried as short steps, so they bend with the mesh as the pixels beside them do.
+    func mapPath(_ path: CGPath, pixelToDocument: CGAffineTransform, pixelSize: CGSize, transform: LayerTransform) -> CGPath? {
+        guard pixelSize.width > 0, pixelSize.height > 0 else { return nil }
+        let toPixels = pixelToDocument.inverted(), local = residuals()
+        func carry(_ point: CGPoint) -> CGPoint {
+            let pixel = point.applying(toPixels)
+            var u = Double(pixel.x / pixelSize.width), v = Double(pixel.y / pixelSize.height)
+            if transform.flipX { u = 1 - u }
+            if transform.flipY { v = 1 - v }
+            return placed(min(1, max(0, u)), min(1, max(0, v)), transform: transform, local: local)
+        }
+        // A forty-eighth of the box at most between points: the mesh's own cells are a third of it.
+        let step = max(1, max(pixelSize.width, pixelSize.height) / 48)
+        let result = CGMutablePath()
+        var current = CGPoint.zero, start = CGPoint.zero
+        func line(to end: CGPoint) {
+            let pieces = max(1, min(4096, Int((hypot(end.x - current.x, end.y - current.y) / step).rounded(.up))))
+            for piece in 1...pieces {
+                let t = CGFloat(piece) / CGFloat(pieces)
+                result.addLine(to: carry(CGPoint(x: current.x + (end.x - current.x) * t, y: current.y + (end.y - current.y) * t)))
+            }
+            current = end
+        }
+        path.flattened(threshold: 0.25).applyWithBlock { pointer in
+            let element = pointer.pointee
+            switch element.type {
+            case .moveToPoint:
+                current = element.points[0]
+                start = current
+                result.move(to: carry(current))
+            case .addLineToPoint: line(to: element.points[0])
+            case .closeSubpath:
+                if current != start { line(to: start) }
+                result.closeSubpath()
+            // A flattened path has no curves left.
+            default: break
+            }
+        }
+        return result
     }
 
     func warp(_ image: CGImage, transform: LayerTransform, mask: Bool, limit: CGFloat?, deep: Bool) throws
@@ -211,15 +258,32 @@ extension EditorSession {
     var canStartWarp: Bool {
         guard !transformsAsGroup, !transformTargetsMask, let layer = activeLayer, layer.asset != nil,
               layer.gifAnimation == nil, layer.movie == nil else { return false }
-        guard let edit = transformEdit else { return canTransform }
-        return edit.layerID == layer.id && edit.floating == nil && edit.corners == nil && edit.mesh == nil
+        guard let edit = transformEdit else { return canTransform || canTransformSelection }
+        // Selected pixels being transformed (⌘T with a selection) take the mesh too, as Photoshop's Warp does.
+        return edit.layerID == layer.id && edit.corners == nil && edit.mesh == nil
     }
 
+    /// Warp: with a selection, its pixels are lifted as ⌘T lifts them and the mesh goes over them; without one, over the
+    /// layer. During a transform already begun, the mesh takes it over where it stands.
     func beginWarp() {
         guard canStartWarp else { return }
+        if transformEdit == nil, canTransformSelection {
+            Task { await beginSelectionWarp() }
+            return
+        }
         if transformEdit == nil { beginTransform() }
-        guard let edit = transformEdit else { return }
-        transformEdit = TransformEdit(layerID: edit.layerID, draft: edit.draft, persistent: true, mesh: WarpMesh())
+        startMesh()
+    }
+
+    /// The selected pixels lifted, and the mesh over them.
+    func beginSelectionWarp() async {
+        await beginSelectionTransform()
+        startMesh()
+    }
+
+    private func startMesh() {
+        guard let edit = transformEdit, edit.corners == nil, edit.mesh == nil, !edit.mask, edit.group == nil else { return }
+        transformEdit = TransformEdit(layerID: edit.layerID, draft: edit.draft, persistent: true, floating: edit.floating, mesh: WarpMesh())
     }
 
     /// A linked mask with its own placement first needs to be in the layer's coordinates.

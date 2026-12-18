@@ -202,6 +202,84 @@ struct SelectionClipboardTests {
         #expect(session.document == before && session.history.undoCount == count)
     }
 
+    @Test func warpingSelectedPixelsBendsThemAndTheirOutlineAsOneUndo() async throws {
+        let session = await makeSession()
+        let source = try #require(session.activeLayerID)
+        // A 20 × 20 square of red, inside the red half.
+        select(session, CGRect(x: 10, y: 10, width: 20, height: 20))
+        let before = session.document
+        let count = session.history.undoCount
+        #expect(session.canStartWarp)
+        await session.beginSelectionWarp()
+        let edit = try #require(session.transformEdit)
+        #expect(edit.floating != nil && edit.mesh != nil && session.tool == .move)
+        // Its top right corner pulled 30 to the right, out over the blue half.
+        session.transformEdit?.mesh = try #require(edit.mesh).moved(3, by: .init(30, 0))
+        // The outline bends with the pixels while the mesh is open...
+        let outline = try #require(session.displayedSelection?.path.boundingBoxOfPath)
+        #expect(abs(outline.minX - 10) < 0.5 && abs(outline.maxX - 60) < 0.5 && abs(outline.minY - 10) < 0.5)
+        session.commitTransform()
+        #expect(session.transformEdit == nil)
+        #expect(session.history.undoCount == count + 1 && session.history.undoName == "Transform Selection")
+        #expect(session.document?.layers.count == 1 && session.activeLayerID == source)
+        // ...and stays bent once it's applied.
+        let kept = try #require(session.selection?.path.boundingBoxOfPath)
+        #expect(abs(kept.maxX - 60) < 0.5 && abs(kept.maxY - 30) < 0.5)
+        let result = try await render(session)
+        let pulled = try pixel(result, x: 55, y: 11), below = try pixel(result, x: 55, y: 27)
+        #expect(pulled[0] > 200 && pulled[2] < 60, "red drawn out over the blue, under the corner's new place: \(pulled)")
+        #expect(below == [0, 0, 255, 255], "blue where the bent edge doesn't reach")
+        #expect(try pixel(result, x: 20, y: 20) == [255, 0, 0, 255])
+        session.undo()
+        #expect(session.document == before)
+    }
+
+    @Test func escapeFromAWarpOfSelectedPixelsRestoresExactly() async throws {
+        let session = await makeSession()
+        select(session, CGRect(x: 10, y: 10, width: 20, height: 20))
+        let before = session.document, active = session.activeLayerID
+        let count = session.history.undoCount
+        await session.beginSelectionWarp()
+        let mesh = try #require(session.transformEdit?.mesh)
+        session.transformEdit?.mesh = mesh.moved(.surface(CGPoint(x: 0.5, y: 0.5)), by: .init(8, -6))
+        #expect(session.transformEdit?.mesh?.changed == true)
+        session.cancelTransform()
+        #expect(session.document == before && session.activeLayerID == active)
+        #expect(session.transformEdit == nil && session.history.undoCount == count)
+    }
+
+    @Test func aWarpOfSelectedPixelsLeftUntouchedChangesNothing() async throws {
+        let session = await makeSession()
+        session.selectionAntialiased = true
+        session.applySelection(CGPath(ellipseIn: CGRect(x: 10.3, y: 5.7, width: 30, height: 25), transform: nil),
+                               mode: .replace, name: "Select")
+        let before = session.document
+        let count = session.history.undoCount
+        await session.beginSelectionWarp()
+        #expect(session.transformEdit?.mesh != nil)
+        session.commitTransform()
+        #expect(session.document == before && session.history.undoCount == count)
+    }
+
+    @Test func theMeshTakesOverATransformOfSelectedPixelsAlreadyBegun() async throws {
+        let session = await makeSession()
+        select(session, CGRect(x: 10, y: 10, width: 20, height: 20))
+        await session.beginSelectionTransform()
+        var draft = try #require(session.transformEdit?.draft)
+        draft.origin.x += 40
+        session.previewTransform(draft)
+        #expect(session.canStartWarp)
+        session.beginWarp()
+        // Where the pixels had been moved to, still the selection's own, with the mesh over them.
+        let edit = try #require(session.transformEdit)
+        #expect(edit.mesh != nil && edit.floating != nil && edit.draft == draft)
+        #expect(!session.canStartWarp, "one mesh at a time")
+        session.commitTransform()
+        // The mesh untouched, the move still applies.
+        #expect(session.selection?.path.boundingBoxOfPath == CGRect(x: 50, y: 10, width: 20, height: 20))
+        #expect(try pixel(try await render(session), x: 60, y: 20) == [255, 0, 0, 255])
+    }
+
     @Test func scalingAndMovingPastTheLayerEdgeGrowsTheLayer() async throws {
         let session = await makeSession()
         let source = try #require(session.activeLayerID)

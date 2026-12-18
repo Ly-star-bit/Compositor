@@ -423,6 +423,11 @@ struct CompositorApp: App {
                     Divider()
                     Button(session.canTransformSelection ? "Transform Selection" : "Transform Layer") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)
+                    // Photoshop's Edit › Transform › Warp: the mesh over the selected pixels, or the layer.
+                    Button(session.transformEdit?.floating != nil || session.canTransformSelection ? "Warp Selection" : "Warp Layer") {
+                        session.beginWarp()
+                    }
+                    .disabled(!session.canStartWarp)
                     Button(session.selection == nil ? "Duplicate Layer" : "Layer via Copy") { session.layerViaCopy() }
                         .configuredKeyboardShortcut("j").disabled(!session.canCopyPixels && !(session.selection == nil && session.canEditLayers && session.activeLayer != nil))
                     Divider()

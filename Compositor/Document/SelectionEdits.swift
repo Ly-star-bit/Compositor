@@ -188,6 +188,13 @@ extension EditorSession {
     /// The outline to draw: during a pixel move, the original shifted by the drag.
     var displayedSelection: DocumentSelection? {
         if let moved = pixelMove?.movedSelection { return moved }
+        // While the selected pixels are bent by the mesh, the outline bends with them.
+        if let edit = transformEdit, let floating = edit.floating, let mesh = edit.mesh, mesh.changed, let selection,
+           let path = mesh.mapPath(selection.path, pixelToDocument: BrushRaster.pixelToDocument(
+               floating.original, width: Int(floating.pixelSize.width), height: Int(floating.pixelSize.height)),
+               pixelSize: floating.pixelSize, transform: edit.draft) {
+            return DocumentSelection(path: path, antialiased: selection.antialiased, feather: selection.feather)
+        }
         // While transforming selected pixels the outline follows the handles.
         if let edit = transformEdit, var matrix = floatingSelectionTransform(edit), let selection,
            let path = selection.path.copy(using: &matrix) {

@@ -76,16 +76,31 @@ extension EditorSession {
                   let floatingAsset = layers.first(where: { $0.id == edit.layerID })?.asset,
                   case let pixels = try DeepLayer.flattened(floatingAsset) ?? floatingAsset.image,
                   let source = layers.first(where: { $0.id == floating.sourceID }) else { throw ProjectError.invalid }
-            // A distorted selection is warped into its new shape first, then merged like any other.
-            let placed = try edit.corners.map { corners -> (image: CGImage, transform: LayerTransform) in
+            // A selection bent by the mesh, or distorted, is warped into its new shape first, then merged like any other.
+            let mesh = edit.mesh.flatMap { $0.changed ? $0 : nil }
+            let placed: (image: CGImage, transform: LayerTransform)
+            if let mesh {
+                let warped = try DistortWarp.trim(try mesh.warp(pixels, transform: edit.draft, mask: false, limit: nil,
+                                                                deep: pixels.bitsPerComponent > 8))
+                placed = (warped.image, warped.transform)
+            } else if let corners = edit.corners {
                 let warped = try DistortWarp.warpTrimmed(pixels, transform: edit.draft, corners: corners,
                                                          sixteenBit: pixels.bitsPerComponent > 8)
-                return (warped.image, warped.transform)
-            } ?? (image: pixels, transform: edit.draft)
+                placed = (warped.image, warped.transform)
+            } else {
+                placed = (pixels, edit.draft)
+            }
             let merged = try FloatingMerge.merge(placed.image, transform: placed.transform, into: pixelEditingLayer(for: source))
             let edited = try layerByEditingPixels(source, asset: merged.asset, transform: merged.transform, mask: merged.mask)
             let moved: DocumentSelection?
-            if let corners = edit.corners {
+            if let mesh {
+                let placement = BrushRaster.pixelToDocument(floating.original, width: Int(floating.pixelSize.width),
+                                                             height: Int(floating.pixelSize.height))
+                moved = selection.flatMap { selection in
+                    mesh.mapPath(selection.path, pixelToDocument: placement, pixelSize: floating.pixelSize, transform: edit.draft)
+                        .map { DocumentSelection(path: $0, antialiased: selection.antialiased, feather: selection.feather) }
+                }
+            } else if let corners = edit.corners {
                 let placement = BrushRaster.pixelToDocument(floating.original, width: Int(floating.pixelSize.width),
                                                              height: Int(floating.pixelSize.height))
                 moved = selection.flatMap { selection in

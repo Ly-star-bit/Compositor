@@ -2104,3 +2104,6 @@
 "%lld photos" = "%lld 张照片";
 "Body Liquify couldn’t start. Finish what’s in progress and try again." = "人体液化没能开始。请先完成正在进行的操作再试。";
 "No face found in the photo. This recipe retouches a face, so nothing was changed." = "照片里没有找到人脸。这个配方要修脸，所以什么都没有改动。";
+"Warp Selection" = "变形选区";
+"Warp Layer" = "变形图层";
+"Warp a single image layer, or the selected pixels, with a mesh" = "用网格对单个图像图层或选中的像素进行变形";

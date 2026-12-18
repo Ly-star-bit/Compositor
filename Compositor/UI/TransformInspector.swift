@@ -73,7 +73,7 @@ struct TransformInspector: View {
                 Button { releaseFocus(); session.beginWarp() } label: {
                     WarpIcon()
                 }
-                .help("Warp a single image layer with a mesh")
+                .help("Warp a single image layer, or the selected pixels, with a mesh")
                 .accessibilityLabel("Warp")
                 .accessibilityIdentifier("warpTransform")
             }

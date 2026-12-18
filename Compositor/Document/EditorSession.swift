@@ -740,7 +740,7 @@ final class EditorSession {
         transformEdit = nil
         if let floating = edit.floating {
             // Unchanged: restore exactly, so soft selection edges never pick up a seam.
-            if edit.draft == floating.original && edit.corners == nil { cancelFloatingTransform(floating) }
+            if edit.draft == floating.original && edit.corners == nil && edit.mesh?.changed != true { cancelFloatingTransform(floating) }
             else { mergeFloatingTransform(edit, floating) }
             return
         }

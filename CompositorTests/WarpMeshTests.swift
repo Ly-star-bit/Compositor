@@ -46,6 +46,31 @@ struct WarpMeshTests {
         #expect(points[13].y == 90)
     }
 
+    @Test func anOutlineIsCarriedThroughTheMeshWithItsStraightRunsBent() throws {
+        let size = CGSize(width: 90, height: 90)
+        let placement = BrushRaster.pixelToDocument(transform, width: 90, height: 90)
+        let square = CGPath(rect: CGRect(origin: .zero, size: size), transform: nil)
+        func close(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.minX - b.minX) < 0.001 && abs(a.minY - b.minY) < 0.001 && abs(a.maxX - b.maxX) < 0.001 && abs(a.maxY - b.maxY) < 0.001
+        }
+        // Untouched, the outline stays where it is; in a box moved elsewhere, it goes with the box.
+        let same = try #require(WarpMesh().mapPath(square, pixelToDocument: placement, pixelSize: size, transform: transform))
+        #expect(close(same.boundingBoxOfPath, CGRect(origin: .zero, size: size)))
+        let elsewhere = LayerTransform(origin: CGPoint(x: 100, y: 50), size: CGSize(width: 180, height: 90))
+        let carried = try #require(WarpMesh().mapPath(square, pixelToDocument: placement, pixelSize: size, transform: elsewhere))
+        #expect(close(carried.boundingBoxOfPath, CGRect(x: 100, y: 50, width: 180, height: 90)))
+        // The top edge pulled up: its corners hold, and the straight run between them arches as the pixels under it do.
+        let mesh = WarpMesh().moved(.surface(CGPoint(x: 0.5, y: 0.1)), by: .init(0, -20))
+        let bent = try #require(mesh.mapPath(square, pixelToDocument: placement, pixelSize: size, transform: transform))
+        let top = mesh.grid(transform, divisions: 48)[24].y
+        #expect(top < -5 && abs(bent.boundingBoxOfPath.minY - top) < 0.5)
+        #expect(bent.contains(CGPoint(x: 45, y: top / 2)) && !bent.contains(CGPoint(x: 2, y: top / 2)))
+        // A corner moved takes the outline's corner with it exactly.
+        let pulled = try #require(WarpMesh().moved(3, by: .init(30, 0)).mapPath(square, pixelToDocument: placement, pixelSize: size, transform: transform))
+        #expect(abs(pulled.boundingBoxOfPath.maxX - 120) < 0.001)
+        #expect(WarpMesh().mapPath(square, pixelToDocument: placement, pixelSize: .zero, transform: transform) == nil)
+    }
+
     @Test func pinnedPointsHoldThroughCornerAndCurveEdits() {
         var mesh = WarpMesh()
         mesh.pins.insert(5)
