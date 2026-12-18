@@ -50,6 +50,14 @@ struct FilterSheet: View {
             case .cameraRaw:
                 CameraRawControls(session: session)
                     .frame(maxHeight: .infinity, alignment: .top)
+            case .colorLookup:
+                ColorLookBrowser(settings: Binding(get: { settings.colorLook }, set: { new in update { $0.colorLook = new } }),
+                                 source: edit?.previewSource)
+                control("Strength", \.colorLook.amount, range: ColorLookSettings.range, unit: "%", decimals: 0, logarithmic: false)
+                control("Skin Protection", \.colorLook.skinProtection, range: ColorLookSettings.range, unit: "%", decimals: 0,
+                        logarithmic: false)
+                    .disabled(ColorLook.recipe(settings.colorLook.look)?.mono != nil)
+                    .help("Keep skin tones their own color: they still take the look's light, but not the cast it gives everything else")
             case .colorBalance:
                 Text("Shadows").font(.headline)
                 control("Cyan / Red", \.colorBalance.shadowCyanRed, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.cyanRedTrack)

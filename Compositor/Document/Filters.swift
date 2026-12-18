@@ -32,6 +32,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     case grain = "Grain"
     case blackWhite = "Black & White"
     case colorBalance = "Color Balance"
+    case colorLookup = "Color Lookup"
     var title: String { rawValue.localized }
     var isAutomatic: Bool { self == .contentAwareFill || self == .removeBackground }
     /// The Filter menu's own filters, which Last Filter can run again; not Content-Aware Fill or the Image menu's.
@@ -53,6 +54,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
         case .blackWhite: adjustment = LayerAdjustment(kind: .blackWhite); adjustment.blackWhite = settings.blackWhite
         case .colorBalance: adjustment = LayerAdjustment(kind: .colorBalance); adjustment.colorBalance = settings.colorBalance
         case .gradientMap: adjustment = LayerAdjustment(kind: .gradientMap); adjustment.gradientMap = settings.gradientMap
+        case .colorLookup: adjustment = LayerAdjustment(kind: .colorLookup); adjustment.colorLook = settings.colorLook
         default: return nil
         }
         return adjustment.sixteenBitLookup
@@ -60,7 +62,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     /// Color adjustments: in the Image menu (and editable as adjustment layers), not under Filter.
     var isImageAdjustment: Bool {
         self == .curves || self == .exposure || self == .gradientMap || self == .grain
-            || self == .blackWhite || self == .colorBalance
+            || self == .blackWhite || self == .colorBalance || self == .colorLookup
     }
 }
 
@@ -151,6 +153,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     var grain = GrainSettings()
     var blackWhite = BlackWhiteSettings()
     var colorBalance = ColorBalanceSettings()
+    var colorLook = ColorLookSettings()
     var dither = DitherSettings()
     var scanlines = ScanlinesSettings()
     /// Pixelate: a block's side, in canvas pixels.
@@ -189,6 +192,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
         result.reduceNoiseLuminance = clamp(reduceNoiseLuminance, 0...100, 50)
         result.reduceNoiseDetail = clamp(reduceNoiseDetail, 0...100, 50)
         result.reduceNoiseColor = clamp(reduceNoiseColor, 0...100, 50)
+        result.colorLook = colorLook.normalized
         result.bloomRadius = clamp(bloomRadius, 1...150, 24)
         result.tonalAmount = clamp(tonalAmount, 0...100, 50)
         result.tonalRadius = clamp(tonalRadius, 1...100, 16)
@@ -375,6 +379,7 @@ nonisolated enum PixelFilter {
         case .gradientMap: image = try settings.gradientMap.apply(job.image)
         case .blackWhite: image = try settings.blackWhite.apply(job.image)
         case .colorBalance: image = try settings.colorBalance.apply(job.image)
+        case .colorLookup: image = try ColorLook.apply(settings.colorLook, to: job.image)
         case .cameraRaw: image = try settings.cameraRaw.apply(job.image, clipping: job.cameraRawClipping, scale: job.scale, seed: job.seed,
                                                                 visualizePointColor: job.visualizesPointColor, sharpenMask: job.showsSharpenMask,
                                                                 brightness: job.cameraRawBrightness, usesGPU: job.cameraRawUsesGPU)
@@ -1190,6 +1195,7 @@ extension EditorSession {
                 (edit.settings.tonalShadows == 0 && edit.settings.tonalMidtones == 0 && edit.settings.tonalHighlights == 0)))
             || (edit.kind == .exposure && edit.settings.exposure == ExposureSettings())
             || (edit.kind == .grain && edit.settings.grain.amount == 0)
+            || (edit.kind == .colorLookup && edit.settings.colorLook.isIdentity)
             || (edit.kind == .cameraRaw && rendered.cameraRaw.isIdentity) { cancelFilter(); return }
         edit.committing = true
         edit.previewTask?.cancel()

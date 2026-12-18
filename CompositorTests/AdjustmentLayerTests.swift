@@ -190,7 +190,7 @@ import Testing
             #expect(session.activeLayer?.adjustment?.curves == settings.curves)
             await session.commitFilter()
         case .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
-             .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise:
+             .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise, .colorLookup:
             #expect(session.filterEdit?.kind == kind.filterKind)
             var settings = try #require(session.filterEdit).settings
             switch kind {
@@ -209,6 +209,7 @@ import Testing
             case .lensEffects: settings.lens.effect = .bokeh; settings.lens.bokehShape = .hexagon
             case .sharpen: settings.sharpenAmount = 150; settings.sharpenRadius = 2.5
             case .reduceNoise: settings.reduceNoiseLuminance = 80; settings.reduceNoiseColor = 20
+            case .colorLookup: settings.colorLook.look = "Warm Film"; settings.colorLook.amount = 60
             default: settings.grain.amount = 70
             }
             session.updateFilter(settings, preview: true)
@@ -229,6 +230,7 @@ import Testing
             if kind == .lensEffects { #expect(live.filterLayer.lens?.effect == .bokeh && live.filterLayer.lens?.bokehShape == .hexagon) }
             if kind == .sharpen { #expect(live.filterLayer.sharpen?.amount == 150 && live.filterLayer.sharpen?.radius == 2.5) }
             if kind == .reduceNoise { #expect(live.filterLayer.reduceNoise?.strength == 80 && live.filterLayer.reduceNoise?.color == 20) }
+            if kind == .colorLookup { #expect(live.colorLook.look == "Warm Film" && live.colorLook.amount == 60) }
             await session.commitFilter()
         case .hsv:
             var settings = try #require(session.hueSaturation).settings
@@ -255,8 +257,9 @@ import Testing
             session.updateLevels(LevelsSettings(), preview: true)
             session.cancelLevels()
         case .curves, .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
-             .progressiveBlur, .bloomGlow, .rgbSplit:
+             .progressiveBlur, .bloomGlow, .rgbSplit, .colorLookup:
             let reopened = try #require(session.filterEdit).settings
+            #expect(reopened.colorLook == saved.colorLook)
             #expect(FilterLayerSettings(reopened) == saved.filterLayer)
             #expect(reopened.curves == saved.curves && reopened.exposure == saved.exposure
                     && reopened.gradientMap == saved.gradientMap && reopened.grain == saved.grain

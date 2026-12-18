@@ -208,3 +208,18 @@ nonisolated struct GrainSettings: Codable, Equatable, Sendable {
         }
     }
 }
+
+extension ColorLook {
+    /// Color Lookup on 8-bit pixels, through the same table the GPU canvas and 16-bit layers use.
+    nonisolated static func apply(_ settings: ColorLookSettings, to image: CGImage) throws -> CGImage {
+        guard settings.isValid else { throw ProjectError.invalid }
+        guard !settings.isIdentity else { return image }
+        guard let table = cube(settings) else { throw ExportError.render }
+        return try ImageAdjustmentPixels.run(image) { pixels, width, height, stride in
+            table.withUnsafeBytes { raw in
+                let entries = raw.assumingMemoryBound(to: Float.self).baseAddress!
+                for row in 0..<height { cube_apply(pixels + row * stride, width, entries, Int32(dimension)) }
+            }
+        }
+    }
+}

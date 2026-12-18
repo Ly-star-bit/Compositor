@@ -10,10 +10,12 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
     case progressiveBlur = "Progressive Blur", bloomGlow = "Bloom / Glow", rgbSplit = "RGB Split"
     case vignette = "Vignette", lensEffects = "Lens Effects", tonalContrast = "Tonal Contrast"
     case sharpen = "Sharpen", reduceNoise = "Reduce Noise"
+    case colorLookup = "Color Lookup"
     var title: String { rawValue.localized }
     /// The menus' two groups, each in the order of the menu it comes from: the Image menu's color adjustments, then
     /// the Filter menu's filters.
-    static let imageAdjustments: [Self] = [.curves, .levels, .hsv, .blackWhite, .colorBalance, .exposure, .gradientMap, .grain, .invert]
+    static let imageAdjustments: [Self] = [.curves, .levels, .hsv, .blackWhite, .colorBalance, .exposure, .gradientMap, .colorLookup,
+                                           .grain, .invert]
     static let filters: [Self] = [.gaussianBlur, .motionBlur, .progressiveBlur, .sharpen, .reduceNoise, .addNoise, .vignette, .bloomGlow, .rgbSplit,
                                   .lensEffects, .tonalContrast]
     var symbol: String {
@@ -38,6 +40,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         case .tonalContrast: return "circle.lefthalf.striped.horizontal"
         case .sharpen: return "triangle.lefthalf.filled"
         case .reduceNoise: return "circle.dotted.and.circle"
+        case .colorLookup: return "camera.filters"
         }
     }
     /// The filter panel that edits this kind; Levels and Hue/Saturation have panels of their own.
@@ -62,6 +65,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         case .tonalContrast: return .tonalContrast
         case .sharpen: return .sharpen
         case .reduceNoise: return .reduceNoise
+        case .colorLookup: return .colorLookup
         // Hue/Saturation and Levels have panels of their own; Invert has nothing to set.
         case .hsv, .levels, .invert: return nil
         }
@@ -86,6 +90,8 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     var grainSettings: GrainSettings?
     var blackWhiteSettings: BlackWhiteSettings?
     var colorBalanceSettings: ColorBalanceSettings?
+    // Optional so projects from before Color Lookup (version 25) decode and save unchanged.
+    var colorLookSettings: ColorLookSettings?
     // Optional so projects created before blur adjustments continue to decode unchanged.
     var blurRadius: Double?
     var motionAngle: Double?
@@ -120,6 +126,10 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     var colorBalance: ColorBalanceSettings {
         get { colorBalanceSettings ?? ColorBalanceSettings() }
         set { colorBalanceSettings = newValue }
+    }
+    var colorLook: ColorLookSettings {
+        get { colorLookSettings ?? ColorLookSettings() }
+        set { colorLookSettings = newValue }
     }
     var gaussianRadius: Double {
         get { blurRadius ?? 10 }
@@ -181,6 +191,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         if !grain.isValid { return "grainSettings" }
         if !blackWhite.isValid { return "blackWhiteSettings" }
         if !colorBalance.isValid { return "colorBalanceSettings" }
+        if !colorLook.isValid { return "colorLookSettings" }
         if !(gaussianRadius.isFinite && (0.1...250).contains(gaussianRadius)) { return "blurRadius" }
         if !(resolvedMotionAngle.isFinite && (-90...90).contains(resolvedMotionAngle)) { return "motionAngle" }
         if !(resolvedMotionDistance.isFinite && (1...2000).contains(resolvedMotionDistance)) { return "motionDistance" }
@@ -196,6 +207,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         switch kind {
         case .hsv: (HueSaturationFilter.cube(resolvedHSV), HueSaturationFilter.dimension)
         case .blackWhite, .colorBalance, .gradientMap: GPUAdjustment.cube(for: self).map { ($0, GPUAdjustment.dimension) }
+        case .colorLookup: colorLook.isIdentity ? nil : ColorLook.cube(colorLook).map { ($0, ColorLook.dimension) }
         default: nil
         }
     }
@@ -225,6 +237,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         case .curves: return try curves.apply(image)
         case .blackWhite: return try blackWhite.apply(image)
         case .colorBalance: return try colorBalance.apply(image)
+        case .colorLookup: return try ColorLook.apply(colorLook, to: image)
         case .exposure: return try exposure.apply(image)
         case .gradientMap: return try gradientMap.apply(image)
         case .grain:

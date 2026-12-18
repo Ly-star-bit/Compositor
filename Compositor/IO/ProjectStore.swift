@@ -16,8 +16,10 @@ extension UTType {
 }
 
 nonisolated struct ProjectManifest: Codable, Sendable {
-    /// The format version new saves write.
-    static let current = 24
+    /// The format version new saves write when they need it: 25 brought Color Lookup layers, so a project without one
+    /// still saves as `beforeColorLookup`, which builds from before it open.
+    static let current = 25
+    static let beforeColorLookup = 24
     /// Every version `load` accepts: each one a release has written (1 through `current`), and 27 from the
     /// GIF branch's own builds. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -162,13 +164,31 @@ actor ProjectStore {
     }
 
     func save(_ snapshot: ProjectSnapshot, to url: URL, quickLook: QuickLookImages? = nil) throws {
-        try validate(snapshot.manifest)
-        let animatedIDs = Set(snapshot.manifest.layers.filter { $0.gif != nil }.map(\.id))
+        var manifest = snapshot.manifest
+        // An imported Color Lookup table goes in a file of its own. Without any Color Lookup, the project keeps the
+        // version before it, so older builds still open it.
+        var usesColorLookup = false
+        for index in manifest.layers.indices {
+            guard var adjustment = manifest.layers[index].adjustment,
+                  adjustment.kind == .colorLookup || adjustment.colorLookSettings != nil else { continue }
+            usesColorLookup = true
+            if var look = adjustment.colorLookSettings {
+                look.tableFile = look.isImported && look.table != nil ? "\(manifest.layers[index].id.uuidString).cube" : nil
+                adjustment.colorLookSettings = look
+                manifest.layers[index].adjustment = adjustment
+            }
+        }
+        if manifest.version == ProjectManifest.current, !usesColorLookup { manifest.version = ProjectManifest.beforeColorLookup }
+        try validate(manifest)
+        let animatedIDs = Set(manifest.layers.filter { $0.gif != nil }.map(\.id))
         guard Set(snapshot.animations.keys) == animatedIDs else { throw ProjectError.invalid }
         var images: [String: FileWrapper] = [:]
         var pixels = 0, maskPixels = 0
         var gifBytes = 0, thumbnailPixels = 0
-        for layer in snapshot.manifest.layers {
+        for layer in manifest.layers {
+            if let look = layer.adjustment?.colorLookSettings, let file = look.tableFile, let table = look.table {
+                images[file] = FileWrapper(regularFileWithContents: ColorLook.cubeFile(table, title: look.importedName))
+            }
           for isMask in [false, true] {
             guard let filename = isMask ? layer.maskFile : layer.imageFile else { continue }
             guard let asset = (isMask ? snapshot.masks : snapshot.images)[layer.id] else { throw ProjectError.missingImage }
@@ -207,7 +227,7 @@ actor ProjectStore {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let metadata = try encoder.encode(snapshot.manifest)
+        let metadata = try encoder.encode(manifest)
         guard metadata.count <= 4 * 1024 * 1024 else { throw ProjectError.tooLarge }
         var contents = [
             "manifest.json": FileWrapper(regularFileWithContents: metadata),
@@ -247,7 +267,7 @@ actor ProjectStore {
         guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw ProjectError.invalid }
         let metadataURL = url.appendingPathComponent("manifest.json")
         try checkFile(metadataURL, inside: url, maximumBytes: 4 * 1024 * 1024)
-        let manifest: ProjectManifest
+        var manifest: ProjectManifest
         let metadata = try Data(contentsOf: metadataURL)
         let header: Header
         do { header = try JSONDecoder().decode(Header.self, from: metadata) }
@@ -328,6 +348,14 @@ actor ProjectStore {
             try validateAnimation(animation, record: gif, image: image)
             try checkGIFBudget(source, bytes: &gifBytes, thumbnails: &thumbnailPixels)
             animations[layer.id] = animation
+        }
+        // Imported Color Lookup tables, each the .cube file its layer names.
+        for index in manifest.layers.indices {
+            guard let file = manifest.layers[index].adjustment?.colorLookSettings?.tableFile else { continue }
+            let tableURL = url.appendingPathComponent("images").appendingPathComponent(file)
+            try checkFile(tableURL, inside: url, maximumBytes: 64 * 1024 * 1024)
+            do { manifest.layers[index].adjustment?.colorLookSettings?.table = try ColorLook.readCube(Data(contentsOf: tableURL)).table }
+            catch { throw ProjectError.missingImage }
         }
         return ProjectSnapshot(manifest: manifest, images: images, masks: masks, animations: animations)
     }
@@ -430,6 +458,14 @@ actor ProjectStore {
                 // Reduce Noise layers arrived in version 21.
                 if adjustment.kind == .reduceNoise || filterLayer?.reduceNoise != nil {
                     guard manifest.version >= 21 else { throw ProjectError.invalid }
+                }
+                // Color Lookup layers arrived in version 25; an imported table is a .cube file of the layer's own.
+                if adjustment.kind == .colorLookup || adjustment.colorLookSettings != nil {
+                    let look = adjustment.colorLook
+                    guard manifest.version >= 25, adjustment.kind == .colorLookup,
+                          look.isImported ? look.tableFile == "\(layer.id.uuidString).cube" : look.tableFile == nil else {
+                        throw ProjectError.invalid
+                    }
                 }
             }
             // Layer masks arrived in version 4, folder masks in version 6.

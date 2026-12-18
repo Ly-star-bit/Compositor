@@ -32,9 +32,20 @@ struct PortraitRetouchPanel: View {
     @State private var frequencyRadius = 5.0
     @State private var autoSmoothing = true
     @State private var smoothingRadius = 15.0
-    /// Setting up, or the tools for working on what's set up: one at a time, as both together ran past the bottom of a
-    /// laptop's screen.
+    /// Setting up, the tools for working on what's set up, or looks: one at a time, as together they ran past the bottom
+    /// of a laptop's screen.
     @State private var page = PortraitPanelPage.setUp
+    /// The Looks page: which part is being chosen for, and each part's look, off where it has none.
+    @State private var lookTarget = PortraitLookTarget.person
+    @State private var personLook = ColorLookSettings()
+    @State private var backgroundLook = { var look = ColorLookSettings(); look.look = "Muted Gray"; look.skinProtection = 70; return look }()
+    @State private var personLookOn = true
+    @State private var backgroundLookOn = true
+
+    init(workspace: ProjectWorkspace, page: PortraitPanelPage = .setUp) {
+        self.workspace = workspace
+        _page = State(initialValue: page)
+    }
 
     private var session: EditorSession { workspace.current.session }
 
@@ -48,6 +59,8 @@ struct PortraitRetouchPanel: View {
                     .opacity(page == .setUp ? 1 : 0).disabled(page != .setUp).accessibilityHidden(page != .setUp)
                 tools(session)
                     .opacity(page == .tools ? 1 : 0).disabled(page != .tools).accessibilityHidden(page != .tools)
+                looks(session)
+                    .opacity(page == .looks ? 1 : 0).disabled(page != .looks).accessibilityHidden(page != .looks)
             }
             // Room kept for it, as the panel is sized once when it opens.
             Text(session.brushError ?? "").font(.callout).foregroundStyle(.red).lineLimit(2)
@@ -133,6 +146,54 @@ struct PortraitRetouchPanel: View {
                     .help("Shows or hides the color view: even skin shows gray, redness red, a cast under the eyes blue")
             }
             .disabled(session.retouchLayer(marked: PortraitRetouchNames.inspectionMark) == nil || !session.canEditLayers)
+        }
+    }
+
+    /// A look for the person and another for the background, each a Color Lookup layer behind its own mask.
+    private func looks(_ session: EditorSession) -> some View {
+        let isPerson = lookTarget == .person
+        let look = Binding(get: { isPerson ? personLook : backgroundLook },
+                           set: { if isPerson { personLook = $0 } else { backgroundLook = $0 } })
+        let on = Binding(get: { isPerson ? personLookOn : backgroundLookOn },
+                         set: { if isPerson { personLookOn = $0 } else { backgroundLookOn = $0 } })
+        let applied = session.portraitLooks
+        return VStack(alignment: .leading, spacing: 10) {
+            CompositorSegmentedPicker("Apply To", selection: $lookTarget, options: PortraitLookTarget.allCases) { Text($0.title) }
+            Toggle(isPerson ? "A look on the person" : "A look on the background", isOn: on)
+            Group {
+                ColorLookBrowser(settings: look, source: session.retouchPhotoLayer?.asset?.image)
+                    .id(lookTarget)
+                sliderRow("Strength", value: look.amount, range: ColorLookSettings.range, unit: "%",
+                          help: "How much of the look shows")
+                    .padding(.leading, -22)
+                sliderRow("Skin Protection", value: look.skinProtection, range: ColorLookSettings.range, unit: "%",
+                          help: "Keep skin tones their own color: they still take the look's light, but not the cast it gives everything else")
+                    .padding(.leading, -22)
+                    .disabled(ColorLook.recipe(look.wrappedValue.look)?.mono != nil)
+            }
+            .disabled(!on.wrappedValue)
+            HStack {
+                Text("Each part is a Color Lookup layer with its own mask: double-click it to change the look, or paint its mask.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if session.isProjectBusy { ProgressView().controlSize(.small) }
+                Button(applied.person != nil || applied.background != nil ? "Update" : "Apply") {
+                    Task {
+                        await session.applyPortraitLooks(person: personLookOn ? personLook : nil,
+                                                         background: backgroundLookOn ? backgroundLook : nil)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil
+                          || (!personLookOn && !backgroundLookOn && applied.person == nil && applied.background == nil))
+            }
+        }
+        // What's in the project already, when there is something.
+        .onChange(of: page) { _, page in
+            guard page == .looks else { return }
+            let applied = session.portraitLooks
+            if let person = applied.person { personLook = person; personLookOn = true }
+            if let background = applied.background { backgroundLook = background; backgroundLookOn = true }
         }
     }
 
@@ -373,8 +434,14 @@ struct AIPanel: View {
     }
 }
 
-/// The Portrait Retouch panel's two pages.
+/// The Portrait Retouch panel's pages.
 enum PortraitPanelPage: String, CaseIterable {
-    case setUp = "Set Up", tools = "Tools"
+    case setUp = "Set Up", tools = "Tools", looks = "Looks"
+    var title: String { rawValue.localized }
+}
+
+/// What a look on the Portrait Retouch panel's Looks page goes on.
+enum PortraitLookTarget: String, CaseIterable {
+    case person = "Person", background = "Background"
     var title: String { rawValue.localized }
 }

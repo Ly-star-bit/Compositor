@@ -564,7 +564,7 @@ nonisolated enum GPUAdjustment {
     static func apply(_ adjustment: LayerAdjustment, to image: CIImage, scale: CGFloat, mapping: CGAffineTransform,
                       hdr: Bool = false, document: CGSize? = nil) -> CIImage? {
         if hdr, adjustment.kind == .exposure { return exposure(adjustment.exposure, to: image) }
-        if hdr, [.levels, .hsv, .curves, .blackWhite, .colorBalance, .gradientMap, .invert, .vignette, .tonalContrast]
+        if hdr, [.levels, .hsv, .curves, .blackWhite, .colorBalance, .gradientMap, .colorLookup, .invert, .vignette, .tonalContrast]
             .contains(adjustment.kind) {
             // Worked on in straight colors at full coverage, so the blend filters' compositing leaves them alone; the
             // coverage goes back at the end.
@@ -633,6 +633,11 @@ nonisolated enum GPUAdjustment {
             return image.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: [
                 kCIInputRadiusKey: sharpen.radius * scale, kCIInputIntensityKey: sharpen.amount / 100,
             ]).cropped(to: image.extent)
+        case .colorLookup:
+            // The look's own table, in floats: the same one export and 16-bit layers run.
+            guard !adjustment.colorLook.isIdentity else { return image }
+            guard let cube = ColorLook.cube(adjustment.colorLook) else { return nil }
+            return image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": ColorLook.dimension, "inputCubeData": cube])
         case .reduceNoise:
             return GPUReduceNoise.apply(to: image, adjustment.filterLayer.resolvedReduceNoise, scale: scale)
         case .tonalContrast:

@@ -530,6 +530,7 @@ final class EditorAutomation {
         case .grain: copy.grainSettings = copy.grain
         case .blackWhite: copy.blackWhiteSettings = copy.blackWhite
         case .colorBalance: copy.colorBalanceSettings = copy.colorBalance
+        case .colorLookup: copy.colorLookSettings = copy.colorLook
         case .gaussianBlur: copy.blurRadius = copy.gaussianRadius
         case .motionBlur:
             copy.motionAngle = copy.resolvedMotionAngle
