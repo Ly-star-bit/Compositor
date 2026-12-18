@@ -44,25 +44,10 @@ struct CameraRawDetailControls: View {
     private func sharpenSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawDetailSettings, Double>, range: ClosedRange<Double>,
                                decimals: Int, reset: Double, maskingPreview: Bool = false, help: LocalizedStringResource) -> some View {
         let step = pow(10, Double(decimals))
-        let value = raw.detail[keyPath: key]
-        return HStack(spacing: 10) {
-            Text(title).frame(minWidth: CameraRawControls.labelWidth, alignment: .leading).help(help)
-                .scrubbable(sensitivity: 1 / step,
-                            value: Binding(get: { raw.detail[keyPath: key] },
-                                           set: { assignDetail(key, $0, maskingPreview: false) }), range: range)
-            CameraRawSlider(value: value, range: range, track: .plain, help: help,
-                            onChange: { rawValue in
-                                let stepped = (rawValue * step).rounded() / step
-                                assignDetail(key, stepped, maskingPreview: maskingPreview)
-                            },
-                            onReset: { assignDetail(key, reset, maskingPreview: false) })
-            TextField(title, value: Binding(get: { raw.detail[keyPath: key] }, set: { assignDetail(key, $0, maskingPreview: false) }),
-                      format: .number.precision(.fractionLength(0...decimals)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).help(help)
-                .arrowSteps(ArrowStep.step(in: range), value: { raw.detail[keyPath: key] }, change: { stepped in
-                    assignDetail(key, min(range.upperBound, max(range.lowerBound, (stepped * step).rounded() / step)), maskingPreview: false)
-                })
-        }
+        return RawSliderRow(title: title, value: raw.detail[keyPath: key], range: range, decimals: decimals, defaultValue: reset, help: help,
+                            set: { assignDetail(key, $0, maskingPreview: false) },
+                            drag: { assignDetail(key, ($0 * step).rounded() / step, maskingPreview: maskingPreview) },
+                            reset: { assignDetail(key, reset, maskingPreview: false) })
     }
 
     private func slider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawDetailSettings, Double>, range: ClosedRange<Double>,
@@ -146,25 +131,13 @@ struct CameraRawOpticsControls: View {
 
     private func opticsSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawOpticsSettings, Double>, range: ClosedRange<Double>,
                               reset: Double, help: LocalizedStringResource) -> some View {
-        let value = raw.optics[keyPath: key]
-        return HStack(spacing: 10) {
-            Text(title).frame(minWidth: CameraRawControls.labelWidth, alignment: .leading).help(help)
-                .scrubbable(sensitivity: 1,
-                            value: Binding(get: { raw.optics[keyPath: key] },
-                                           set: { newValue in update { $0.cameraRaw.optics[keyPath: key] = newValue } }), range: range)
-            CameraRawSlider(value: value, range: range, track: .plain, help: help,
-                            onChange: { rawValue in
-                                let stepped = range.lowerBound < 0 ? rawValue : rawValue.rounded()
-                                update { $0.cameraRaw.optics[keyPath: key] = stepped }
-                            },
-                            onReset: { update { $0.cameraRaw.optics[keyPath: key] = reset } })
-            TextField(title, value: Binding(get: { raw.optics[keyPath: key] }, set: { newValue in update { $0.cameraRaw.optics[keyPath: key] = newValue } }),
-                      format: .number.precision(.fractionLength(0)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).help(help)
-                .arrowSteps(value: { raw.optics[keyPath: key] }, change: { stepped in
-                    update { $0.cameraRaw.optics[keyPath: key] = min(range.upperBound, max(range.lowerBound, stepped.rounded())) }
-                })
-        }
+        RawSliderRow(title: title, value: raw.optics[keyPath: key], range: range, defaultValue: reset, help: help,
+                     set: { newValue in update { $0.cameraRaw.optics[keyPath: key] = newValue } },
+                     drag: { rawValue in
+                         let stepped = range.lowerBound < 0 ? rawValue : rawValue.rounded()
+                         update { $0.cameraRaw.optics[keyPath: key] = stepped }
+                     },
+                     reset: { update { $0.cameraRaw.optics[keyPath: key] = reset } })
     }
 
     private func hueRange(_ title: LocalizedStringResource, low: WritableKeyPath<CameraRawOpticsSettings, Double>,
@@ -184,7 +157,6 @@ struct CameraRawOpticsControls: View {
                                 onReset: { update { $0.cameraRaw.optics[keyPath: high] = high == \.purpleHueHigh ? 310 : 120 } })
             }
         }
-        .padding(.leading, CameraRawControls.labelWidth + 10)
     }
 
     private func update(_ change: (inout FilterSettings) -> Void) {

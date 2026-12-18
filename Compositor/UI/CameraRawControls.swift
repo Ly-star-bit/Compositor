@@ -17,7 +17,7 @@ struct CameraRawControls: View {
         VStack(alignment: .leading, spacing: 10) {
             histogram
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Section.allCases) { section in
                         disclosure(section)
                     }
@@ -139,23 +139,27 @@ struct CameraRawControls: View {
         .accessibilityLabel(mode == .histogram ? "RGB histogram" : "Vectorscope")
     }
 
+    /// A section as Camera Raw draws its panels: a header band with the name, its eye and reset at the right, and what's
+    /// in it under the band while it's open, a hairline closing it off from the next.
     @ViewBuilder private func disclosure(_ section: Section) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
                 Button {
                     if expanded.contains(section) { expanded.remove(section) } else { expanded.insert(section) }
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: expanded.contains(section) ? "chevron.down" : "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 12)
-                        Text(section.title).font(.headline)
+                    HStack(spacing: 7) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .rotationEffect(.degrees(expanded.contains(section) ? 90 : 0))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 10)
+                        Text(section.title).font(.system(size: 13, weight: .semibold))
+                        Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(section.title)
-                Spacer(minLength: 0)
                 if section == .light, raw.adjustsLight {
                     eye(shown: session.filterEdit?.showsCameraRawLight ?? true, name: "Light", group: .light)
                     resetButton(section.group)
@@ -197,25 +201,31 @@ struct CameraRawControls: View {
                     resetButton(section.group)
                 }
             }
+            .padding(.horizontal, 8).frame(height: 30)
+            .background(CompositorAppearance.ink.opacity(expanded.contains(section) ? 0.06 : 0.035),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             if expanded.contains(section) {
-                switch section {
-                case .light: lightControls.padding(.leading, 18)
-                case .color: colorControls.padding(.leading, 18)
-                case .effects: effectsControls.padding(.leading, 18)
-                case .curve: CameraRawCurveControls(session: session).padding(.leading, 18)
-                case .colorMixer: CameraRawMixerControls(session: session).padding(.leading, 18)
-                case .colorGrading: CameraRawGradingControls(session: session).padding(.leading, 18)
-                case .detail: CameraRawDetailControls(session: session).padding(.leading, 18)
-                case .optics: CameraRawOpticsControls(session: session).padding(.leading, 18)
-                case .geometry: CameraRawGeometryControls(session: session).padding(.leading, 18)
-                case .calibration: CameraRawCalibrationControls(session: session).padding(.leading, 18)
+                Group {
+                    switch section {
+                    case .light: lightControls
+                    case .color: colorControls
+                    case .effects: effectsControls
+                    case .curve: CameraRawCurveControls(session: session)
+                    case .colorMixer: CameraRawMixerControls(session: session)
+                    case .colorGrading: CameraRawGradingControls(session: session)
+                    case .detail: CameraRawDetailControls(session: session)
+                    case .optics: CameraRawOpticsControls(session: session)
+                    case .geometry: CameraRawGeometryControls(session: session)
+                    case .calibration: CameraRawCalibrationControls(session: session)
+                    }
                 }
+                .padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 14)
             }
         }
     }
 
     private var lightControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             slider("Exposure", \.exposure, range: CameraRawSettings.exposureRange, decimals: 2, clipping: .highlights,
                    help: "Brightens or darkens the whole picture, in stops of light. Hold Option to see clipped highlights.")
             slider("Contrast", \.contrast, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,
@@ -232,9 +242,9 @@ struct CameraRawControls: View {
     }
 
     private var colorControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text("White Balance").frame(minWidth: Self.labelWidth, alignment: .leading)
+                Text("White Balance").foregroundStyle(.secondary).frame(minWidth: Self.labelWidth, alignment: .leading)
                     .help("Auto balances the average color. Custom follows Temperature and Tint.")
                 Picker("White Balance", selection: Binding(get: { raw.whiteBalance }, set: setWhiteBalance)) {
                     ForEach(CameraRawWhiteBalance.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -358,27 +368,11 @@ struct CameraRawControls: View {
                         decimals: Int, clipping: CameraRawClipping?, track: CameraRawSliderTrack = .plain,
                         reset resetValue: Double = 0, help: LocalizedStringResource) -> some View {
         let step = pow(10, Double(decimals))
-        return HStack(spacing: 10) {
-            Text(title)
-                .frame(minWidth: Self.labelWidth, alignment: .leading)
-                .help(help)
-                .onTapGesture(count: 2) { reset(key, to: resetValue) }
-                .scrubbable(sensitivity: 1 / step,
-                            value: Binding(get: { raw[keyPath: key] }, set: { assign(key, $0, clipping: nil) }),
-                            range: range)
-            CameraRawSlider(value: raw[keyPath: key], range: range, track: track, help: help,
-                            onChange: { rawValue in assign(key, (rawValue * step).rounded() / step, clipping: clipping) },
-                            onReset: { reset(key, to: resetValue) })
-            TextField(title, value: Binding(get: { raw[keyPath: key] }, set: { assign(key, $0, clipping: nil) }),
-                      format: .number.precision(.fractionLength(0...decimals)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                .help(help)
-                .arrowSteps(ArrowStep.step(in: range), value: { raw[keyPath: key] }, change: { stepped in
-                    assign(key, min(range.upperBound, max(range.lowerBound, (stepped * step).rounded() / step)), clipping: nil)
-                })
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(title)
+        return RawSliderRow(title: title, value: raw[keyPath: key], range: range, decimals: decimals, track: track,
+                            defaultValue: resetValue, help: help,
+                            set: { assign(key, $0, clipping: nil) },
+                            drag: { assign(key, ($0 * step).rounded() / step, clipping: clipping) },
+                            reset: { reset(key, to: resetValue) })
     }
 
     private func setWhiteBalance(_ mode: CameraRawWhiteBalance) {

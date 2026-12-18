@@ -162,21 +162,10 @@ struct CameraRawCurveControls: View {
     }
 
     private func slider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawCurveSettings, Double>, _ range: ClosedRange<Double>, _ reset: Double, _ help: LocalizedStringResource) -> some View {
-        HStack {
-            Text(title).frame(width: 88, alignment: .leading).help(help)
-                .scrubbable(sensitivity: 1,
-                            value: Binding(get: { raw.curve[keyPath: key] },
-                                           set: { value in update { $0.curve[keyPath: key] = value } }), range: range)
-            CameraRawSlider(value: raw.curve[keyPath: key], range: range, track: .plain, help: help,
-                            onChange: { value in update { $0.curve[keyPath: key] = value } },
-                            onReset: { update { $0.curve[keyPath: key] = reset } })
-            TextField(title, value: Binding(get: { raw.curve[keyPath: key] }, set: { value in update { $0.curve[keyPath: key] = value } }),
-                      format: .number.precision(.fractionLength(0...0)))
-                .frame(width: 48).help(help)
-                .arrowSteps(value: { raw.curve[keyPath: key] }, change: { stepped in
-                    update { $0.curve[keyPath: key] = min(range.upperBound, max(range.lowerBound, stepped.rounded())) }
-                })
-        }
+        RawSliderRow(title: title, value: raw.curve[keyPath: key], range: range, defaultValue: reset, help: help,
+                     set: { value in update { $0.curve[keyPath: key] = value } },
+                     drag: { value in update { $0.curve[keyPath: key] = value } },
+                     reset: { update { $0.curve[keyPath: key] = reset } })
     }
 
     /// Parametric: pressing along the bottom takes the nearest divider; anywhere else, the tonal region under the pointer,
@@ -343,33 +332,20 @@ struct CameraRawMixerControls: View {
 
     private func colorSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawMixerSettings, [Double]>, _ help: LocalizedStringResource) -> some View {
         let index = min(7, edit?.cameraRawMixerSwatch ?? 0)
-        return HStack {
-            Text(title).frame(width: 88, alignment: .leading).help(help)
-            CameraRawSlider(value: raw.mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
-                            onChange: { value in update { $0.mixer[keyPath: key][index] = value } },
-                            onReset: { update { $0.mixer[keyPath: key][index] = 0 } })
-        }
+        return RawSliderRow(title: title, value: raw.mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
+                            set: { value in update { $0.mixer[keyPath: key][index] = value } },
+                            drag: { value in update { $0.mixer[keyPath: key][index] = value } },
+                            reset: { update { $0.mixer[keyPath: key][index] = 0 } })
     }
 
     private func familySlider(_ index: Int) -> some View {
         let key = mixerKey
         let name = CameraRawMixerSettings.names[index].localized
         let help: LocalizedStringResource = "\((edit?.cameraRawMixerTab ?? .hue).title) of \(name)."
-        return HStack {
-            Text(name).frame(width: 78, alignment: .leading).help(help)
-                .scrubbable(sensitivity: 1,
-                            value: Binding(get: { raw.mixer[keyPath: key][index] },
-                                           set: { value in update { $0.mixer[keyPath: key][index] = value } }), range: -100...100)
-            CameraRawSlider(value: raw.mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
-                            onChange: { value in update { $0.mixer[keyPath: key][index] = value } },
-                            onReset: { update { $0.mixer[keyPath: key][index] = 0 } })
-            TextField(name, value: Binding(get: { raw.mixer[keyPath: key][index] }, set: { value in update { $0.mixer[keyPath: key][index] = value } }),
-                      format: .number.precision(.fractionLength(0...0)))
-                .frame(width: 48).help(help)
-                .arrowSteps(value: { raw.mixer[keyPath: key][index] }, change: { stepped in
-                    update { $0.mixer[keyPath: key][index] = min(100, max(-100, stepped.rounded())) }
-                })
-        }
+        return RawSliderRow(title: "\(name)", value: raw.mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
+                            set: { value in update { $0.mixer[keyPath: key][index] = value } },
+                            drag: { value in update { $0.mixer[keyPath: key][index] = value } },
+                            reset: { update { $0.mixer[keyPath: key][index] = 0 } })
     }
 
     private var mixerKey: WritableKeyPath<CameraRawMixerSettings, [Double]> {
@@ -442,12 +418,11 @@ struct CameraRawMixerControls: View {
     private func pointSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawPointColor, Double>, help: LocalizedStringResource,
                              range: ClosedRange<Double> = -100...100, reset: Double = 0, track: CameraRawSliderTrack = .plain) -> some View {
         let index = edit?.cameraRawPointIndex ?? 0
-        return HStack {
-            Text(title).frame(width: 110, alignment: .leading).help(help)
-            CameraRawSlider(value: raw.mixer.points[index][keyPath: key], range: range, track: track, help: help,
-                            onChange: { value in updatePoint { $0[keyPath: key] = value } },
-                            onReset: { updatePoint { $0[keyPath: key] = reset } })
-        }
+        return RawSliderRow(title: title, value: raw.mixer.points[index][keyPath: key], range: range, track: track, defaultValue: reset,
+                            help: help,
+                            set: { value in updatePoint { $0[keyPath: key] = value } },
+                            drag: { value in updatePoint { $0[keyPath: key] = value } },
+                            reset: { updatePoint { $0[keyPath: key] = reset } })
     }
 
     private func updatePoint(_ change: (inout CameraRawPointColor) -> Void) {
@@ -528,10 +503,7 @@ struct CameraRawGradingControls: View {
     }
 
     private func slider(_ title: LocalizedStringResource, _ value: Double, _ range: ClosedRange<Double>, _ reset: Double, _ help: LocalizedStringResource, set: @escaping (Double) -> Void) -> some View {
-        HStack {
-            Text(title).frame(width: 78, alignment: .leading).help(help)
-            CameraRawSlider(value: value, range: range, track: .plain, help: help, onChange: set, onReset: { set(reset) })
-        }
+        RawSliderRow(title: title, value: value, range: range, defaultValue: reset, help: help, set: set, drag: set, reset: { set(reset) })
     }
 
     private func update(_ change: (inout CameraRawSettings) -> Void) {
@@ -556,12 +528,21 @@ private struct GradeWheel: View {
             ZStack {
                 // Hue runs counterclockwise from red at the right, as the drag and the dot measure it. SwiftUI's
                 // angular gradient runs clockwise, so its stops go through the hues backwards.
+                // Muted, as Camera Raw's wheels are, fading to gray in the middle where there's no color.
                 Circle().fill(AngularGradient(gradient: Gradient(colors: stride(from: 360.0, through: 0, by: -30).map {
-                    Color(hue: $0.truncatingRemainder(dividingBy: 360) / 360, saturation: 1, brightness: 1)
+                    Color(hue: $0.truncatingRemainder(dividingBy: 360) / 360, saturation: 0.62, brightness: 0.82)
                 }), center: .center))
-                    .opacity(0.85)
-                Circle().stroke(.white.opacity(0.8), lineWidth: 1)
+                Circle().fill(RadialGradient(colors: [Color(white: 0.5), Color(white: 0.5).opacity(0)], center: .center,
+                                             startRadius: 0, endRadius: radius))
+                Circle().stroke(CompositorAppearance.ink.opacity(0.35), lineWidth: 1)
+                // A cross through the middle, where the wheel adds nothing.
+                Path { path in
+                    path.move(to: CGPoint(x: side / 2 - 5, y: side / 2)); path.addLine(to: CGPoint(x: side / 2 + 5, y: side / 2))
+                    path.move(to: CGPoint(x: side / 2, y: side / 2 - 5)); path.addLine(to: CGPoint(x: side / 2, y: side / 2 + 5))
+                }
+                .stroke(.black.opacity(0.35), lineWidth: 1)
                 Circle().fill(.white).frame(width: 10, height: 10)
+                    .shadow(color: .black.opacity(0.5), radius: 1.5)
                     .offset(x: CGFloat(cos(angle) * distance), y: CGFloat(-sin(angle) * distance))
             }
             .contentShape(Circle())

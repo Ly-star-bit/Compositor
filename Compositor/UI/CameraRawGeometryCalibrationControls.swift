@@ -63,23 +63,9 @@ struct CameraRawGeometryControls: View {
 
     private func geometrySlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawGeometrySettings, Double>,
                                 range: ClosedRange<Double> = CameraRawGeometrySettings.toneRange, help: LocalizedStringResource) -> some View {
-        let value = raw.geometry[keyPath: key]
-        return HStack(spacing: 10) {
-            Text(title).frame(minWidth: CameraRawControls.labelWidth, alignment: .leading).help(help)
-                .scrubbable(sensitivity: 1,
-                            value: Binding(get: { raw.geometry[keyPath: key] },
-                                           set: { newValue in update { $0.cameraRaw.geometry[keyPath: key] = newValue } }), range: range)
-            CameraRawSlider(value: value, range: range, track: .plain, help: help,
-                            onChange: { rawValue in update { $0.cameraRaw.geometry[keyPath: key] = rawValue.rounded() } },
-                            onReset: { update { $0.cameraRaw.geometry[keyPath: key] = 0 } })
-            TextField(title, value: Binding(get: { raw.geometry[keyPath: key] },
-                                            set: { newValue in update { $0.cameraRaw.geometry[keyPath: key] = newValue } }),
-                      format: .number.precision(.fractionLength(0)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).help(help)
-                .arrowSteps(value: { raw.geometry[keyPath: key] }, change: { stepped in
-                    update { $0.cameraRaw.geometry[keyPath: key] = min(range.upperBound, max(range.lowerBound, stepped.rounded())) }
-                })
-        }
+        RawSliderRow(title: title, value: raw.geometry[keyPath: key], range: range, help: help,
+                     set: { newValue in update { $0.cameraRaw.geometry[keyPath: key] = newValue } },
+                     reset: { update { $0.cameraRaw.geometry[keyPath: key] = 0 } })
     }
 
     private func update(_ change: (inout FilterSettings) -> Void) {
@@ -124,25 +110,9 @@ struct CameraRawCalibrationControls: View {
     }
 
     private func calibrationSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawCalibrationSettings, Double>, help: LocalizedStringResource) -> some View {
-        let value = raw.calibration[keyPath: key]
-        return HStack(spacing: 10) {
-            Text(title).frame(minWidth: CameraRawControls.labelWidth, alignment: .leading).help(help)
-                .scrubbable(sensitivity: 1,
-                            value: Binding(get: { raw.calibration[keyPath: key] },
-                                           set: { newValue in update { $0.cameraRaw.calibration[keyPath: key] = newValue } }),
-                            range: CameraRawCalibrationSettings.toneRange)
-            CameraRawSlider(value: value, range: CameraRawCalibrationSettings.toneRange, track: .plain, help: help,
-                            onChange: { rawValue in update { $0.cameraRaw.calibration[keyPath: key] = rawValue.rounded() } },
-                            onReset: { update { $0.cameraRaw.calibration[keyPath: key] = 0 } })
-            TextField(title, value: Binding(get: { raw.calibration[keyPath: key] },
-                                            set: { newValue in update { $0.cameraRaw.calibration[keyPath: key] = newValue } }),
-                      format: .number.precision(.fractionLength(0)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).help(help)
-                .arrowSteps(value: { raw.calibration[keyPath: key] }, change: { stepped in
-                    let range = CameraRawCalibrationSettings.toneRange
-                    update { $0.cameraRaw.calibration[keyPath: key] = min(range.upperBound, max(range.lowerBound, stepped.rounded())) }
-                })
-        }
+        RawSliderRow(title: title, value: raw.calibration[keyPath: key], range: CameraRawCalibrationSettings.toneRange, help: help,
+                     set: { newValue in update { $0.cameraRaw.calibration[keyPath: key] = newValue } },
+                     reset: { update { $0.cameraRaw.calibration[keyPath: key] = 0 } })
     }
 
     private func update(_ change: (inout FilterSettings) -> Void) {

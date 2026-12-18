@@ -57,4 +57,21 @@ struct ToolRailTests {
         #expect(scroll.frame.width == 92)
         #expect(scroll.documentView?.frame.width == 92)
     }
+
+    /// Liquify has a button of its own beside Smear, sharing its row in two columns; Smear's own goes back to Blur or
+    /// Smudge, whichever was last used.
+    @Test func liquifyHasItsOwnButtonBesideSmear() throws {
+        let items = ToolRailItem.all
+        let smear = try #require(items.firstIndex(of: .tool(.blur)))
+        #expect(items[smear + 1] == .liquify)
+        #expect(items.count == NavigationTool.allCases.count, "every tool but none, and Liquify")
+        #expect(ToolRailLayout.rows(items, columns: 2).contains([.tool(.blur), .liquify]))
+        let session = EditorSession()
+        session.createDocument(width: 40, height: 30)
+        session.selectTool(.blur)
+        session.blurMode = .smudge
+        session.selectLiquify(.bloat)
+        #expect(session.tool == .blur && session.blurMode == .liquify && session.brushSettings.liquify == .bloat)
+        #expect(session.smearMode == .smudge)
+    }
 }
