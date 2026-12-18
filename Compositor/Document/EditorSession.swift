@@ -394,8 +394,16 @@ final class EditorSession {
     var spotHealingMode: SpotHealingMode = .contentAware
     var blurMode: BlurToolMode = .liquify {
         // Blur or Smudge: Liquify's working copy on the GPU can go, as when the tool changes (see `selectTool`).
-        didSet { if blurMode != .liquify { liquifySession?.releaseWorkingCopy() } }
+        didSet {
+            if blurMode != .liquify {
+                liquifySession?.releaseWorkingCopy()
+                smearMode = blurMode
+            }
+        }
     }
+    /// The Smear tool's mode other than Liquify last used, Blur or Smudge: what its button in the tool rail goes back
+    /// to, Liquify having a button of its own there.
+    @ObservationIgnored var smearMode = BlurToolMode.blur
     /// The Brush's two modes: Paint lays down the foreground color, Erase clears pixels away (B and E).
     var brushMode: BrushToolMode = .paint
     /// The Brush's tip, for painting and erasing alike. Each keeps its own size: a broad airbrush and a fine pen

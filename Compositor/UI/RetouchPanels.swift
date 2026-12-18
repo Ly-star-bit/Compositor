@@ -49,10 +49,14 @@ struct PortraitRetouchPanel: View {
 
     private var session: EditorSession { workspace.current.session }
 
+    /// The pages' height, the same for each and whatever is switched on, as the panel is sized once when it opens.
+    static let pageHeight: CGFloat = 490
+
     var body: some View {
         let session = self.session
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             CompositorSegmentedPicker("Page", selection: $page, options: PortraitPanelPage.allCases) { Text($0.title) }
+                .frame(maxWidth: .infinity)
             // The pages lie one over another, so changing page doesn't resize the panel.
             ZStack(alignment: .topLeading) {
                 setUp(session)
@@ -62,90 +66,159 @@ struct PortraitRetouchPanel: View {
                 looks(session)
                     .opacity(page == .looks ? 1 : 0).disabled(page != .looks).accessibilityHidden(page != .looks)
             }
+            .frame(height: Self.pageHeight, alignment: .top)
             // Room kept for it, as the panel is sized once when it opens.
             Text(session.brushError ?? "").font(.callout).foregroundStyle(.red).lineLimit(2)
-                .frame(height: 32, alignment: .topLeading)
+                .frame(height: 30, alignment: .topLeading)
         }
         .padding(20)
         .frame(width: 400)
     }
 
-    /// The layers a retouch starts from, set up in one go.
+    /// The layers a retouch starts from, set up in one go: a preset, or each part switched on, then Create.
     private func setUp(_ session: EditorSession) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Spacer()
-                Button("Everyday") { preset(.daily) }
-                    .help("Neutral gray for light and shade, the skin brushed smooth, and the inspection views")
-                Button("Studio") { preset(.studio) }
-                    .help("Frequency separation, neutral gray and dual curves for retouching by hand, and the inspection views")
+            HStack(spacing: 8) {
+                presetTile(.daily, "Everyday", symbol: "sun.max",
+                           help: "Neutral gray for light and shade, the skin brushed smooth, and the inspection views")
+                presetTile(.studio, "Studio", symbol: "camera.aperture",
+                           help: "Frequency separation, neutral gray and dual curves for retouching by hand, and the inspection views")
             }
-            module($options.frequencySeparation, "Frequency Separation",
-                   note: "Low frequency for tone and color, high frequency for texture and blemishes (Linear Light)")
-            radiusRow("Radius", auto: $autoFrequency, value: $frequencyRadius, range: 0.5...200,
-                      help: "The blur that splits them; Auto takes a 200th of the face’s width")
-                .disabled(!options.frequencySeparation)
-            module($options.skinSmoothing, "Skin Smoothing",
-                   note: "A smoothed copy behind a black mask: paint white where the skin should be smoothed")
-            Group {
-                radiusRow("Blemish Size", auto: $autoSmoothing, value: $smoothingRadius, range: 2...300,
-                          help: "About the size of what to smooth away; Auto takes a 60th of the face’s width")
-                sliderRow("Texture", value: $options.smoothing.texture, range: 0...100, unit: "%",
-                          help: "How much of the skin’s finest texture, its pores, stays")
-                sliderRow("Edges", value: $options.smoothing.threshold, range: 4...80, unit: "",
-                          help: "A change in lightness this strong (levels) is an edge to keep, such as an eye or a strand of hair; fainter ones are evened out")
+            ScrollView {
+                PanelCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        PanelSwitchRow(isOn: $options.frequencySeparation, symbol: "square.3.layers.3d.down.right", tint: .blue,
+                                       title: "Frequency Separation",
+                                       note: "Low frequency for tone and color, high frequency for texture and blemishes (Linear Light)") {
+                            radiusRow("Radius", auto: $autoFrequency, value: $frequencyRadius, range: 0.5...200,
+                                      help: "The blur that splits them; Auto takes a 200th of the face’s width")
+                        }
+                        Divider()
+                        PanelSwitchRow(isOn: $options.skinSmoothing, symbol: "sparkles", tint: .pink, title: "Skin Smoothing",
+                                       note: "A smoothed copy behind a black mask: paint white where the skin should be smoothed") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                radiusRow("Blemish Size", auto: $autoSmoothing, value: $smoothingRadius, range: 2...300,
+                                          help: "About the size of what to smooth away; Auto takes a 60th of the face’s width")
+                                sliderRow("Texture", value: $options.smoothing.texture, range: 0...100, unit: "%",
+                                          help: "How much of the skin’s finest texture, its pores, stays")
+                                sliderRow("Edges", value: $options.smoothing.threshold, range: 4...80, unit: "",
+                                          help: "A change in lightness this strong (levels) is an edge to keep, such as an eye or a strand of hair; fainter ones are evened out")
+                            }
+                        }
+                        Divider()
+                        PanelSwitchRow(isOn: $options.neutralGray, symbol: "circle.lefthalf.filled", tint: .gray, title: "Neutral Gray",
+                                       note: "50% gray in Soft Light: paint white to lighten, black to darken")
+                        Divider()
+                        PanelSwitchRow(isOn: $options.dualCurves, symbol: "point.topleft.down.to.point.bottomright.curvepath", tint: .orange,
+                                       title: "Dual Curves", note: "A lightening and a darkening curve, each behind a black mask to paint on")
+                        Divider()
+                        PanelSwitchRow(isOn: $options.inspection, symbol: "eye", tint: .teal, title: "Inspection Layers",
+                                       note: "Hidden black-and-white and color views, tuned to the face, for checking light and skin tone")
+                    }
+                }
             }
-            .disabled(!options.skinSmoothing)
-            module($options.neutralGray, "Neutral Gray", note: "50% gray in Soft Light: paint white to lighten, black to darken")
-            module($options.dualCurves, "Dual Curves", note: "A lightening and a darkening curve, each behind a black mask to paint on")
-            module($options.inspection, "Inspection Layers",
-                   note: "Hidden black-and-white and color views, tuned to the face, for checking light and skin tone")
+            .scrollIndicators(.automatic)
             HStack {
                 if session.isProjectBusy { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Create") { create(in: session) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(!session.canBuildPortraitRetouch || options.isEmpty)
             }
         }
     }
 
+    /// A preset as a tile: its name and the parts it switches on, lit while they're the ones on.
+    private func presetTile(_ preset: PortraitRetouchOptions, _ title: LocalizedStringKey, symbol: String,
+                            help: LocalizedStringKey) -> some View {
+        let on = matches(preset)
+        return Button { self.preset(preset) } label: {
+            HStack(spacing: 8) {
+                PanelIcon(symbol: symbol, tint: on ? .accentColor : .secondary, size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.callout.weight(.semibold))
+                    Text(parts(of: preset)).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(on ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(on ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.08), lineWidth: on ? 1 : 0.5)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    /// The parts `preset` switches on are the ones on.
+    private func matches(_ preset: PortraitRetouchOptions) -> Bool {
+        options.frequencySeparation == preset.frequencySeparation && options.skinSmoothing == preset.skinSmoothing
+            && options.neutralGray == preset.neutralGray && options.dualCurves == preset.dualCurves && options.inspection == preset.inspection
+    }
+
+    private func parts(of preset: PortraitRetouchOptions) -> String {
+        [("Frequency Separation", preset.frequencySeparation), ("Skin Smoothing", preset.skinSmoothing), ("Neutral Gray", preset.neutralGray),
+         ("Dual Curves", preset.dualCurves), ("Inspection Layers", preset.inspection)]
+            .filter(\.1).map { $0.0.localized }.joined(separator: " · ")
+    }
+
     /// The brush set up for each part, Liquify's tools and the inspection views.
     private func tools(_ session: EditorSession) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Brush").font(.headline)
-            HStack {
-                brushButton("Dodge & Burn", mark: PortraitRetouchNames.grayMark, mask: false, session: session)
-                    .help("The Brush on the neutral gray, soft at 6%: white lightens, X swaps to black, which darkens")
-                brushButton("Smooth Skin", mark: PortraitRetouchNames.smoothingMark, mask: true, session: session)
-                    .help("The Brush on the skin smoothing’s mask, soft at 30%: each stroke smooths a little more")
-            }
-            HStack {
-                brushButton("Lighten Curve", mark: PortraitRetouchNames.lightenMark, mask: true, session: session)
-                brushButton("Darken Curve", mark: PortraitRetouchNames.darkenMark, mask: true, session: session)
-            }
-            Text("Liquify").font(.headline)
-            // Liquify's ten tools in a row, each named by its tooltip.
-            HStack(spacing: 4) {
-                ForEach(LiquifyMode.allCases, id: \.self) { mode in
-                    Button { session.selectLiquify(mode) } label: { Image(systemName: mode.symbol).frame(width: 16, height: 16) }
-                        .help(mode.title)
-                        .accessibilityLabel(mode.title)
+        let names = PortraitRetouchNames.self
+        let built = [names.grayMark, names.smoothingMark, names.lightenMark, names.darkenMark].contains { session.retouchLayer(marked: $0) != nil }
+        let liquifying = session.tool == .blur && session.blurMode == .liquify
+        return VStack(alignment: .leading, spacing: 12) {
+            PanelCard("Brush", symbol: "paintbrush.pointed") {
+                if built {
+                    HStack(spacing: 8) {
+                        brushTile("Dodge & Burn", symbol: "circle.lefthalf.filled", mark: names.grayMark, mask: false, session: session)
+                            .help("The Brush on the neutral gray, soft at 6%: white lightens, X swaps to black, which darkens")
+                        brushTile("Smooth Skin", symbol: "sparkles", mark: names.smoothingMark, mask: true, session: session)
+                            .help("The Brush on the skin smoothing’s mask, soft at 30%: each stroke smooths a little more")
+                        brushTile("Lighten Curve", symbol: "sun.max", mark: names.lightenMark, mask: true, session: session)
+                        brushTile("Darken Curve", symbol: "moon", mark: names.darkenMark, mask: true, session: session)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Create the retouch layers on the Set Up page first; the brushes for them are here.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("Set Up") { page = .setUp }
+                    }
                 }
             }
-            .disabled(session.document == nil)
-            .help("To freeze what shouldn’t move, as with Photoshop’s Freeze Mask, select what should first: everything outside the selection stays where it is")
-            Button { session.beginFilter(.faceLiquify) } label: { Label("Face-Aware Liquify…", systemImage: "face.smiling") }
+            PanelCard("Liquify", symbol: "hand.draw") {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+                    ForEach(LiquifyMode.allCases, id: \.self) { mode in
+                        PanelTile(symbol: mode.symbol, title: mode.title, selected: liquifying && session.brushSettings.liquify == mode,
+                                  height: 50) { session.selectLiquify(mode) }
+                    }
+                }
+                .disabled(session.document == nil)
+                .help("To freeze what shouldn’t move, as with Photoshop’s Freeze Mask, select what should first: everything outside the selection stays where it is")
+                Button { session.beginFilter(.faceLiquify) } label: {
+                    Label("Face-Aware Liquify…", systemImage: "face.smiling").frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
                 .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
                 .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
-            Text("Inspect").font(.headline)
-            HStack {
-                Button("Black & White") { session.toggleInspection(blackWhite: true) }
-                    .help("Shows or hides the black-and-white view, for light and dark patches")
-                Button("Color") { session.toggleInspection(blackWhite: false) }
-                    .help("Shows or hides the color view: even skin shows gray, redness red, a cast under the eyes blue")
             }
-            .disabled(session.retouchLayer(marked: PortraitRetouchNames.inspectionMark) == nil || !session.canEditLayers)
+            PanelCard("Inspect", symbol: "eye") {
+                HStack(spacing: 8) {
+                    PanelTile(symbol: "circle.righthalf.filled", title: "Black & White".localized, height: 46) {
+                        session.toggleInspection(blackWhite: true)
+                    }
+                    .help("Shows or hides the black-and-white view, for light and dark patches")
+                    PanelTile(symbol: "paintpalette", title: "Color".localized, height: 46) { session.toggleInspection(blackWhite: false) }
+                        .help("Shows or hides the color view: even skin shows gray, redness red, a cast under the eyes blue")
+                }
+                .disabled(session.retouchLayer(marked: names.inspectionMark) == nil || !session.canEditLayers)
+            }
         }
     }
 
@@ -157,22 +230,28 @@ struct PortraitRetouchPanel: View {
         let on = Binding(get: { isPerson ? personLookOn : backgroundLookOn },
                          set: { if isPerson { personLookOn = $0 } else { backgroundLookOn = $0 } })
         let applied = session.portraitLooks
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             CompositorSegmentedPicker("Apply To", selection: $lookTarget, options: PortraitLookTarget.allCases) { Text($0.title) }
-            Toggle(isPerson ? "A look on the person" : "A look on the background", isOn: on)
-            Group {
-                ColorLookBrowser(settings: look, source: session.retouchPhotoLayer?.asset?.image)
-                    .id(lookTarget)
-                sliderRow("Strength", value: look.amount, range: ColorLookSettings.range, unit: "%",
-                          help: "How much of the look shows")
-                    .padding(.leading, -22)
-                sliderRow("Skin Protection", value: look.skinProtection, range: ColorLookSettings.range, unit: "%",
-                          help: "Keep skin tones their own color: they still take the look's light, but not the cast it gives everything else")
-                    .padding(.leading, -22)
-                    .disabled(ColorLook.recipe(look.wrappedValue.look)?.mono != nil)
+                .frame(maxWidth: .infinity)
+            PanelCard(isPerson ? "A look on the person" : "A look on the background",
+                      symbol: isPerson ? "person.crop.circle" : "photo",
+                      accessory: {
+                          Toggle(isOn: on) { Text(isPerson ? "A look on the person" : "A look on the background") }
+                              .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                      }) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ColorLookBrowser(settings: look, source: session.retouchPhotoLayer?.asset?.image)
+                        .id(lookTarget)
+                    sliderRow("Strength", value: look.amount, range: ColorLookSettings.range, unit: "%",
+                              help: "How much of the look shows")
+                    sliderRow("Skin Protection", value: look.skinProtection, range: ColorLookSettings.range, unit: "%",
+                              help: "Keep skin tones their own color: they still take the look's light, but not the cast it gives everything else")
+                        .disabled(ColorLook.recipe(look.wrappedValue.look)?.mono != nil)
+                }
+                .disabled(!on.wrappedValue)
+                .opacity(on.wrappedValue ? 1 : 0.45)
             }
-            .disabled(!on.wrappedValue)
-            HStack {
+            HStack(alignment: .center) {
                 Text("Each part is a Color Lookup layer with its own mask: double-click it to change the look, or paint its mask.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
@@ -183,7 +262,7 @@ struct PortraitRetouchPanel: View {
                                                          background: backgroundLookOn ? backgroundLook : nil)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil
                           || (!personLookOn && !backgroundLookOn && applied.person == nil && applied.background == nil))
             }
@@ -218,19 +297,10 @@ struct PortraitRetouchPanel: View {
         }
     }
 
-    private func module(_ isOn: Binding<Bool>, _ title: LocalizedStringKey, note: LocalizedStringKey) -> some View {
-        Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
     private func radiusRow(_ title: LocalizedStringKey, auto: Binding<Bool>, value: Binding<Double>,
                            range: ClosedRange<Double>, help: LocalizedStringKey) -> some View {
         HStack(spacing: 8) {
-            Text(title).frame(width: 96, alignment: .leading)
+            Text(title).frame(width: 84, alignment: .leading)
             Toggle("Auto", isOn: auto)
             TextField(title, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = min(range.upperBound, max(range.lowerBound, $0)) }),
                       format: .number.precision(.fractionLength(0...1)))
@@ -239,24 +309,22 @@ struct PortraitRetouchPanel: View {
                 .disabled(auto.wrappedValue)
             Spacer(minLength: 0)
         }
-        .padding(.leading, 22)
         .help(help)
     }
 
     private func sliderRow(_ title: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>, unit: String,
                            help: LocalizedStringKey) -> some View {
         HStack(spacing: 8) {
-            Text(title).frame(width: 96, alignment: .leading)
+            Text(title).frame(width: 84, alignment: .leading)
             AppSlider(value: value, in: range, step: 1)
             Text("\(Int(value.wrappedValue.rounded()))\(unit)").monospacedDigit().frame(width: 40, alignment: .trailing)
         }
-        .padding(.leading, 22)
         .help(help)
     }
 
-    private func brushButton(_ title: LocalizedStringKey, mark: String, mask: Bool, session: EditorSession) -> some View {
+    private func brushTile(_ title: String, symbol: String, mark: String, mask: Bool, session: EditorSession) -> some View {
         let layer = session.retouchLayer(marked: mark)
-        return Button(title) {
+        return PanelTile(symbol: symbol, title: title.localized, height: 50) {
             if let layer { session.setUpRetouchBrush(on: layer.id, mask: mask) }
         }
         .disabled(layer == nil || !session.canEditLayers)
@@ -283,61 +351,60 @@ struct AIPanel: View {
     var body: some View {
         let session = self.session, generation = self.generation, store = self.store
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("Service").frame(width: 64, alignment: .leading)
-                Picker("Service", selection: Binding(get: { store.selectedID }, set: { store.selectedID = $0 })) {
-                    if store.providers.isEmpty { Text("None").tag(UUID?.none) }
-                    ForEach(store.providers) { Text($0.name).tag(Optional($0.id)) }
-                }
-                .labelsHidden()
-                Button {
-                    UserDefaults.standard.set(CompositorSettingsView.aiPage, forKey: CompositorSettingsView.pageKey)
-                    openSettings()
-                } label: { Image(systemName: "gearshape") }
-                .help("Add and set up AI services in Settings")
-            }
-            CompositorSegmentedPicker("Task", selection: $task, options: AIImageTask.allCases) { Text($0.title) }
-            Text(hint).font(.callout).foregroundStyle(.secondary)
-                .frame(height: 44, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
-            TextField(placeholder, text: $prompt, axis: .vertical)
-                .lineLimit(3, reservesSpace: true)
-                .textFieldStyle(.roundedBorder)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text("Grow").frame(width: 64, alignment: .leading)
-                    Menu("Presets") {
-                        Button("Each Side by a Quarter") { grow(each: 0.25, session: session) }
-                        Divider()
-                        Button("To 16:9") { grow(toAspect: 16.0 / 9, session: session) }
-                        Button("To 3:2") { grow(toAspect: 3.0 / 2, session: session) }
-                        Button("To 1:1") { grow(toAspect: 1, session: session) }
-                        Button("To 4:5") { grow(toAspect: 4.0 / 5, session: session) }
-                        Button("To 9:16") { grow(toAspect: 9.0 / 16, session: session) }
+            // The service, set up in Settings › AI.
+            PanelCard {
+                HStack(spacing: 10) {
+                    PanelIcon(symbol: "wand.and.stars", tint: store.selected == nil ? .orange : .purple, size: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Service").font(.caption).foregroundStyle(.secondary)
+                        Picker("Service", selection: Binding(get: { store.selectedID }, set: { store.selectedID = $0 })) {
+                            if store.providers.isEmpty { Text("None").tag(UUID?.none) }
+                            ForEach(store.providers) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                        .labelsHidden().fixedSize()
                     }
-                    .fixedSize()
-                    Spacer()
-                }
-                HStack(spacing: 8) {
-                    edge("Top", $top)
-                    edge("Bottom", $bottom)
-                    edge("Left", $left)
-                    edge("Right", $right)
+                    Spacer(minLength: 8)
+                    Button {
+                        UserDefaults.standard.set(CompositorSettingsView.aiPage, forKey: CompositorSettingsView.pageKey)
+                        openSettings()
+                    } label: { Label("Settings", systemImage: "gearshape") }
+                    .help("Add and set up AI services in Settings")
                 }
             }
-            .disabled(task != .expand)
-            .opacity(task == .expand ? 1 : 0.5)
+            // What to do, a tile each.
+            HStack(spacing: 8) {
+                ForEach(AIImageTask.allCases, id: \.self) { kind in
+                    PanelTile(symbol: Self.symbol(kind), title: kind.title, selected: task == kind, height: 58) { task = kind }
+                }
+            }
+            PanelCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "info.circle").foregroundStyle(.secondary)
+                        Text(hint).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.callout)
+                    .frame(height: 40, alignment: .topLeading)
+                    TextField(placeholder, text: $prompt, axis: .vertical)
+                        .lineLimit(3, reservesSpace: true)
+                        .textFieldStyle(.roundedBorder)
+                    // How far to grow, for Expand; the room kept for the other tasks, as the panel is sized once.
+                    expandOptions(session: session)
+                        .opacity(task == .expand ? 1 : 0).disabled(task != .expand).accessibilityHidden(task != .expand)
+                }
+            }
             HStack(spacing: 8) {
                 Stepper(value: $count, in: 1...4) { Text("Results: \(count)") }
                 Spacer()
                 if generation.isRunning {
                     ProgressView().controlSize(.small)
-                    Button("Stop") { generation.stop() }
+                    Button("Stop") { generation.stop() }.controlSize(.large)
                 } else {
-                    Button("Generate") {
+                    Button {
                         generation.start(task, prompt: prompt, count: count,
                                          expansion: AIEdges(top: top, left: left, bottom: bottom, right: right), session: session)
-                    }
-                    .buttonStyle(.borderedProminent)
+                    } label: { Label("Generate", systemImage: "sparkles") }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(session.document == nil || store.selected == nil)
                 }
@@ -349,13 +416,42 @@ struct AIPanel: View {
                     Text(generation.status).foregroundStyle(.secondary)
                 }
             }
-            .font(.callout).lineLimit(3).frame(height: 36, alignment: .topLeading)
+            .font(.callout).lineLimit(2).frame(height: 32, alignment: .topLeading)
             results(session: session)
             Text(privacy(store.selected)).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 420)
+    }
+
+    private static func symbol(_ task: AIImageTask) -> String {
+        switch task {
+        case .remove: "eraser"
+        case .fill: "sparkles"
+        case .background: "person.crop.rectangle"
+        case .expand: "arrow.up.left.and.arrow.down.right"
+        }
+    }
+
+    /// Expand's four edges and its presets.
+    private func expandOptions(session: EditorSession) -> some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            edge("Top", $top)
+            edge("Bottom", $bottom)
+            edge("Left", $left)
+            edge("Right", $right)
+            Menu("Presets") {
+                Button("Each Side by a Quarter") { grow(each: 0.25, session: session) }
+                Divider()
+                Button("To 16:9") { grow(toAspect: 16.0 / 9, session: session) }
+                Button("To 3:2") { grow(toAspect: 3.0 / 2, session: session) }
+                Button("To 1:1") { grow(toAspect: 1, session: session) }
+                Button("To 4:5") { grow(toAspect: 4.0 / 5, session: session) }
+                Button("To 9:16") { grow(toAspect: 9.0 / 16, session: session) }
+            }
+            .fixedSize()
+        }
     }
 
     private var hint: String {
@@ -386,7 +482,7 @@ struct AIPanel: View {
             Text(title).font(.caption).foregroundStyle(.secondary)
             TextField(title, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = min(20_000, max(0, $0)) }),
                       format: .number)
-                .frame(width: 70).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .frame(width: 58).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                 .unitSuffix("px")
         }
     }
@@ -410,29 +506,41 @@ struct AIPanel: View {
         }
     }
 
+    /// The results as thumbnails, the one in use outlined; before any, a place saying where they'll be.
     private func results(session: EditorSession) -> some View {
         let generation = self.generation
-        return HStack(spacing: 8) {
-            ForEach(0..<4, id: \.self) { index in
-                let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-                ZStack {
-                    shape.fill(.quaternary)
-                    if generation.thumbnails.indices.contains(index) {
-                        Image(decorative: generation.thumbnails[index], scale: 1)
-                            .resizable().scaledToFit()
-                            .clipShape(shape)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Group {
+            if generation.thumbnails.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "photo.on.rectangle.angled").font(.title2).foregroundStyle(.tertiary)
+                    Text("Results show here: click one to use it.").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity).frame(height: 88)
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { index in
+                        ZStack {
+                            shape.fill(.quaternary)
+                            if generation.thumbnails.indices.contains(index) {
+                                Image(decorative: generation.thumbnails[index], scale: 1)
+                                    .resizable().scaledToFit()
+                                    .clipShape(shape)
+                            }
+                        }
+                        .frame(width: 88, height: 88)
+                        .overlay {
+                            if generation.chosen == index { shape.strokeBorder(Color.accentColor, lineWidth: 2) }
+                        }
+                        .contentShape(shape)
+                        .onTapGesture {
+                            guard generation.thumbnails.indices.contains(index) else { return }
+                            Task { await generation.choose(index, session: session) }
+                        }
+                        .accessibilityLabel(Text("Result \(index + 1)"))
                     }
                 }
-                .frame(width: 88, height: 88)
-                .overlay {
-                    if generation.chosen == index { shape.strokeBorder(Color.accentColor, lineWidth: 2) }
-                }
-                .contentShape(shape)
-                .onTapGesture {
-                    guard generation.thumbnails.indices.contains(index) else { return }
-                    Task { await generation.choose(index, session: session) }
-                }
-                .accessibilityLabel(Text("Result \(index + 1)"))
             }
         }
     }

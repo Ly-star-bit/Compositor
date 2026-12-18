@@ -32,7 +32,7 @@ nonisolated enum LiquifyMode: String, CaseIterable, Sendable {
         case .smooth: "water.waves"
         case .pushLeft: "arrow.left.to.line"
         case .freezeMask: "snowflake"
-        case .thawMask: "drop"
+        case .thawMask: "sun.max"
         case .twirlClockwise: "arrow.clockwise"
         case .twirlCounterclockwise: "arrow.counterclockwise"
         case .bloat: "arrow.up.left.and.arrow.down.right"
