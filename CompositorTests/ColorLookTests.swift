@@ -359,6 +359,57 @@ import Testing
         #expect(session.document?.layers.map(\.id) == original.layers.map(\.id))
     }
 
+    /// Over a retouch already set up, the looks go above its layers, made from the ungraded photo, which would cover a
+    /// look beneath them, and below the inspection views; and the picture changes.
+    @Test func portraitLooksGoAboveTheRetouch() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 60, height: 40)
+        let photo = try pattern(60, 40)
+        session.insert(ImportedImage(image: photo, thumbnail: photo, name: "Photo"))
+        let photoID = try #require(session.activeLayerID)
+        await session.buildPortraitRetouch(.studio)
+        #expect(session.brushError == nil)
+        #expect(session.retouchPhotoLayer?.id == photoID, "the photo, not a layer the retouch made")
+        let before = try bytes(await ImageExporter.shared.render(try #require(session.projectSnapshot())).image)
+        // No one: the background's look shows over the whole photo.
+        let nobody = try #require(LayerMask.solid(revealing: false)?.asset.image)
+        await session.applyPortraitLooks(person: nil, background: look("High Contrast B&W"), findPerson: { _ in nobody })
+        #expect(session.brushError == nil)
+        let layers = try #require(session.document?.layers)
+        let names = PortraitRetouchNames.self
+        let folder = try #require(layers.firstIndex { $0.isGroup && $0.name.hasPrefix(names.looksMark) })
+        let frequency = try #require(layers.firstIndex { $0.isGroup && $0.name.hasPrefix(names.frequencyMark) })
+        let light = try #require(layers.firstIndex { $0.isGroup && $0.name.hasPrefix(names.lightMark) })
+        let inspection = try #require(layers.firstIndex { $0.isGroup && $0.name.hasPrefix(names.inspectionMark) })
+        #expect(folder > frequency && folder > light && folder < inspection)
+        let after = try bytes(await ImageExporter.shared.render(try #require(session.projectSnapshot())).image)
+        #expect(after != before)
+        // Gray, under the background's look, everywhere the mask shows it.
+        for o in stride(from: 0, to: after.count, by: 4 * 37) {
+            #expect(abs(Int(after[o]) - Int(after[o + 1])) <= 2 && abs(Int(after[o + 1]) - Int(after[o + 2])) <= 2)
+        }
+    }
+
+    /// An imported look whose table isn't there changes nothing, and saves.
+    @Test func importedLookWithoutItsTableSaves() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 20, height: 20)
+        session.insert(ImportedImage(image: try pattern(20, 20), thumbnail: try pattern(20, 20), name: "Photo"))
+        let before = try bytes(await ImageExporter.shared.render(try #require(session.projectSnapshot())).image)
+        session.addAdjustment(.colorLookup, opensEditor: false)
+        let id = try #require(session.activeLayerID)
+        var adjustment = LayerAdjustment(kind: .colorLookup)
+        adjustment.colorLook.look = ColorLook.importedID
+        session.updateAdjustment(id, value: adjustment)
+        #expect(session.activeLayer?.adjustment?.colorLook.isImported == true)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("NoTable-\(UUID()).comp")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await ProjectStore.shared.save(try #require(session.projectSnapshot()), to: url)
+        let loaded = try await ProjectStore.shared.load(from: url)
+        #expect(loaded.manifest.layers.first { $0.id == id }?.adjustment?.colorLookSettings?.tableFile == nil)
+        #expect(try bytes(await ImageExporter.shared.render(loaded).image) == before)
+    }
+
     /// No one in the photo: it says so and adds nothing.
     @Test func portraitLooksNeedSomeone() async throws {
         let session = EditorSession()

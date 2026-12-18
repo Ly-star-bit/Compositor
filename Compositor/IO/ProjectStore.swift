@@ -463,7 +463,7 @@ actor ProjectStore {
                 if adjustment.kind == .colorLookup || adjustment.colorLookSettings != nil {
                     let look = adjustment.colorLook
                     guard manifest.version >= 25, adjustment.kind == .colorLookup,
-                          look.isImported ? look.tableFile == "\(layer.id.uuidString).cube" : look.tableFile == nil else {
+                          look.tableFile == nil || (look.isImported && look.tableFile == "\(layer.id.uuidString).cube") else {
                         throw ProjectError.invalid
                     }
                 }

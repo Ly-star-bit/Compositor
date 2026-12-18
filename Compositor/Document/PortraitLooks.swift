@@ -140,8 +140,25 @@ extension EditorSession {
                     var folder = ImageLayer(name: names.looksFolder, blankSize: current.size)
                     folder.isGroup = true
                     folder.parentID = photo.parentID
-                    // Just above the photo, among its siblings.
-                    let at = (layers.firstIndex { $0.id == photo.id } ?? layers.count - 1) + 1
+                    // Above the photo and the retouch built on it (frequency separation, skin, light and shadow), whose
+                    // layers are made from the ungraded photo and would cover a look beneath them; below the inspection
+                    // views, which check the picture as it ends up.
+                    func isInside(_ layer: ImageLayer, _ folder: UUID) -> Bool {
+                        var parent = layer.parentID, depth = 0
+                        while let id = parent, depth < 64 {
+                            if id == folder { return true }
+                            parent = layers.first { $0.id == id }?.parentID
+                            depth += 1
+                        }
+                        return false
+                    }
+                    let retouch = [names.frequencyMark, names.skinMark, names.lightMark]
+                    let under = layers.filter { layer in
+                        layer.id == photo.id || (layer.parentID == photo.parentID && layer.isGroup
+                                                 && retouch.contains { layer.name.hasPrefix($0) })
+                    }
+                    let top = under.compactMap { anchor in layers.lastIndex { $0.id == anchor.id || isInside($0, anchor.id) } }.max()
+                    let at = (top ?? layers.count - 1) + 1
                     layers.insert(contentsOf: [folder] + added.map { var layer = $0; layer.parentID = folder.id; return layer }, at: at)
                 }
             }

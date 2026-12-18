@@ -265,9 +265,23 @@ private nonisolated struct Built: @unchecked Sendable {
 extension EditorSession {
     /// The layer a portrait retouch works from: the active layer when it holds pixels, otherwise the lowest one that does.
     var retouchPhotoLayer: ImageLayer? {
+        let names = PortraitRetouchNames.self
+        let marks = [names.frequencyMark, names.skinMark, names.lightMark, names.inspectionMark, names.smoothingMark, names.grayMark,
+                     names.lightenMark, names.darkenMark, names.looksMark, names.personLookMark, names.backgroundLookMark]
+        let layers = document?.layers ?? []
+        /// Made by a retouch: marked, or in a marked folder (the frequency pair's layers aren't marked themselves).
+        func isRetouch(_ layer: ImageLayer) -> Bool {
+            var current: ImageLayer? = layer, depth = 0
+            while let next = current, depth < 64 {
+                if marks.contains(where: { next.name.hasPrefix($0) }) { return true }
+                current = next.parentID.flatMap { id in layers.first { $0.id == id } }
+                depth += 1
+            }
+            return false
+        }
         func isPhoto(_ layer: ImageLayer) -> Bool {
             layer.asset != nil && !layer.isGroup && layer.adjustment == nil && layer.text == nil && layer.shape == nil
-                && layer.gifAnimation == nil
+                && layer.gifAnimation == nil && !isRetouch(layer)
         }
         if let active = activeLayer, isPhoto(active) { return active }
         return document?.layers.first(where: isPhoto)

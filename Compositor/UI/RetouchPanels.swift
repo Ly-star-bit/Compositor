@@ -192,8 +192,12 @@ struct PortraitRetouchPanel: View {
         .onChange(of: page) { _, page in
             guard page == .looks else { return }
             let applied = session.portraitLooks
-            if let person = applied.person { personLook = person; personLookOn = true }
-            if let background = applied.background { backgroundLook = background; backgroundLookOn = true }
+            guard applied.person != nil || applied.background != nil else { return }
+            // As the project has them: a part without a look stays off, so Update doesn't add one.
+            if let person = applied.person { personLook = person }
+            if let background = applied.background { backgroundLook = background }
+            personLookOn = applied.person != nil
+            backgroundLookOn = applied.background != nil
         }
     }
 

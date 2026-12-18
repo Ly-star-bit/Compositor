@@ -3,9 +3,8 @@ import Foundation
 
 /// Color Lookup's families of looks, in the order its panel shows them.
 nonisolated enum ColorLookCategory: String, CaseIterable, Sendable {
-    case skin = "Skin Tone", film = "Film", cinema = "Cinema", camera = "Camera", mono = "B&W", imported = "Imported"
-    /// Short, as six of them share a row.
-    var title: String { (self == .skin ? "Skin" : rawValue).localized }
+    case skin = "Skin Tone", film = "Film", cinema = "Cinema", camera = "Camera", mono = "Black & White", imported = "Imported"
+    var title: String { rawValue.localized }
 }
 
 /// A Color Lookup's settings (Photoshop's Color Lookup): a look, built in or imported from a .cube file, how strongly it
@@ -21,7 +20,8 @@ nonisolated struct ColorLookSettings: Codable, Equatable, Sendable {
     var skinProtection: Double = 60
     /// An imported table's name, from its file's title or name.
     var importedName: String?
-    /// Where a project keeps an imported table: `<layer UUID>.cube` under `images/`, written on save.
+    /// Where a project keeps an imported table: `<layer UUID>.cube` under `images/`, written on save; none for an imported
+    /// look without its table, which changes nothing.
     var tableFile: String?
     /// The imported table, read from `tableFile` on load; never in the manifest itself.
     var table: ColorLookTable?
@@ -390,7 +390,8 @@ nonisolated enum ColorLook {
         if !r.bands.isEmpty, chroma > 1e-5 {
             var hue = atan2(lab.z, lab.y) * 180 / .pi
             if hue < 0 { hue += 360 }
-            for (index, band) in r.bands {
+            // In hue order, so a look comes out the same on every run.
+            for (index, band) in r.bands.sorted(by: { $0.key < $1.key }) {
                 let center = hueCenters[index]
                 let previous = hueCenters[(index + 7) % 8], next = hueCenters[(index + 1) % 8]
                 var distance = hue - center
