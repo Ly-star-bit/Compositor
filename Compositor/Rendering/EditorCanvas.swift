@@ -141,6 +141,7 @@ final class CanvasView: NSView {
     private var volumetricDrag = false
     private var antsTimer: Timer?
     private var modifierMonitor: Any?
+    private var resignObserver: NSObjectProtocol?
     private var sampleClickMonitor: Any?
     private var cursorUpdateMonitor: Any?
     /// A sampling click taken straight from the event stream, so its drag and release follow it here too.
@@ -806,6 +807,13 @@ final class CanvasView: NSView {
         if let sampleClickMonitor { NSEvent.removeMonitor(sampleClickMonitor); self.sampleClickMonitor = nil }
         if let cursorUpdateMonitor { NSEvent.removeMonitor(cursorUpdateMonitor); self.cursorUpdateMonitor = nil }
         guard window != nil else { return }
+        // The backslash that holds the compare view up may be let go in another app.
+        if resignObserver == nil {
+            resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
+                                                                    queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.session.endCompare() }
+            }
+        }
         // Sampling the canvas for an open panel (the color picker, Levels, a filter) handles the click here, before
         // the window sees it: a click would make this window key, and the panel would lose focus and its shadow
         // would fade until the release gave focus back.
@@ -2647,6 +2655,12 @@ final class CanvasView: NSView {
         let physicalKey = event.keyCode
         guard let event = ShortcutSettings.shared.canvasEvent(event) else { return }
         if handleKeyboardZoom(event) { return }
+        // Held, the backslash shows the picture without its retouch layers; let go, they are back.
+        if physicalKey == 42, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           session.canCompare || session.isComparing {
+            if !event.isARepeat { session.beginCompare() }
+            return
+        }
         if event.keyCode == 53, textBoxAnchor != nil { textBoxAnchor = nil; textBoxRect = nil; needsDisplay = true; return }
         if event.keyCode == 53, session.textDraft != nil { session.cancelText(); return }
         // A drag session swallows the flagsChanged that says Option was let go, which left the canvas thinking it
@@ -2773,6 +2787,7 @@ final class CanvasView: NSView {
         } else { super.keyDown(with: event) }
     }
     override func keyUp(with event: NSEvent) {
+        if event.keyCode == 42, session.isComparing { session.endCompare(); return }
         if event.keyCode == panPhysicalKey || (panPhysicalKey == nil && event.keyCode == 49) {
             panPhysicalKey = nil
             spaceHeld = false
@@ -2783,6 +2798,8 @@ final class CanvasView: NSView {
         } else { super.keyUp(with: event) }
     }
     override func resignFirstResponder() -> Bool {
+        // The key that held the compare view up may be let go elsewhere.
+        session.endCompare()
         if !session.isProjectBusy { session.cancelBrush() }
         brushPointer = nil
         updateBrushCursor()
@@ -3093,7 +3110,24 @@ final class CanvasView: NSView {
         guard session.canEditLayers || session.transformEdit != nil, let document = session.document else { return }
         let pixel = session.viewport.documentPoint(from: point, documentSize: document.size)
         if let edit = session.transformEdit, var mesh = edit.mesh {
-            guard let target = transformOverlay.meshHit(point) else { return }
+            guard var target = transformOverlay.meshHit(point) else { return }
+            if mesh.usesPuppet {
+                switch target {
+                case .puppet(let i) where modifiers.contains(.option):
+                    // Option-click takes a pin out.
+                    mesh.removePuppetPin(i)
+                    session.transformEdit?.mesh = mesh
+                    transformOverlay.needsDisplay = true
+                    return
+                case .surface(let unit):
+                    // A click on the picture places a pin there, and the drag that follows moves it.
+                    guard !modifiers.contains(.option) else { return }
+                    target = .puppet(mesh.addPuppetPin(at: unit, transform: edit.draft))
+                    session.transformEdit?.mesh = mesh
+                    transformOverlay.needsDisplay = true
+                default: break
+                }
+            }
             if case .control(let i) = target {
                 if modifiers.contains(.option), i < 16 {
                     if !mesh.pins.insert(i).inserted { mesh.pins.remove(i) }

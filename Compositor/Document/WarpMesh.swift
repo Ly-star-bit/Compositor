@@ -4,7 +4,12 @@ import AppKit
 /// edges, and each intersection can move locally without disturbing the other nodes.
 nonisolated struct WarpMesh: Equatable {
     typealias Vector = SIMD2<Double>
-    enum DragTarget { case control(Int), surface(CGPoint) }
+    enum DragTarget { case control(Int), surface(CGPoint), puppet(Int) }
+    /// A puppet pin: a place on the surface (`unit`, in the box) and how far it has been dragged, in document pixels.
+    struct PuppetPin: Equatable {
+        var unit: CGPoint
+        var offset: Vector
+    }
     static let corners = [0, 3, 12, 15]
     static let anchors = [0, 3, 12, 15, 0, 12, 3, 15]
     static let ends = [3, 0, 15, 12, 12, 0, 15, 3]
@@ -12,7 +17,16 @@ nonisolated struct WarpMesh: Equatable {
     private var bends = Array(repeating: Vector.zero, count: 8)
     private var surface = Array(repeating: Vector.zero, count: 4)
     var pins: Set<Int> = []
-    var changed: Bool { nodes.contains { $0 != .zero } || bends.contains { $0 != .zero } || surface.contains { $0 != .zero } }
+    /// Puppet pins, over whatever the grid has done: a pin dragged carries the picture round it, the other pins hold their
+    /// places, and everything between follows as rigidly as it can — turning and shifting, never stretching more than it
+    /// must (rigid moving least squares).
+    private(set) var puppet: [PuppetPin] = []
+    /// Whether a click places a puppet pin and a drag moves one, instead of bending the grid.
+    var usesPuppet = false
+    var changed: Bool {
+        nodes.contains { $0 != .zero } || bends.contains { $0 != .zero } || surface.contains { $0 != .zero }
+            || puppet.contains { $0.offset != .zero }
+    }
 
     /// The corner patch, its four edge curves, and the smooth interior bend.
     private func base(_ u: Double, _ v: Double) -> Vector {
@@ -78,6 +92,11 @@ nonisolated struct WarpMesh: Equatable {
     func moved(_ target: DragTarget, by delta: Vector) -> Self {
         switch target {
         case .control(let index): return moved(index, by: delta)
+        case .puppet(let index):
+            guard puppet.indices.contains(index) else { return self }
+            var result = self
+            result.puppet[index].offset += delta
+            return result
         case .surface(let unit):
             let u = unit.x, v = unit.y
             let edges: [(bend: Int, along: Double, toward: Double, first: Int, second: Int)] = [
@@ -146,27 +165,99 @@ nonisolated struct WarpMesh: Equatable {
     /// Smoothstep gives local edits a zero slope at cell boundaries, preserving the
     /// tangents of the underlying patch. The overlay and raster sample this same surface.
     func grid(_ transform: LayerTransform, divisions: Int) -> [CGPoint] {
-        let local = residuals()
+        let local = residuals(), pulls = handles(transform, local: local)
         var points: [CGPoint] = []
         points.reserveCapacity((divisions + 1) * (divisions + 1))
         for row in 0...divisions {
             let v = Double(row) / Double(divisions)
             for column in 0...divisions {
-                points.append(placed(Double(column) / Double(divisions), v, transform: transform, local: local))
+                points.append(placed(Double(column) / Double(divisions), v, transform: transform, local: local, handles: pulls))
             }
         }
         return points
     }
 
-    /// Where the unit point (u, v) of the box lands on the surface; `local` is `residuals()`, worked out once for many points.
-    private func placed(_ u: Double, _ v: Double, transform: LayerTransform, local: [Vector]) -> CGPoint {
+    /// Where the unit point (u, v) of the box lands on the surface; `local` is `residuals()` and `handles` the pins' pulls
+    /// (`handles(_:local:)`), each worked out once for many points.
+    private func placed(_ u: Double, _ v: Double, transform: LayerTransform, local: [Vector], handles: [(from: Vector, to: Vector)]) -> CGPoint {
+        let moved = Self.puppetMoved(meshed(u, v, transform: transform, local: local), handles)
+        return CGPoint(x: moved.x, y: moved.y)
+    }
+
+    /// Where (u, v) lands by the grid alone, before the puppet pins.
+    private func meshed(_ u: Double, _ v: Double, transform: LayerTransform, local: [Vector]) -> Vector {
         let y = min(2, Int(v * 3)), x = min(2, Int(u * 3))
         let t = Self.smooth(v * 3 - Double(y)), s = Self.smooth(u * 3 - Double(x)), i = y * 4 + x
         let top = local[i] * (1 - s) + local[i + 1] * s
         let bottom = local[i + 4] * (1 - s) + local[i + 5] * s
         let offset = base(u, v) + top * (1 - t) + bottom * t
         let p = transform.point(CGPoint(x: u, y: v))
-        return CGPoint(x: p.x + offset.x, y: p.y + offset.y)
+        return Vector(p.x + offset.x, p.y + offset.y)
+    }
+
+    /// The pins as pulls: where each one's place lies by the grid, and where it has been dragged to.
+    private func handles(_ transform: LayerTransform, local: [Vector]) -> [(from: Vector, to: Vector)] {
+        puppet.map { pin in
+            let from = meshed(min(1, max(0, Double(pin.unit.x))), min(1, max(0, Double(pin.unit.y))), transform: transform, local: local)
+            return (from, from + pin.offset)
+        }
+    }
+
+    /// `point` carried by `handles`, each a place and where it is held: rigid moving least squares (Schaefer, McPhail and
+    /// Warren, 2006). Every handle's own place lands exactly where it is held; a point between them takes the turn and
+    /// shift that best fit the handles, the near ones counting most (by 1 / distance²), with no scaling — so a pin dragged
+    /// swings what is round it instead of smearing it. One handle alone shifts everything; none, or none moved, nothing.
+    static func puppetMoved(_ point: Vector, _ handles: [(from: Vector, to: Vector)]) -> Vector {
+        guard !handles.isEmpty, handles.contains(where: { $0.from != $0.to }) else { return point }
+        if handles.count == 1 { return point + (handles[0].to - handles[0].from) }
+        var weights: [Double] = []
+        weights.reserveCapacity(handles.count)
+        var total = 0.0, fromMiddle = Vector.zero, toMiddle = Vector.zero
+        for handle in handles {
+            let apart = handle.from - point
+            let distance = (apart * apart).sum()
+            if distance < 1e-12 { return handle.to }
+            let weight = 1 / distance
+            weights.append(weight)
+            total += weight
+            fromMiddle += handle.from * weight
+            toMiddle += handle.to * weight
+        }
+        fromMiddle /= total
+        toMiddle /= total
+        let reach = point - fromMiddle
+        var turned = Vector.zero
+        for (handle, weight) in zip(handles, weights) {
+            let from = handle.from - fromMiddle, to = handle.to - toMiddle
+            // `from` against `reach`, along it and across it: the handle's share of the turn that takes `from` to `to`.
+            let along = from.x * reach.x + from.y * reach.y, across = from.y * reach.x - from.x * reach.y
+            turned += Vector(to.x * along + to.y * across, to.y * along - to.x * across) * weight
+        }
+        let length = (turned * turned).sum().squareRoot()
+        // Handles that cancel out leave no turn to read: the shift alone.
+        guard length > 1e-12 else { return point + (toMiddle - fromMiddle) }
+        return turned * ((reach * reach).sum().squareRoot() / length) + toMiddle
+    }
+
+    /// Where each puppet pin is now, in document pixels.
+    func puppetPoints(_ transform: LayerTransform) -> [CGPoint] {
+        handles(transform, local: residuals()).map { CGPoint(x: $0.to.x, y: $0.to.y) }
+    }
+
+    /// A pin put on the surface at `unit` (a place in the box, as `surfacePoint` finds it under the pointer), holding that
+    /// place where it lies now: placing a pin moves nothing. Its index.
+    @discardableResult mutating func addPuppetPin(at unit: CGPoint, transform: LayerTransform) -> Int {
+        let local = residuals()
+        let from = meshed(min(1, max(0, Double(unit.x))), min(1, max(0, Double(unit.y))), transform: transform, local: local)
+        let now = Self.puppetMoved(from, handles(transform, local: local))
+        puppet.append(PuppetPin(unit: unit, offset: now - from))
+        return puppet.count - 1
+    }
+
+    /// Takes a pin out: what it held goes where the remaining pins put it.
+    mutating func removePuppetPin(_ index: Int) {
+        guard puppet.indices.contains(index) else { return }
+        puppet.remove(at: index)
     }
 
     /// A selection's outline carried through the warp, as the pixels it was drawn round are: `path` in document pixels,
@@ -174,13 +265,13 @@ nonisolated struct WarpMesh: Equatable {
     /// runs are carried as short steps, so they bend with the mesh as the pixels beside them do.
     func mapPath(_ path: CGPath, pixelToDocument: CGAffineTransform, pixelSize: CGSize, transform: LayerTransform) -> CGPath? {
         guard pixelSize.width > 0, pixelSize.height > 0 else { return nil }
-        let toPixels = pixelToDocument.inverted(), local = residuals()
+        let toPixels = pixelToDocument.inverted(), local = residuals(), pulls = handles(transform, local: local)
         func carry(_ point: CGPoint) -> CGPoint {
             let pixel = point.applying(toPixels)
             var u = Double(pixel.x / pixelSize.width), v = Double(pixel.y / pixelSize.height)
             if transform.flipX { u = 1 - u }
             if transform.flipY { v = 1 - v }
-            return placed(min(1, max(0, u)), min(1, max(0, v)), transform: transform, local: local)
+            return placed(min(1, max(0, u)), min(1, max(0, v)), transform: transform, local: local, handles: pulls)
         }
         // A forty-eighth of the box at most between points: the mesh's own cells are a third of it.
         let step = max(1, max(pixelSize.width, pixelSize.height) / 48)
@@ -279,6 +370,22 @@ extension EditorSession {
     func beginSelectionWarp() async {
         await beginSelectionTransform()
         startMesh()
+    }
+
+    /// Puppet Warp: the mesh as Warp begins it, worked by pins — click to place them, drag one and the picture follows
+    /// while the others hold their places.
+    func beginPuppetWarp() {
+        guard canStartWarp else { return }
+        if transformEdit == nil, canTransformSelection {
+            Task {
+                await beginSelectionWarp()
+                transformEdit?.mesh?.usesPuppet = true
+            }
+            return
+        }
+        if transformEdit == nil { beginTransform() }
+        startMesh()
+        transformEdit?.mesh?.usesPuppet = true
     }
 
     private func startMesh() {

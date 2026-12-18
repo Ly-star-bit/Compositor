@@ -156,6 +156,8 @@ extension EditorSession {
                     let under = layers.filter { layer in
                         layer.id == photo.id || (layer.parentID == photo.parentID && layer.isGroup
                                                  && retouch.contains { layer.name.hasPrefix($0) })
+                            // The background's blur is a layer by itself, and the looks color it too.
+                            || (layer.parentID == photo.parentID && !layer.isGroup && layer.name.hasPrefix(names.backgroundBlurMark))
                     }
                     let top = under.compactMap { anchor in layers.lastIndex { $0.id == anchor.id || isInside($0, anchor.id) } }.max()
                     let at = (top ?? layers.count - 1) + 1

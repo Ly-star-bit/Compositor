@@ -93,7 +93,7 @@ extension CanvasDocument {
         return folders.mapValues { LayerOpacity.effective($0.opacity, parent: $0.parentID) { folders[$0] } }
     }
     /// Every layer and folder in drawing order (each folder before what's inside it), and which of them show.
-    var hierarchy: LayerOrder.Result { LayerOrder.resolve(layers) }
+    var hierarchy: LayerOrder.Result { LayerOrder.resolve(layers, hiding: compareHidden) }
     var effectiveVisibleIDs: Set<UUID> { hierarchy.visible }
     var renderLayers: [ImageLayer] {
         let order = hierarchy.drawn
@@ -126,8 +126,11 @@ nonisolated enum LayerOrder {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var last: (nodes: [Node], result: Result)?
 
-    static func resolve(_ layers: [ImageLayer]) -> Result {
-        let nodes = layers.map { Node(id: $0.id, parentID: $0.parentID, isGroup: $0.isGroup, isVisible: $0.isVisible, maskSourceID: $0.maskSourceID) }
+    /// `hiding`: layers to leave out as if their eye were off, though it isn't (the canvas's compare view).
+    static func resolve(_ layers: [ImageLayer], hiding: Set<UUID> = []) -> Result {
+        let nodes = layers.map {
+            Node(id: $0.id, parentID: $0.parentID, isGroup: $0.isGroup, isVisible: $0.isVisible && !hiding.contains($0.id), maskSourceID: $0.maskSourceID)
+        }
         if let known = lock.withLock({ last }), known.nodes == nodes { return known.result }
         let children = Dictionary(grouping: nodes, by: \.parentID)
         var order: [UUID] = [], visible = Set<UUID>(), drawn: [UUID] = []

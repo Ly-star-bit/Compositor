@@ -146,4 +146,137 @@ struct WarpMeshTests {
         let pixels = UnsafeRawPointer(bytes).assumingMemoryBound(to: UInt16.self)
         #expect((0..<8100).allSatisfy { pixels[$0 * 4] == UInt16(8099 - $0) && pixels[$0 * 4 + 3] == 65535 })
     }
+
+    // MARK: Puppet pins
+
+    private static let box = LayerTransform(origin: CGPoint(x: 100, y: 50), size: CGSize(width: 400, height: 300))
+
+    private func close(_ a: CGPoint, _ b: CGPoint, _ tolerance: CGFloat = 1e-6) -> Bool { hypot(a.x - b.x, a.y - b.y) <= tolerance }
+
+    /// Pins placed and not dragged change nothing: the surface is the box as it was.
+    @Test func pinsThatHaveNotMovedLeaveTheSurfaceAlone() {
+        var mesh = WarpMesh()
+        let plain = mesh.grid(Self.box, divisions: 12)
+        mesh.addPuppetPin(at: CGPoint(x: 0.2, y: 0.3), transform: Self.box)
+        mesh.addPuppetPin(at: CGPoint(x: 0.8, y: 0.6), transform: Self.box)
+        mesh.addPuppetPin(at: CGPoint(x: 0.5, y: 0.9), transform: Self.box)
+        #expect(!mesh.changed && mesh.puppet.count == 3)
+        #expect(zip(mesh.grid(Self.box, divisions: 12), plain).allSatisfy { close($0, $1) })
+        #expect(close(mesh.puppetPoints(Self.box)[0], CGPoint(x: 180, y: 140)))
+    }
+
+    /// One pin alone carries the whole picture with it.
+    @Test func onePinShiftsEverything() {
+        var mesh = WarpMesh()
+        let plain = mesh.grid(Self.box, divisions: 6)
+        let pin = mesh.addPuppetPin(at: CGPoint(x: 0.5, y: 0.5), transform: Self.box)
+        mesh = mesh.moved(.puppet(pin), by: WarpMesh.Vector(30, -12))
+        #expect(mesh.changed)
+        #expect(zip(mesh.grid(Self.box, divisions: 6), plain).allSatisfy { close($0, CGPoint(x: $1.x + 30, y: $1.y - 12)) })
+    }
+
+    /// A dragged pin lands where it is dragged, and the pins left alone stay exactly where they were.
+    @Test func eachPinLandsWhereItIsHeld() {
+        var mesh = WarpMesh()
+        let held = mesh.addPuppetPin(at: CGPoint(x: 0.25, y: 0.5), transform: Self.box)
+        let other = mesh.addPuppetPin(at: CGPoint(x: 0.75, y: 0.25), transform: Self.box)
+        let dragged = mesh.addPuppetPin(at: CGPoint(x: 0.75, y: 0.75), transform: Self.box)
+        mesh = mesh.moved(.puppet(dragged), by: WarpMesh.Vector(40, 25))
+        let pins = mesh.puppetPoints(Self.box)
+        #expect(close(pins[held], CGPoint(x: 200, y: 200)) && close(pins[other], CGPoint(x: 400, y: 125)))
+        #expect(close(pins[dragged], CGPoint(x: 440, y: 300)))
+        // The surface itself passes through them: the grid's points at the pins' own places.
+        let grid = mesh.grid(Self.box, divisions: 4)
+        #expect(close(grid[2 * 5 + 1], pins[held]) && close(grid[1 * 5 + 3], pins[other]) && close(grid[3 * 5 + 3], pins[dragged]))
+        // Near the dragged pin the picture goes most of the way with it; by the held pin it barely moves.
+        let plain = WarpMesh().grid(Self.box, divisions: 40)
+        let moved = mesh.grid(Self.box, divisions: 40)
+        func shift(_ column: Int, _ row: Int) -> CGFloat {
+            hypot(moved[row * 41 + column].x - plain[row * 41 + column].x, moved[row * 41 + column].y - plain[row * 41 + column].y)
+        }
+        #expect(shift(29, 30) > 30 && shift(11, 20) < 8)
+    }
+
+    /// Two pins turned about each other turn the picture with them, rigidly: lengths stay as they were.
+    @Test func pinsTurnThePictureWithoutStretchingIt() {
+        // A quarter turn about the middle: (x, y) from it goes to (-y, x).
+        let handles: [(from: WarpMesh.Vector, to: WarpMesh.Vector)] = [
+            (WarpMesh.Vector(-100, 0), WarpMesh.Vector(0, -100)), (WarpMesh.Vector(100, 0), WarpMesh.Vector(0, 100))]
+        for point in [WarpMesh.Vector(0, 50), WarpMesh.Vector(30, -70), WarpMesh.Vector(-200, 120), WarpMesh.Vector(0, 0)] {
+            let moved = WarpMesh.puppetMoved(point, handles)
+            #expect(abs(moved.x - -point.y) < 1e-6 && abs(moved.y - point.x) < 1e-6, "\(point) went to \(moved)")
+        }
+        // Pulled apart, they can't be followed rigidly: the picture between keeps its size rather than stretching.
+        let apart: [(from: WarpMesh.Vector, to: WarpMesh.Vector)] = [
+            (WarpMesh.Vector(-100, 0), WarpMesh.Vector(-150, 0)), (WarpMesh.Vector(100, 0), WarpMesh.Vector(150, 0))]
+        let a = WarpMesh.puppetMoved(WarpMesh.Vector(0, 40), apart), b = WarpMesh.puppetMoved(WarpMesh.Vector(0, -40), apart)
+        #expect(abs(hypot(a.x - b.x, a.y - b.y) - 80) < 1e-6)
+        // No handles, or none moved, is no change.
+        #expect(WarpMesh.puppetMoved(WarpMesh.Vector(5, 6), []) == WarpMesh.Vector(5, 6))
+        #expect(WarpMesh.puppetMoved(WarpMesh.Vector(5, 6), [(WarpMesh.Vector(1, 1), WarpMesh.Vector(1, 1))]) == WarpMesh.Vector(5, 6))
+    }
+
+    /// A pin placed after the picture has moved holds it where it is now, and finds its place under the pointer.
+    @Test func aPinPlacedLaterMovesNothing() throws {
+        var mesh = WarpMesh()
+        mesh.addPuppetPin(at: CGPoint(x: 0.2, y: 0.5), transform: Self.box)
+        let dragged = mesh.addPuppetPin(at: CGPoint(x: 0.8, y: 0.5), transform: Self.box)
+        mesh = mesh.moved(.puppet(dragged), by: WarpMesh.Vector(0, 60))
+        let before = mesh.grid(Self.box, divisions: 12), pinsBefore = mesh.puppetPoints(Self.box)
+        // The pointer is over the picture's bent surface: the place under it is found through the bend.
+        let pointer = before[4 * 13 + 9]
+        let unit = try #require(mesh.surfacePoint(at: pointer, transform: Self.box))
+        #expect(abs(unit.x - 0.75) < 0.01 && abs(unit.y - 4.0 / 12) < 0.01)
+        let added = mesh.addPuppetPin(at: unit, transform: Self.box)
+        #expect(close(mesh.puppetPoints(Self.box)[added], pointer, 1.5))
+        // The pins already there are where they were, and the surface has barely stirred.
+        let after = mesh.grid(Self.box, divisions: 12), pinsAfter = mesh.puppetPoints(Self.box)
+        #expect(close(pinsAfter[0], pinsBefore[0]) && close(pinsAfter[1], pinsBefore[1]))
+        #expect(zip(after, before).allSatisfy { close($0, $1, 4) })
+        // Taken out again, the surface is as before.
+        mesh.removePuppetPin(added)
+        #expect(zip(mesh.grid(Self.box, divisions: 12), before).allSatisfy { close($0, $1) })
+    }
+
+    /// The pins ride on the grid: bending the grid moves them with it, and a selection's outline follows both.
+    @Test func pinsWorkOverTheGridAndCarryASelectionsOutline() throws {
+        var mesh = WarpMesh().moved(0, by: WarpMesh.Vector(-20, -10))
+        let pin = mesh.addPuppetPin(at: CGPoint(x: 0, y: 0), transform: Self.box)
+        // The pin sits on the corner the grid moved.
+        #expect(close(mesh.puppetPoints(Self.box)[pin], CGPoint(x: 80, y: 40)))
+        mesh.addPuppetPin(at: CGPoint(x: 1, y: 1), transform: Self.box)
+        mesh = mesh.moved(.puppet(pin), by: WarpMesh.Vector(-30, 0))
+        #expect(close(mesh.grid(Self.box, divisions: 3)[0], CGPoint(x: 50, y: 40)))
+        #expect(close(mesh.grid(Self.box, divisions: 3)[15], CGPoint(x: 500, y: 350)))
+        // An outline round the whole box goes with its corners.
+        let path = CGPath(rect: CGRect(x: 100, y: 50, width: 400, height: 300), transform: nil)
+        let mapped = try #require(mesh.mapPath(path, pixelToDocument: CGAffineTransform(translationX: 100, y: 50),
+                                                pixelSize: CGSize(width: 400, height: 300), transform: Self.box))
+        // It runs round the surface's own edge, wherever the pins have swung it.
+        let edge = mesh.grid(Self.box, divisions: 48).enumerated().filter { $0.offset % 49 == 0 || $0.offset % 49 == 48 || $0.offset / 49 == 0 || $0.offset / 49 == 48 }
+            .map(\.element)
+        let bounds = mapped.boundingBoxOfPath
+        #expect(abs(bounds.minX - edge.map(\.x).min()!) < 1.5 && abs(bounds.maxX - edge.map(\.x).max()!) < 1.5)
+        #expect(abs(bounds.minY - edge.map(\.y).min()!) < 1.5 && abs(bounds.maxY - edge.map(\.y).max()!) < 1.5)
+        #expect(bounds.minX < 51 && bounds.contains(CGPoint(x: 499, y: 349)))
+    }
+
+    /// Puppet Warp opens the mesh in pin mode, on a layer as on a selection's pixels.
+    @Test func puppetWarpStartsTheMeshWithPins() throws {
+        let session = EditorSession()
+        session.createDocument(width: 64, height: 48)
+        let context = try BrushRaster.context(width: 64, height: 48, mask: false)
+        context.setFillColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        let image = try #require(context.makeImage())
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Photo"))
+        #expect(session.canStartWarp)
+        session.beginPuppetWarp()
+        let mesh = try #require(session.transformEdit?.mesh)
+        #expect(mesh.usesPuppet && !mesh.changed)
+        // With nothing dragged there is nothing to commit: the transform closes and the layer is as it was.
+        let steps = session.history.undoCount
+        session.commitTransform()
+        #expect(session.transformEdit == nil && session.history.undoCount == steps)
+    }
 }

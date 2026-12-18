@@ -295,4 +295,58 @@ import Testing
         #expect(session.filterEdit == nil)
         #expect(session.brushError?.isEmpty == false)
     }
+
+    /// One eye's own share moves that eye alone: the pushes all sit on its side of the face.
+    @Test func oneEyesOwnShareMovesOnlyThatEye() throws {
+        let face = Self.face()
+        var left = FaceAdjustments(), right = FaceAdjustments()
+        left.leftEye.size = 60
+        right.rightEye.size = 60
+        let leftPushes = FaceLiquify.primitives(for: face, left), rightPushes = FaceLiquify.primitives(for: face, right)
+        // The eye on the picture's left is at x 200, the other at 400.
+        #expect(!leftPushes.isEmpty && leftPushes.allSatisfy { abs(Double($0.cx) - 200) < 1 })
+        #expect(!rightPushes.isEmpty && rightPushes.allSatisfy { abs(Double($0.cx) - 400) < 1 })
+        // With the landmarks' eyes named the other way round, left is still the picture's left.
+        var swapped = face
+        swapped.leftEye = face.rightEye
+        swapped.rightEye = face.leftEye
+        #expect(FaceLiquify.primitives(for: swapped, left).allSatisfy { abs(Double($0.cx) - 200) < 1 })
+    }
+
+    /// An eye's own share adds to what both eyes are given, and the two together stay within a slider's range.
+    @Test func anEyesShareAddsToBothEyesAndStaysInRange() throws {
+        let face = Self.face()
+        var both = FaceAdjustments()
+        both.eyeSize = 40
+        var more = both
+        more.leftEye.size = 20
+        var sixty = FaceAdjustments()
+        sixty.eyeSize = 60
+        func scale(_ adjustments: FaceAdjustments, at x: Double) -> Float {
+            FaceLiquify.primitives(for: face, adjustments).first { abs(Double($0.cx) - x) < 1 }?.m00 ?? 0
+        }
+        #expect(abs(scale(more, at: 200) - scale(sixty, at: 200)) < 1e-6 && abs(scale(more, at: 400) - scale(both, at: 400)) < 1e-6)
+        var over = FaceAdjustments()
+        over.eyeSize = 80
+        over.rightEye.size = 80
+        var full = FaceAdjustments()
+        full.eyeSize = 100
+        #expect(abs(scale(over, at: 400) - scale(full, at: 400)) < 1e-6)
+        // Out of range, a share is brought back in like any slider; untouched, the face is neutral.
+        var wild = FaceAdjustments()
+        wild.leftEye.tilt = 500
+        wild.rightEye.width = .nan
+        #expect(wild.normalized.leftEye.tilt == 100 && wild.normalized.rightEye.width == 0 && !wild.isNeutral)
+        #expect(FaceAdjustments().isNeutral)
+    }
+
+    /// Every preset is in range, changes something, has a name of its own, and folds nothing.
+    @Test func presetsAreUsableStartingPoints() throws {
+        let face = Self.face()
+        #expect(Set(FacePreset.all.map(\.name)).count == FacePreset.all.count && FacePreset.all.count >= 6)
+        for preset in FacePreset.all {
+            #expect(!preset.adjustments.isNeutral && preset.adjustments == preset.adjustments.normalized, "\(preset.name)")
+            #expect(!FaceLiquify.primitives(for: face, preset.adjustments).isEmpty, "\(preset.name)")
+        }
+    }
 }

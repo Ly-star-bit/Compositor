@@ -54,11 +54,11 @@ nonisolated struct AutoRecipe: Codable, Equatable, Sendable {
     static let partKeys: [(String, WritableKeyPath<AutoPortraitOptions, Bool>)] = [
         ("smoothing", \.smoothing), ("tone", \.tone), ("glow", \.glow), ("eyes", \.eyes), ("teeth", \.teeth), ("lips", \.lips),
         ("blemishes", \.blemishes), ("brows", \.brows), ("dimension", \.dimension), ("catchLight", \.catchLight), ("relight", \.relight),
-        ("deShine", \.deShine), ("pores", \.pores), ("wrinkles", \.wrinkles)]
+        ("deShine", \.deShine), ("pores", \.pores), ("wrinkles", \.wrinkles), ("skinTone", \.skinTone)]
     /// Each setting's range, by name: the curves' levels run ±60, the relight's warmth ±100 and its direction 0–360 degrees.
     static func range(of key: String) -> ClosedRange<Double> {
         switch key {
-        case "relightWarmth": -100...100
+        case "relightWarmth", "skinFair", "skinWarmth": -100...100
         case "relightAngle": 0...360
         case "catchLightLift": 0...100
         default: -60...60
@@ -69,7 +69,8 @@ nonisolated struct AutoRecipe: Codable, Equatable, Sendable {
         ("teethLift", \.teethLift), ("teethYellow", \.teethYellow), ("lipsContrast", \.lipsContrast), ("lipsRed", \.lipsRed),
         ("lipsDepth", \.lipsDepth), ("glowLift", \.glowLift), ("browDepth", \.browDepth), ("highlightLift", \.highlightLift),
         ("contourDepth", \.contourDepth), ("eyeVeins", \.eyeVeins), ("catchLightLift", \.catchLightLift), ("relightLift", \.relightLift),
-        ("relightWarmth", \.relightWarmth), ("relightAngle", \.relightAngle), ("deShineDepth", \.deShineDepth), ("wrinkleLift", \.wrinkleLift)]
+        ("relightWarmth", \.relightWarmth), ("relightAngle", \.relightAngle), ("deShineDepth", \.deShineDepth), ("wrinkleLift", \.wrinkleLift),
+        ("skinFair", \.skinFair), ("skinWarmth", \.skinWarmth)]
 
     init(strength: Double? = nil, style: String? = nil, parts: [String: Bool]? = nil, amounts: [String: Double]? = nil,
          tuning: [String: Double]? = nil) {
@@ -114,12 +115,12 @@ nonisolated struct MakeupRecipe: Codable, Equatable, Sendable {
     var look: String?
     var finish: String?
     var hairLift: Double?
-    /// lipstick, blush, shadow, liner, brows, lenses, hair.
+    /// lipstick, blush, shadow, liner, brows, lenses, hair, aegyo.
     var items: [String: MakeupItemRecipe]?
 
     static let itemKeys: [(String, WritableKeyPath<MakeupOptions, MakeupItem>)] = [
         ("lipstick", \.lipstick), ("blush", \.blush), ("shadow", \.shadow), ("liner", \.liner), ("brows", \.brows),
-        ("lenses", \.lenses), ("hair", \.hair)]
+        ("lenses", \.lenses), ("hair", \.hair), ("aegyo", \.aegyo)]
 
     init(look: String? = nil, finish: String? = nil, hairLift: Double? = nil, items: [String: MakeupItemRecipe]? = nil) {
         self.look = look; self.finish = finish; self.hairLift = hairLift; self.items = items

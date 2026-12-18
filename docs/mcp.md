@@ -65,8 +65,8 @@ Import the photo, then retouch it. Every part is ordinary layers behind masks, i
 | Tool | What it does |
 | --- | --- |
 | `portrait_body` | Reshapes the body: `waist`, `shoulders`, `arms`, `legs`, `legLength`, `headSize`, each −100 to 100 (positive is slimmer, longer or smaller). It moves the photo’s pixels, so do it first. |
-| `portrait_auto` | The one-click retouch: skin smoothing, blemishes, even tone, glow, eyes, teeth, lips, and optionally brows, contouring, catch lights, a soft relight, de-shine, pores and wrinkles. Needs a face. |
-| `portrait_makeup` | A `look` (Nude, Peach, Rose, Retro Red, Warm Brown, Smoky) and changes to any item: lipstick, blush, shadow, liner, brows, lenses, hair. |
+| `portrait_auto` | The one-click retouch: skin smoothing, blemishes, even tone, glow, eyes, teeth, lips, and optionally brows, contouring, catch lights, a soft relight, de-shine, pores, wrinkles and a skin tone shift (fairer or more tanned, warmer or cooler, on the face and the body's skin). Needs a face. |
+| `portrait_makeup` | A `look` (Nude, Peach, Rose, Retro Red, Warm Brown, Smoky) and changes to any item: lipstick, blush, shadow, liner, brows, lenses, hair, aegyo (the fullness under the eyes). |
 | `apply_portrait_recipe` | Body, then auto portrait, then makeup, from a recipe named in `list_portrait_recipes` or passed as an object. |
 | `list_portrait_recipes`, `get_portrait_recipe`, `save_portrait_recipe` | Read and keep recipes. A built-in recipe’s name can’t be reused. |
 

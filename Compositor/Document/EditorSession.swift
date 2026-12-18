@@ -76,6 +76,10 @@ struct CanvasDocument: Equatable {
     var guides: [CanvasGuide] = []
     /// Part of the document so undo/redo covers selection changes. Not saved to disk.
     var selection: DocumentSelection?
+    /// Layers the canvas leaves out while the photo is held up against its retouch (`beginCompare`): what is drawn only.
+    /// Their own visibility isn't touched, nothing of it is saved or exported, and it is emptied before any edit begins,
+    /// so no undo step holds it.
+    var compareHidden: Set<UUID> = []
     var size: CGSize { CGSize(width: width, height: height) }
     init(id: UUID = UUID(), width: Int, height: Int, layers: [ImageLayer] = [], resolution: Double = 72, guides: [CanvasGuide] = []) {
         self.id = id
@@ -945,6 +949,8 @@ final class EditorSession {
         let changedCanvas = document?.id != snapshot.document?.id || document?.size != snapshot.document?.size
         let keepMaskTarget = isMaskSelected && activeLayerID == snapshot.activeLayerID
         document = snapshot.document
+        // The compare view is the canvas's own, never a step's.
+        if document?.compareHidden.isEmpty == false { document?.compareHidden = [] }
         activeLayerID = snapshot.activeLayerID
         isMaskSelected = keepMaskTarget && activeLayer?.mask != nil
         if changedCanvas, let document { viewport.fit(documentSize: document.size) }
@@ -952,6 +958,7 @@ final class EditorSession {
 
     /// Nestable transaction boundary; future tools can group a complete gesture.
     func beginEdit(_ name: String) {
+        endCompare()
         history.begin(name, document: document, selection: activeLayerID)
     }
 

@@ -41,6 +41,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Non-destructive move, scale, rotate and flip — images keep their full resolution however small you make them
 - Free distort (⌘-drag a handle), with Shift to lock to an axis
 - Warp a single image layer, or the selected pixels (⌘T with a selection, or Layer › Warp Selection), with the curved grid icon immediately to the right of Align in the Move tool’s bar. Drag squares to reshape the grid, drag round handles to bend edges, and Option-click a square to pin or release it. Apply resamples the layer and its linked mask.
+- Puppet Warp (Layer › Puppet Warp, or the pin button in the warp's bar): click to place pins on the layer or the selected pixels and drag one; the picture round it follows, turning rather than stretching, while the other pins hold their places. Option-click a pin to remove it.
 - Transform several layers, or a whole folder, together
 - Snapping to canvas and layer edges and centers, with guides
 - Distances (View › Show › Distances): pixel gaps to the canvas edges and nearby layers while moving a layer, and to the layer under the pointer with ⌘ held
@@ -75,6 +76,11 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - One-click brush set-ups for dodge and burn, skin smoothing and the dual curves, and Liquify's tools, which have a button of their own in the tool rail and lay out in the options bar
 - Face-Aware Liquify (Filter menu, beside Liquify, and in Liquify's options bar): Vision finds each face, outlined over the picture as Photoshop's are and following the sliders, a click on one choosing it; and sixteen sliders, Photoshop's, reshape its eyes, nose, mouth and face shape without a brush. Sized from the face's own landmarks, so they fit a face of any size turned any way; each face has its own settings; 16-bit and HDR layers are reshaped at their own depth; with a selection, what's outside it holds still
 - Body Liquify (Filter menu, and the panel's Tools page): Vision finds the body's joints, and six sliders slim the waist, shoulders, arms and legs, lengthen the legs and shrink the head, without a brush
+- Face-Aware Liquify has presets (Slim Face, V Face, Big Eyes, Smile and more) as starting points, and the eye sliders can move both eyes or the left or right one alone
+- Update, on the Auto and Makeup pages, finds the faces again, adds the parts switched on since and leaves the masks you painted alone (a part switched off is hidden, not removed); Rebuild from Scratch starts over. In a group photo each face has its own slider for how much of the retouch it takes
+- Skin Tone (Auto page) makes the face's and the body's skin fairer or more tanned, warmer or cooler; Aegyo-sal (Makeup page) adds the fullness under the eyes
+- Background Blur (Filter menu, and the panel's Tools page) keeps the person sharp and blurs what's behind them, more the farther it lies when the depth model is on hand, as a layer with a mask to paint
+- Hold to Compare (the panel's button, or the \ key held over the canvas) shows the photo without its retouch layers for as long as it is held, changing nothing in the project
 - Layers are named as the compositor-retouch skill names its own, by the emoji they begin with, so each recognizes what the other made
 
 ### AI

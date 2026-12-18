@@ -35,6 +35,9 @@ nonisolated struct MakeupOptions: Equatable, Sendable {
     var hair = MakeupItem(isOn: false, color: MakeupColor(0.45, 0.27, 0.17), amount: 70)
     /// How much lighter the hair goes under its new color, in levels: dye over dark hair shows little without it.
     var hairLift = 20.0
+    /// The fullness under the eyes a smile brings (aegyo-sal): a lighter band under each lower lid and a faint shade
+    /// beneath it. It has no color of its own.
+    var aegyo = MakeupItem(isOn: false, color: MakeupColor(1, 1, 1), amount: 50)
 
     func item(_ part: MakeupPart) -> MakeupItem {
         switch part {
@@ -45,6 +48,7 @@ nonisolated struct MakeupOptions: Equatable, Sendable {
         case .brows, .browsTone: brows
         case .lenses: lenses
         case .hair, .hairLift: hair
+        case .aegyo, .aegyoShade: aegyo
         }
     }
 }
@@ -54,6 +58,8 @@ nonisolated enum MakeupPart: CaseIterable, Sendable {
     /// The lightness a color pulls its skin toward, a capped share of the way (the layer under it sets hue and saturation
     /// only): without it a deep red on pale lips stays pale, and with all of it the skin's own texture is flattened.
     case lipstickTone, shadowTone, browsTone
+    /// The band under the eye made lighter, and the line under it made darker.
+    case aegyo, aegyoShade
 
     var mark: String {
         switch self {
@@ -69,13 +75,15 @@ nonisolated enum MakeupPart: CaseIterable, Sendable {
         case .lipstickTone: "◐🌹"
         case .shadowTone: "◐🪄"
         case .browsTone: "◐🟤"
+        case .aegyo: "🌙"
+        case .aegyoShade: "◐🌙"
         }
     }
 
     var blend: LayerBlendMode {
         switch self {
         case .liner: .multiply
-        case .gloss, .hairLift, .lipstickTone, .shadowTone, .browsTone: .luminosity
+        case .gloss, .hairLift, .lipstickTone, .shadowTone, .browsTone, .aegyo, .aegyoShade: .luminosity
         default: .color
         }
     }
@@ -107,6 +115,8 @@ nonisolated enum MakeupPart: CaseIterable, Sendable {
         switch self {
         case .gloss: [0: AutoPortraitCurves.lift(46)]
         case .hairLift: [0: AutoPortraitCurves.lift(options.hairLift)]
+        case .aegyo: [0: AutoPortraitCurves.lift(34)]
+        case .aegyoShade: [0: AutoPortraitCurves.lift(-16)]
         default: nil
         }
     }
@@ -125,6 +135,8 @@ nonisolated enum MakeupPart: CaseIterable, Sendable {
         case .lipstickTone: "◐🌹 " + String(localized: "Lipstick · lightness")
         case .shadowTone: "◐🪄 " + String(localized: "Eye Shadow · lightness")
         case .browsTone: "◐🟤 " + String(localized: "Brow Tint · lightness")
+        case .aegyo: "🌙 " + String(localized: "Aegyo-sal")
+        case .aegyoShade: "◐🌙 " + String(localized: "Aegyo-sal · shade")
         }
     }
 }
@@ -175,9 +187,11 @@ extension EditorSession {
     var isMakeupShown: Bool { makeupFolder?.isVisible ?? false }
 
     /// Puts `options` on the faces in the photo: a folder of color layers above the photo and any Auto Portrait, one undo
-    /// step. Run again, it replaces the last makeup.
+    /// step. Run again, it replaces the last makeup — or, with `rebuild` false, adds the items newly switched on and leaves
+    /// the layers already there, with the masks painted on them (one still as it was made is made afresh, as the face may
+    /// have been reshaped since); `setMakeup` sets their colors and strengths.
     @discardableResult
-    func buildMakeup(_ options: MakeupOptions) async -> Bool {
+    func buildMakeup(_ options: MakeupOptions, rebuild: Bool = true) async -> Bool {
         guard canBuildPortraitRetouch, let document else {
             brushError = String(localized: "Finish what’s in progress, and open a photo, then try again.")
             return false
@@ -222,6 +236,20 @@ extension EditorSession {
                 }
                 return false
             }
+            if !rebuild, let existing = makeupFolder, existing.parentID == photo.parentID {
+                // Every item the folder has stays, switched off or not (off, its layer is only hidden); the new ones join them.
+                let parts = try Self.makeupLayers(options, masks: masks, photo: photo)
+                layers = Self.refreshedRetouch(layers, folder: existing.id, parts: parts, marks: MakeupPart.allCases.map(\.mark),
+                                               freshPixels: false, asMade: RetouchMaskMemory.shared.isAsMade)
+                guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
+                finishOpacityEdit()
+                beginEdit(String(localized: "Makeup"))
+                self.document?.layers = layers
+                setMakeup(options, standalone: false)
+                endEdit()
+                RetouchMaskMemory.shared.remember(layers.filter { layer in parts.contains { $0.mask?.asset.image === layer.mask?.asset.image } })
+                return true
+            }
             let old = layers.filter { $0.isGroup && $0.name.hasPrefix(names.makeupMark) }.map(\.id)
             layers.removeAll { layer in old.contains(layer.id) || old.contains { isInside(layer, $0) } }
             var folder = ImageLayer(name: names.makeupFolder, blankSize: current.size)
@@ -239,6 +267,7 @@ extension EditorSession {
             self.document?.layers = layers
             collapsedGroupIDs.remove(folder.id)
             endEdit()
+            RetouchMaskMemory.shared.remember(children)
             return true
         } catch { brushError = error.localizedDescription; return false }
     }
@@ -274,6 +303,8 @@ extension EditorSession {
         try add(.shadow, masks.lids)
         try add(.shadowTone, masks.lids)
         try add(.liner, masks.liner)
+        try add(.aegyoShade, masks.aegyoShade)
+        try add(.aegyo, masks.aegyo)
         try add(.brows, masks.brows)
         try add(.browsTone, masks.brows)
         try add(.lenses, masks.irises)

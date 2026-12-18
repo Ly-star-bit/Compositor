@@ -15,6 +15,7 @@ struct FilterSheet: View {
     @State private var showsExclusions = false
     /// Face-Aware Liquify's group of sliders on show.
     @State private var faceGroup = FaceLiquifyGroup.eyes
+    @State private var eyeSide = FaceEyeSide.both
     private var isCameraRaw: Bool { edit?.kind == .cameraRaw }
     /// The widest slider title in the panel, so every slider starts and ends in the same place.
     @State private var labelWidth: CGFloat = 60
@@ -599,11 +600,27 @@ struct FilterSheet: View {
             Toggle("Show Face Overlay", isOn: Binding(get: { edit?.showsFaceOverlay ?? true },
                                                       set: { edit?.showsFaceOverlay = $0; session.brushRevision += 1 }))
                 .help("Outline each face found on the picture, following the sliders; click a face there to choose it")
+            // Starting points: each sets a few sliders of the face shown, and the sliders take it from there.
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(FacePreset.all) { preset in
+                        Button(preset.title) { update { $0.faceLiquify.current = preset.adjustments } }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+                .padding(.bottom, 2)
+            }
+            .scrollIndicators(.never)
+            .help("Presets set this face’s sliders to a starting point; adjust any slider afterwards")
             CompositorSegmentedPicker("Group", selection: $faceGroup, options: FaceLiquifyGroup.allCases) { Text($0.title) }
             ZStack(alignment: .topLeading) {
                 ForEach(FaceLiquifyGroup.allCases, id: \.self) { group in
                     VStack(alignment: .leading, spacing: 12) {
-                        ForEach(group.sliders, id: \.key) { slider in
+                        if group == .eyes {
+                            CompositorSegmentedPicker("Eye", selection: $eyeSide, options: FaceEyeSide.allCases) { Text($0.title) }
+                                .help("Both eyes together, or one eye’s own share on top: left and right are the picture’s")
+                        }
+                        ForEach(group.sliders(eye: eyeSide), id: \.key) { slider in
                             control(slider.title, slider.key, range: FaceAdjustments.range, unit: "", decimals: 0, logarithmic: false, track: .plain)
                         }
                     }
@@ -772,11 +789,19 @@ enum FaceLiquifyGroup: String, CaseIterable {
     case eyes = "Eyes", nose = "Nose", mouth = "Mouth", faceShape = "Face Shape"
     var title: String { rawValue.localized }
 
-    var sliders: [(title: LocalizedStringResource, key: WritableKeyPath<FilterSettings, Double>)] {
+    /// The group's sliders; the eyes' are both eyes' own, or one eye's share on top of them.
+    func sliders(eye: FaceEyeSide = .both) -> [(title: LocalizedStringResource, key: WritableKeyPath<FilterSettings, Double>)] {
         switch self {
-        case .eyes: [("Eye Size", \.faceLiquify.current.eyeSize), ("Eye Height", \.faceLiquify.current.eyeHeight),
-                     ("Eye Width", \.faceLiquify.current.eyeWidth), ("Eye Tilt", \.faceLiquify.current.eyeTilt),
-                     ("Eye Distance", \.faceLiquify.current.eyeDistance)]
+        case .eyes:
+            switch eye {
+            case .both: [("Eye Size", \.faceLiquify.current.eyeSize), ("Eye Height", \.faceLiquify.current.eyeHeight),
+                         ("Eye Width", \.faceLiquify.current.eyeWidth), ("Eye Tilt", \.faceLiquify.current.eyeTilt),
+                         ("Eye Distance", \.faceLiquify.current.eyeDistance)]
+            case .left: [("Eye Size", \.faceLiquify.current.leftEye.size), ("Eye Height", \.faceLiquify.current.leftEye.height),
+                         ("Eye Width", \.faceLiquify.current.leftEye.width), ("Eye Tilt", \.faceLiquify.current.leftEye.tilt)]
+            case .right: [("Eye Size", \.faceLiquify.current.rightEye.size), ("Eye Height", \.faceLiquify.current.rightEye.height),
+                          ("Eye Width", \.faceLiquify.current.rightEye.width), ("Eye Tilt", \.faceLiquify.current.rightEye.tilt)]
+            }
         case .nose: [("Nose Height", \.faceLiquify.current.noseHeight), ("Nose Width", \.faceLiquify.current.noseWidth)]
         case .mouth: [("Smile", \.faceLiquify.current.smile), ("Upper Lip", \.faceLiquify.current.upperLip),
                       ("Lower Lip", \.faceLiquify.current.lowerLip), ("Mouth Width", \.faceLiquify.current.mouthWidth),
@@ -785,6 +810,12 @@ enum FaceLiquifyGroup: String, CaseIterable {
                           ("Jawline", \.faceLiquify.current.jawline), ("Face Width", \.faceLiquify.current.faceWidth)]
         }
     }
+}
+
+/// Which eye the Eyes sliders move: both, or the one on the picture's left or right.
+enum FaceEyeSide: String, CaseIterable {
+    case both = "Both", left = "Left", right = "Right"
+    var title: String { rawValue.localized }
 }
 
 /// Body Liquify's sliders.

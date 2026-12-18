@@ -404,6 +404,9 @@ struct CompositorApp: App {
                         // Liquify beside Face-Aware Liquify, where Photoshop's Filter menu keeps it.
                         if kind == .faceLiquify { liquifyMenu }
                     }
+                    Divider()
+                    Button("Background Blur") { Task { await session.buildBackgroundBlur(amount: 40) } }
+                        .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
                 }
                 Group {
                 CommandMenu("Layer") {
@@ -428,6 +431,9 @@ struct CompositorApp: App {
                         session.beginWarp()
                     }
                     .disabled(!session.canStartWarp)
+                    // Photoshop's Edit › Puppet Warp: pins on the selected pixels, or the layer.
+                    Button("Puppet Warp") { session.beginPuppetWarp() }
+                        .disabled(!session.canStartWarp)
                     Button(session.selection == nil ? "Duplicate Layer" : "Layer via Copy") { session.layerViaCopy() }
                         .configuredKeyboardShortcut("j").disabled(!session.canCopyPixels && !(session.selection == nil && session.canEditLayers && session.activeLayer != nil))
                     Divider()

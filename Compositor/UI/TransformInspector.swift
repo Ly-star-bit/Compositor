@@ -11,13 +11,27 @@ struct TransformInspector: View {
           Text(session.transformTargetsMask ? "Transform Mask" : "Transform").font(ToolHeaderStyle.titleFont)
               .padding(.leading, 18)
           if session.transformEdit?.mesh != nil {
+              let puppet = session.transformEdit?.mesh?.usesPuppet == true
               ToolHeaderPill(segmentWidth: 34) {
-                  Button { session.transformEdit?.mesh = WarpMesh() } label: {
+                  // With pins placed the grid's handles would no longer sit on the picture: Reset first, to go back to it.
+                  Button { session.transformEdit?.mesh?.usesPuppet = false } label: { Image(systemName: "square.grid.3x3") }
+                      .help("Mesh: drag the grid’s squares and the picture itself").accessibilityLabel("Mesh")
+                      .foregroundStyle(puppet ? Color.secondary : Color.accentColor)
+                      .disabled(session.transformEdit?.mesh?.puppet.isEmpty == false)
+                  Button { session.transformEdit?.mesh?.usesPuppet = true } label: { Image(systemName: "pin") }
+                      .help("Puppet: place pins and drag them; the other pins hold their places").accessibilityLabel("Puppet")
+                      .foregroundStyle(puppet ? Color.accentColor : Color.secondary)
+                  Button {
+                      var fresh = WarpMesh()
+                      fresh.usesPuppet = puppet
+                      session.transformEdit?.mesh = fresh
+                  } label: {
                       Image(systemName: "arrow.counterclockwise")
                   }
                   .help("Reset Warp").accessibilityLabel("Reset Warp")
               }
-              Text("Drag squares to reshape or circles to bend edges. Option-click a square to pin or release it.")
+              Text(puppet ? "Click to place pins where the picture should hold or move, then drag a pin. Option-click a pin to remove it."
+                          : "Drag squares to reshape or circles to bend edges. Option-click a square to pin or release it.")
                   .foregroundStyle(.secondary).lineLimit(2)
               Spacer(minLength: 0)
           } else {

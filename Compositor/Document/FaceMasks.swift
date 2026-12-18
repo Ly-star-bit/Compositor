@@ -116,6 +116,13 @@ nonisolated struct MaskPlane: Sendable {
     }
 
     /// Every value times `factor` (0…1).
+    /// The mask the other way round: what it hides, it shows.
+    func inverted() -> MaskPlane {
+        var result = self
+        for i in result.data.indices { result.data[i] = 255 - result.data[i] }
+        return result
+    }
+
     func scaled(by factor: Double) -> MaskPlane {
         var result = self
         for i in data.indices { result.data[i] = UInt8(min(255, max(0, (Double(data[i]) * factor).rounded()))) }
@@ -173,6 +180,9 @@ nonisolated struct FaceMaskSet: Sendable {
     var shine: MaskPlane
     /// Fine lines on the forehead, in the smile folds and under the eyes. Empty unless asked for.
     var wrinkles: MaskPlane
+    /// A soft band just under each lower lid, the fullness a smile puts there, and the thin shade under it that sets it off.
+    var aegyo: MaskPlane
+    var aegyoShade: MaskPlane
     /// Each face's box in the working pixels, for what is placed by the face as a whole (the relight).
     var boxes: [CGRect]
     var width: Int { skin.width }
@@ -187,7 +197,8 @@ nonisolated struct FaceMaskSet: Sendable {
                     blemishes: blemishes.flatMap { a in other.blemishes.map { a.union($0) } ?? a } ?? other.blemishes,
                     lids: lids.union(other.lids), liner: liner.union(other.liner), lipGloss: lipGloss.union(other.lipGloss),
                     hair: hair.union(other.hair), catchlights: catchlights.union(other.catchlights),
-                    shine: shine.union(other.shine), wrinkles: wrinkles.union(other.wrinkles), boxes: boxes + other.boxes)
+                    shine: shine.union(other.shine), wrinkles: wrinkles.union(other.wrinkles),
+                    aegyo: aegyo.union(other.aegyo), aegyoShade: aegyoShade.union(other.aegyoShade), boxes: boxes + other.boxes)
     }
 }
 
@@ -240,16 +251,7 @@ nonisolated enum FaceMasks {
         let width = max(1, Int((CGFloat(photo.width) * factor).rounded())), height = max(1, Int((CGFloat(photo.height) * factor).rounded()))
         let pixels = try workingPixels(photo, width: width, height: height)
         var personPlane: MaskPlane?
-        if includeHair, let person {
-            let context = try BrushRaster.context(width: width, height: height, mask: true)
-            context.interpolationQuality = .high
-            BrushRaster.draw(person, in: CGRect(x: 0, y: 0, width: width, height: height), mask: true, context: context)
-            if let bytes = context.data?.assumingMemoryBound(to: UInt8.self) {
-                var plane = MaskPlane(width: width, height: height)
-                for y in 0..<height { for x in 0..<width { plane.data[y * width + x] = bytes[y * context.bytesPerRow + x] } }
-                personPlane = plane
-            }
-        }
+        if includeHair, let person { personPlane = try plane(of: person, width: width, height: height) }
         var merged: FaceMaskSet?
         for face in faces {
             guard let set = try masks(for: face.scaled(by: factor), pixels: pixels, width: width, height: height,
@@ -258,6 +260,47 @@ nonisolated enum FaceMasks {
             merged = merged.map { $0.union(set) } ?? set
         }
         return merged
+    }
+
+    /// A gray mask image as a plane `width` × `height`, rows top-down.
+    static func plane(of mask: CGImage, width: Int, height: Int) throws -> MaskPlane {
+        let context = try BrushRaster.context(width: width, height: height, mask: true)
+        context.interpolationQuality = .high
+        BrushRaster.draw(mask, in: CGRect(x: 0, y: 0, width: width, height: height), mask: true, context: context)
+        var plane = MaskPlane(width: width, height: height)
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { throw ExportError.render }
+        for y in 0..<height { for x in 0..<width { plane.data[y * width + x] = bytes[y * context.bytesPerRow + x] } }
+        return plane
+    }
+
+    /// The person's skin beyond the face too — neck, arms, hands, legs: what of `person` has the color and lightness of the
+    /// faces' own skin (`skin`, from which the tone is read), joined to that skin. Light hair has skin's color too: about
+    /// each head (`frames`) what shows hair's strands is left out. Clothes of a skin color come with it; the mask is there
+    /// to paint.
+    static func bodySkin(pixels: [UInt8], skin: MaskPlane, person: MaskPlane, frames: [FaceFrame] = [], width: Int, height: Int) -> MaskPlane {
+        var ys: [Float] = [], cbs: [Float] = [], crs: [Float] = []
+        var body = MaskPlane(width: width, height: height)
+        var strands = MaskPlane(width: width, height: height)
+        // Past the head, as far as hair falls: what is as busy as hair there (hair, a patterned shirt) isn't bare skin.
+        for frame in frames {
+            strands = strands.union(strandTexture(pixels: pixels, frame: frame, width: width, height: height, reach: (7, 10)))
+        }
+        pixels.withUnsafeBufferPointer { buffer in
+            for i in stride(from: 0, to: skin.data.count, by: 7) where skin.data[i] > 200 {
+                let c = ycc(buffer.baseAddress! + i * 4)
+                ys.append(c.y); cbs.append(c.cb); crs.append(c.cr)
+            }
+            guard ys.count >= 8 else { return }
+            let tone = (y: median(of: ys), cb: median(of: cbs), cr: median(of: crs))
+            for i in 0..<body.data.count where person.data[i] > 40 {
+                let c = ycc(buffer.baseAddress! + i * 4)
+                // Closer in color than the face's own gate asks: beyond the face there is no outline to keep it honest.
+                let color = 1 - smooth(hypot(c.cb - tone.cb, c.cr - tone.cr), 8, 20)
+                let light = smooth(c.y, tone.y * 0.4, tone.y * 0.6)
+                body.data[i] = UInt8(min(255, max(0, Float(person.data[i]) * color * light * (1 - Float(strands.data[i]) / 255))))
+            }
+        }
+        return body.blurred(sigma: max(0.8, Double(max(width, height)) * 0.0015)).union(skin)
     }
 
     /// RGBA bytes of `photo` shrunk smoothly to `width` × `height`, rows top-down.
@@ -360,6 +403,11 @@ nonisolated enum FaceMasks {
         // Skin color, read from a patch of each cheek: where the pixels are far from it, or much darker, it's hair or
         // frames, not skin.
         let samples = cheekSamples(frame, face: face, unit: unit, pixels: pixels, width: width, height: height)
+        // Light hair has skin's own color: what tells a fringe from the forehead under it is its strands. Only above the
+        // brows, where a fringe hangs: below them the nose's edge, a lash line or a laugh line is as fine as a strand.
+        let strands = strandTexture(pixels: pixels, frame: frame, width: width, height: height)
+        let browLevel = Float(frame.eyesMiddle.x * frame.up.dx + frame.eyesMiddle.y * frame.up.dy + unit * 0.2)
+        let upX = Float(frame.up.dx), upY = Float(frame.up.dy), fade = Float(max(1, unit * 0.15))
         var gate = MaskPlane(width: width, height: height)
         if let skinTone = samples {
             pixels.withUnsafeBufferPointer { buffer in
@@ -369,7 +417,9 @@ nonisolated enum FaceMasks {
                         let colorDistance = hypot(c.cb - skinTone.cb, c.cr - skinTone.cr)
                         let color = 1 - smooth(colorDistance, 16, 38)
                         let light = smooth(c.y, skinTone.y * 0.28, skinTone.y * 0.5)
-                        gate.data[y * width + x] = UInt8(min(255, max(0, color * light * 255)))
+                        let above = smooth(Float(x) * upX + Float(y) * upY - browLevel, 0, fade)
+                        let smoothness = 1 - above * Float(strands.data[y * width + x]) / 255
+                        gate.data[y * width + x] = UInt8(min(255, max(0, color * light * smoothness * 255)))
                     }
                 }
             }
@@ -442,24 +492,45 @@ nonisolated enum FaceMasks {
             let opening = ys.max()! - ys.min()!
             let mouth = max(1, xs.max()! - xs.min()!)
             if opening / mouth > 0.1 {
-                var tooth: MaskPlane
-                // The opening, a little in from its edge so lips don't tint; then only what's bright and not red.
-                let shrunk = try MaskPlane.polygon(grown(face.innerLips, by: -unit * 0.025), width: width, height: height)
-                tooth = shrunk.blurred(sigma: max(0.6, Double(unit) * 0.01))
+                // The landmarks' opening often stops short of a wide smile's corners, where teeth still show between the
+                // lips: the search reaches across most of the mouth, inside the lips' outline, and color tells tooth from lip.
+                let middle = CGPoint(x: xs.reduce(0, +) / CGFloat(xs.count), y: ys.reduce(0, +) / CGFloat(ys.count))
+                let innerAcross = face.innerLips.map { $0.x * frame.across.dx + $0.y * frame.across.dy }
+                let innerWidth = max(1, (innerAcross.max() ?? 0) - (innerAcross.min() ?? 0))
+                let stretch = min(2.4, max(1, mouthWidth * 0.86 / innerWidth)) - 1
+                let wide = face.innerLips.map { point -> CGPoint in
+                    let along = (point.x - middle.x) * frame.across.dx + (point.y - middle.y) * frame.across.dy
+                    return CGPoint(x: point.x + frame.across.dx * along * stretch, y: point.y + frame.across.dy * along * stretch)
+                }
+                let within = try MaskPlane.polygon(grown(face.outerLips, by: -unit * 0.02), width: width, height: height)
+                var tooth = try MaskPlane.polygon(grown(wide, by: unit * 0.012), width: width, height: height)
+                    .multiplied(by: within).blurred(sigma: max(0.6, Double(unit) * 0.01))
                 pixels.withUnsafeBufferPointer { buffer in
                     var peak: Float = 1
-                    for i in stride(from: 0, to: tooth.data.count, by: 1) where tooth.data[i] > 200 {
+                    for i in 0..<inner.data.count where inner.data[i] > 200 {
                         peak = max(peak, ycc(buffer.baseAddress! + i * 4).y)
                     }
+                    // The lips' own red, to tell them by: the middle of what the lips' mask holds.
+                    var reds: [Float] = []
+                    for i in stride(from: 0, to: lips.data.count, by: 3) where lips.data[i] > 200 {
+                        reds.append(ycc(buffer.baseAddress! + i * 4).cr)
+                    }
+                    let lipRed: Float? = reds.count >= 8 ? median(of: reds) : nil
                     for i in 0..<tooth.data.count where tooth.data[i] > 0 {
                         let c = ycc(buffer.baseAddress! + i * 4)
-                        let bright = smooth(c.y, peak * 0.45, peak * 0.7)
-                        let notRed = 1 - smooth(c.cr - 128, 12, 30)
+                        // The teeth toward the corners of a smile are in the mouth's shade: half as bright still counts.
+                        let bright = smooth(c.y, peak * 0.3, peak * 0.5)
+                        var notRed = 1 - smooth(c.cr - 128, 14, 32)
+                        if let lipRed { notRed *= smooth(lipRed - c.cr, 3, 12) }
                         tooth.data[i] = UInt8(min(255, max(0, Float(tooth.data[i]) * bright * notRed)))
                     }
                 }
                 tooth = tooth.blurred(sigma: 0.8)
-                if !tooth.isEmpty { teeth = tooth }
+                if !tooth.isEmpty {
+                    teeth = tooth
+                    // Lipstick stays off the teeth the landmarks' opening missed.
+                    lips = lips.subtracting(tooth)
+                }
             }
         }
 
@@ -478,7 +549,7 @@ nonisolated enum FaceMasks {
         for brow in [face.leftBrow, face.rightBrow] where brow.count >= 2 {
             brows = brows.union(try MaskPlane.shape(width: width, height: height) { context in
                 context.setStrokeColor(gray: 1, alpha: 1)
-                context.setLineWidth(max(2, unit * 0.11))
+                context.setLineWidth(max(2, unit * 0.075))
                 context.setLineCap(.round); context.setLineJoin(.round)
                 context.addLines(between: brow)
                 context.strokePath()
@@ -528,8 +599,8 @@ nonisolated enum FaceMasks {
         for (eye, center, outer) in [(face.leftEye, frame.leftEyeCenter, CGFloat(-1)), (face.rightEye, frame.rightEyeCenter, CGFloat(1))]
         where eye.count >= 3 {
             let eyeMiddle = CGPoint(x: eye.map(\.x).reduce(0, +) / CGFloat(eye.count), y: eye.map(\.y).reduce(0, +) / CGFloat(eye.count))
-            let lid = try MaskPlane.ellipse(center: frame.point(eyeMiddle, up: unit * 0.2, across: outer * unit * 0.02),
-                                            radiusX: unit * 0.31, radiusY: unit * 0.17, angle: frame.tilt, width: width, height: height)
+            let lid = try MaskPlane.ellipse(center: frame.point(eyeMiddle, up: unit * 0.13, across: outer * unit * 0.02),
+                                            radiusX: unit * 0.3, radiusY: unit * 0.15, angle: frame.tilt, width: width, height: height)
             let opening = try MaskPlane.polygon(grown(eye, by: unit * 0.015), width: width, height: height)
             var lidPlane = lid.blurred(sigma: Double(unit) * 0.045).subtracting(opening.blurred(sigma: feather))
             // Full at the lash line, a third as strong toward the brow, as a shadow's crease gradient fades.
@@ -545,44 +616,82 @@ nonisolated enum FaceMasks {
                 }
             }
             lids = lids.union(lidPlane)
-            // The upper edge of the eye, from one corner to the other, then a wing out and up from the outer corner.
-            let upper = eye.filter { dotUp($0) >= dotUp(eyeMiddle) - unit * 0.01 }.sorted { dotAcross($0) < dotAcross($1) }
-            if upper.count >= 2 {
-                var line = upper
-                let end = outer < 0 ? upper.first! : upper.last!
-                line = outer < 0 ? [frame.point(end, up: unit * 0.07, across: -unit * 0.1)] + line : line + [frame.point(end, up: unit * 0.07, across: unit * 0.1)]
+            // The upper lid: from one corner of the eye to the other through the points above the line between them (the
+            // lower lid's lie under it), as one smooth curve, then a wing out and up from the outer corner.
+            let line = upperLid(eye, frame: frame)
+            if line.count >= 2 {
+                let corner = outer < 0 ? line.first! : line.last!
+                let wing = frame.point(corner, up: unit * 0.05, across: outer * unit * 0.1)
+                let points = outer < 0 ? [wing] + line : line + [wing]
                 liner = liner.union(try MaskPlane.shape(width: width, height: height) { context in
                     context.setStrokeColor(gray: 1, alpha: 1)
-                    context.setLineWidth(max(1.5, unit * 0.04))
+                    context.setLineWidth(max(1.5, unit * 0.035))
                     context.setLineCap(.round); context.setLineJoin(.round)
-                    context.addLines(between: line)
+                    context.move(to: points[0])
+                    // Through the middles of the runs between points, each point the bend: no corners at the points.
+                    for i in 1..<(points.count - 1) {
+                        let next = CGPoint(x: (points[i].x + points[i + 1].x) / 2, y: (points[i].y + points[i + 1].y) / 2)
+                        context.addQuadCurve(to: next, control: points[i])
+                    }
+                    context.addLine(to: points[points.count - 1])
                     context.strokePath()
                 }.blurred(sigma: max(0.5, Double(unit) * 0.008)))
             }
         }
-        lids = lids.multiplied(by: faceShape)
+        // Shadow stays under the brows: a band about each, wider than its hairs.
+        var browBand = MaskPlane(width: width, height: height)
+        for brow in [face.leftBrow, face.rightBrow] where brow.count >= 2 {
+            browBand = browBand.union(try MaskPlane.shape(width: width, height: height) { context in
+                context.setStrokeColor(gray: 1, alpha: 1)
+                context.setLineWidth(max(2, unit * 0.15))
+                context.setLineCap(.round); context.setLineJoin(.round)
+                context.addLines(between: brow)
+                context.strokePath()
+            })
+        }
+        lids = lids.subtracting(browBand.blurred(sigma: Double(unit) * 0.03)).multiplied(by: faceShape)
+        // Under each eye: a band along the lower lid a little below the lashes, and a thinner line of shade under that. Both
+        // fade toward the eye's corners, where the fullness runs out.
+        var aegyo = MaskPlane(width: width, height: height), aegyoShade = MaskPlane(width: width, height: height)
+        for eye in [face.leftEye, face.rightEye] where eye.count >= 3 {
+            let lower = lowerLid(eye, frame: frame)
+            guard lower.count >= 2 else { continue }
+            let middle = CGPoint(x: eye.map(\.x).reduce(0, +) / CGFloat(eye.count), y: eye.map(\.y).reduce(0, +) / CGFloat(eye.count))
+            let eyeWidth = (eye.map { dotAcross($0) }.max() ?? 0) - (eye.map { dotAcross($0) }.min() ?? 0)
+            let reach = try MaskPlane.ellipse(center: frame.point(middle, up: -unit * 0.1, across: 0), radiusX: max(2, eyeWidth * 0.46),
+                                              radiusY: unit * 0.16, angle: frame.tilt, width: width, height: height)
+                .blurred(sigma: Double(unit) * 0.035)
+            let band = try smoothStroke(lower.map { frame.point($0, up: -unit * 0.065, across: 0) }, lineWidth: max(1.5, unit * 0.07),
+                                        width: width, height: height).blurred(sigma: max(0.6, Double(unit) * 0.02))
+            let shade = try smoothStroke(lower.map { frame.point($0, up: -unit * 0.125, across: 0) }, lineWidth: max(1, unit * 0.03),
+                                         width: width, height: height).blurred(sigma: max(0.6, Double(unit) * 0.022))
+            aegyo = aegyo.union(band.multiplied(by: reach))
+            aegyoShade = aegyoShade.union(shade.multiplied(by: reach))
+        }
         var lipGloss = MaskPlane(width: width, height: height)
-        let lower = face.outerLips.filter { dotUp($0) <= dotUp(frame.mouthCenter) }
-        if lower.count >= 3 {
-            let centerPoint = CGPoint(x: lower.map(\.x).reduce(0, +) / CGFloat(lower.count), y: lower.map(\.y).reduce(0, +) / CGFloat(lower.count))
-            let spread = (lower.map { dotAcross($0) }.max() ?? 0) - (lower.map { dotAcross($0) }.min() ?? 0)
-            lipGloss = try MaskPlane.ellipse(center: frame.point(centerPoint, up: unit * 0.015, across: 0), radiusX: max(2, spread * 0.28),
-                                             radiusY: max(1.5, unit * 0.035), angle: frame.tilt, width: width, height: height)
-                .blurred(sigma: Double(unit) * 0.02).multiplied(by: lips)
+        // The lower lip's middle: half way between its foot and the lips' opening (or the mouth's middle, closed).
+        if let foot = face.outerLips.map({ dotUp($0) }).min() {
+            let opening = face.innerLips.map { dotUp($0) }.min() ?? dotUp(frame.mouthCenter)
+            let thickness = max(0, opening - foot), level = (opening + foot) / 2, middle = dotAcross(frame.mouthCenter)
+            let center = CGPoint(x: middle * frame.across.dx + level * frame.up.dx, y: middle * frame.across.dy + level * frame.up.dy)
+            lipGloss = try MaskPlane.ellipse(center: center, radiusX: max(2, mouthWidth * 0.2), radiusY: max(1.5, thickness * 0.3),
+                                             angle: frame.tilt, width: width, height: height)
+                .blurred(sigma: max(0.6, Double(thickness) * 0.15)).multiplied(by: lips)
         }
 
         return FaceMaskSet(skin: skin, eyeWhites: whites, irises: irises, lips: lips, teeth: teeth, underEyes: under, brows: brows,
                            cheeks: cheeks, face: faceShape, highlights: highlights, rim: rim, blemishes: spots,
                            lids: lids, liner: liner, lipGloss: lipGloss,
                            hair: includeHair ? hairMask(frame: frame, faceShape: faceShape, skin: skin, brows: brows, pixels: pixels,
-                                                         person: person, width: width, height: height) : MaskPlane(width: width, height: height),
+                                                         person: person, skinTone: samples, strands: strands, width: width, height: height)
+                                             : MaskPlane(width: width, height: height),
                            catchlights: catchlights,
                            shine: includeShine ? (shineMask(pixels: pixels, skin: skin, unit: unit, width: width, height: height)
                                                   ?? MaskPlane(width: width, height: height)) : MaskPlane(width: width, height: height),
                            wrinkles: includeWrinkles ? (wrinkleMask(face: face, frame: frame, pixels: pixels, skin: skin, under: under,
                                                                     width: width, height: height) ?? MaskPlane(width: width, height: height))
                                                      : MaskPlane(width: width, height: height),
-                           boxes: [face.bounds])
+                           aegyo: aegyo, aegyoShade: aegyoShade, boxes: [face.bounds])
     }
 
     /// Spots on the skin. Each pixel is scored by how far it is darker or redder than the skin round it, in units of that skin's
@@ -932,7 +1041,8 @@ nonisolated enum FaceMasks {
     /// color, read from above the forehead; never the face below the brows. Without a person's mask, where the pixels are
     /// near that color and not skin. A soft mask to refine by hand, not a matte.
     static func hairMask(frame: FaceFrame, faceShape: MaskPlane, skin: MaskPlane, brows: MaskPlane, pixels: [UInt8],
-                         person: MaskPlane?, width: Int, height: Int) -> MaskPlane {
+                         person: MaskPlane?, skinTone: (y: Float, cb: Float, cr: Float)? = nil, strands: MaskPlane? = nil,
+                         width: Int, height: Int) -> MaskPlane {
         let unit = frame.eyeDistance
         var tone: (y: Float, cb: Float, cr: Float)?
         var ys: [Float] = [], cbs: [Float] = [], crs: [Float] = []
@@ -972,6 +1082,13 @@ nonisolated enum FaceMasks {
                     let c = ycc(buffer.baseAddress! + i * 4)
                     let distance = hypot(c.cb - tone.cb, c.cr - tone.cr) + abs(c.y - tone.y) * 0.55
                     var weight = 1 - smooth(distance, 22, 62)
+                    // Light hair is the color of the neck and ears beside it: what has skin's color and none of hair's
+                    // strands is skin.
+                    if let skinTone, let strands {
+                        let skinColor = 1 - smooth(hypot(c.cb - skinTone.cb, c.cr - skinTone.cr), 16, 38)
+                        let skinLight = smooth(c.y, skinTone.y * 0.45, skinTone.y * 0.7)
+                        weight *= 1 - skinColor * skinLight * (1 - Float(strands.data[i]) / 255)
+                    }
                     // Where there's no person mask, skin is told by its own color.
                     if person == nil { weight *= 1 - Float(skin.data[i]) / 255 }
                     hair.data[i] = UInt8(min(255, max(0, weight * Float(region.data[i]))))
@@ -981,6 +1098,95 @@ nonisolated enum FaceMasks {
         // Not the brows, nor the skin between the strands that frame the face.
         hair = hair.subtracting(brows).subtracting(eyeBand.blurred(sigma: Double(unit) * 0.05)).subtracting(skin.scaled(by: 0.85))
         return hair.blurred(sigma: max(0.8, Double(unit) * 0.02))
+    }
+
+    /// How far each pixel about a head looks like strands of hair rather than skin: the fine detail round it (its lightness
+    /// against a light blur of itself, averaged over a patch) as a multiple of what the cheeks' own skin holds. 0 where it is
+    /// as smooth as that skin, 255 from about three times it; 0 beyond the head. `reach` is how far from the eyes it looks,
+    /// in eye distances across and up or down: the head by default, further for hair that falls over the shoulders.
+    static func strandTexture(pixels: [UInt8], frame: FaceFrame, width: Int, height: Int, reach: (across: CGFloat, up: CGFloat) = (2.6, 3.4)) -> MaskPlane {
+        var plane = MaskPlane(width: width, height: height)
+        let unit = frame.eyeDistance
+        let rows = span(frame.eyesMiddle.y - unit * reach.up, frame.eyesMiddle.y + unit * reach.up, limit: height)
+        let columns = span(frame.eyesMiddle.x - unit * reach.across, frame.eyesMiddle.x + unit * reach.across, limit: width)
+        let w = columns.count, h = rows.count
+        guard w > 8, h > 8 else { return plane }
+        var luma = [Float](repeating: 0, count: w * h)
+        pixels.withUnsafeBufferPointer { buffer in
+            for y in 0..<h { for x in 0..<w { luma[y * w + x] = ycc(buffer.baseAddress! + ((rows.lowerBound + y) * width + columns.lowerBound + x) * 4).y } }
+        }
+        let fine = blurredFloat(luma, width: w, height: h, sigma: max(0.8, Double(unit) * 0.012))
+        var detail = [Float](repeating: 0, count: w * h)
+        for i in 0..<(w * h) { detail[i] = abs(luma[i] - fine[i]) }
+        let energy = blurredFloat(detail, width: w, height: h, sigma: max(1.5, Double(unit) * 0.04))
+        // The skin's own, on both cheeks.
+        var samples: [Float] = []
+        let radius = max(2, unit * 0.1)
+        for (center, side) in [(frame.leftEyeCenter, CGFloat(-1)), (frame.rightEyeCenter, CGFloat(1))] {
+            let at = frame.point(center, up: -unit * 0.62, across: side * unit * 0.05)
+            for dy in stride(from: -radius, through: radius, by: max(1, radius / 4)) {
+                for dx in stride(from: -radius, through: radius, by: max(1, radius / 4)) {
+                    let x = Int(at.x + dx) - columns.lowerBound, y = Int(at.y + dy) - rows.lowerBound
+                    if x >= 0, y >= 0, x < w, y < h { samples.append(energy[y * w + x]) }
+                }
+            }
+        }
+        guard samples.count >= 8 else { return plane }
+        // Skin smoothed already holds almost none: a floor, or its faintest grain would read as strands.
+        let skinEnergy = max(1.2, median(of: samples))
+        for y in 0..<h {
+            for x in 0..<w {
+                plane.data[(rows.lowerBound + y) * width + columns.lowerBound + x] = UInt8(min(255, smooth(energy[y * w + x] / skinEnergy, 1.8, 3.2) * 255))
+            }
+        }
+        return plane
+    }
+
+    /// A stroke through `points` as one smooth curve — each point a bend, the line passing through the middles of the runs
+    /// between them — with round ends.
+    static func smoothStroke(_ points: [CGPoint], lineWidth: CGFloat, width: Int, height: Int) throws -> MaskPlane {
+        guard points.count >= 2 else { return MaskPlane(width: width, height: height) }
+        return try MaskPlane.shape(width: width, height: height) { context in
+            context.setStrokeColor(gray: 1, alpha: 1)
+            context.setLineWidth(lineWidth)
+            context.setLineCap(.round); context.setLineJoin(.round)
+            context.move(to: points[0])
+            if points.count > 2 {
+                for i in 1..<(points.count - 1) {
+                    let next = CGPoint(x: (points[i].x + points[i + 1].x) / 2, y: (points[i].y + points[i + 1].y) / 2)
+                    context.addQuadCurve(to: next, control: points[i])
+                }
+            }
+            context.addLine(to: points[points.count - 1])
+            context.strokePath()
+        }
+    }
+
+    /// An eye's lower lid, corner to corner: its two corners and its points under the line joining them.
+    static func lowerLid(_ eye: [CGPoint], frame: FaceFrame) -> [CGPoint] {
+        func across(_ p: CGPoint) -> CGFloat { p.x * frame.across.dx + p.y * frame.across.dy }
+        func up(_ p: CGPoint) -> CGFloat { p.x * frame.up.dx + p.y * frame.up.dy }
+        let sorted = eye.sorted { across($0) < across($1) }
+        guard let first = sorted.first, let last = sorted.last, sorted.count >= 3, across(last) - across(first) > 0.5 else { return [] }
+        let between = sorted.dropFirst().dropLast().filter { point in
+            let t = (across(point) - across(first)) / (across(last) - across(first))
+            return up(point) < up(first) + (up(last) - up(first)) * t
+        }
+        return [first] + between + [last]
+    }
+
+    /// An eye's upper lid, from the corner nearer the picture's left to the other: its two corners (its ends across the
+    /// face) and, between them, its points that lie above the line joining the corners.
+    static func upperLid(_ eye: [CGPoint], frame: FaceFrame) -> [CGPoint] {
+        func across(_ p: CGPoint) -> CGFloat { p.x * frame.across.dx + p.y * frame.across.dy }
+        func up(_ p: CGPoint) -> CGFloat { p.x * frame.up.dx + p.y * frame.up.dy }
+        let sorted = eye.sorted { across($0) < across($1) }
+        guard let first = sorted.first, let last = sorted.last, sorted.count >= 3, across(last) - across(first) > 0.5 else { return [] }
+        let between = sorted.dropFirst().dropLast().filter { point in
+            let t = (across(point) - across(first)) / (across(last) - across(first))
+            return up(point) > up(first) + (up(last) - up(first)) * t
+        }
+        return [first] + between + [last]
     }
 
     /// The face's skin tone, the middle of the pixels on both cheeks; nil when they can't be read.

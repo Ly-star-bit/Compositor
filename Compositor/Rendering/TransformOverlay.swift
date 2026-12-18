@@ -452,6 +452,16 @@ final class TransformOverlay: NSView {
 
     func meshHit(_ point: CGPoint) -> WarpMesh.DragTarget? {
         guard let edit = session.transformEdit, let mesh = edit.mesh, let size = session.document?.size else { return nil }
+        if mesh.usesPuppet {
+            // A pin under the pointer, or the place on the surface a new one would go.
+            let pins = mesh.puppetPoints(edit.draft).map { session.viewport.viewPoint(from: $0, documentSize: size) }
+            if let i = pins.indices.min(by: { hypot(pins[$0].x - point.x, pins[$0].y - point.y) < hypot(pins[$1].x - point.x, pins[$1].y - point.y) }),
+               hypot(pins[i].x - point.x, pins[i].y - point.y) <= 10 {
+                return .puppet(i)
+            }
+            let pixel = session.viewport.documentPoint(from: point, documentSize: size)
+            return mesh.surfacePoint(at: pixel, transform: edit.draft).map(WarpMesh.DragTarget.surface)
+        }
         let controls = mesh.controls(edit.draft)
         func distance(_ i: Int) -> CGFloat {
             let p = session.viewport.viewPoint(from: controls[i], documentSize: size)
@@ -466,6 +476,10 @@ final class TransformOverlay: NSView {
 
     private func drawMesh(_ mesh: WarpMesh, transform: LayerTransform, size: CGSize, in context: CGContext) {
         func view(_ p: CGPoint) -> CGPoint { session.viewport.viewPoint(from: p, documentSize: size) }
+        if mesh.usesPuppet {
+            drawPuppet(mesh, transform: transform, view: view, in: context)
+            return
+        }
         let controls = mesh.controls(transform).map(view)
         let divisions = 48
         let points = mesh.grid(transform, divisions: divisions).map(view)
@@ -498,6 +512,40 @@ final class TransformOverlay: NSView {
                 context.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
                 context.strokePath()
             }
+        }
+        context.restoreGState()
+    }
+
+    /// The puppet's surface as a fine net, so its bending shows, and its pins: yellow, as Photoshop draws them.
+    private func drawPuppet(_ mesh: WarpMesh, transform: LayerTransform, view: (CGPoint) -> CGPoint, in context: CGContext) {
+        let divisions = 48
+        let points = mesh.grid(transform, divisions: divisions).map(view)
+        let net = CGMutablePath(), edge = CGMutablePath()
+        for i in stride(from: 0, through: divisions, by: divisions / 12) {
+            let row = (0...divisions).map { points[i * (divisions + 1) + $0] }, column = (0...divisions).map { points[$0 * (divisions + 1) + i] }
+            (i == 0 || i == divisions ? edge : net).addLines(between: row)
+            (i == 0 || i == divisions ? edge : net).addLines(between: column)
+        }
+        context.saveGState()
+        context.addPath(net)
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.28).cgColor)
+        context.setLineWidth(0.75)
+        context.strokePath()
+        for (color, width) in [(NSColor.white.withAlphaComponent(0.75), 2.5), (NSColor.black.withAlphaComponent(0.8), 1.0)] {
+            context.addPath(edge)
+            context.setStrokeColor(color.cgColor)
+            context.setLineWidth(width)
+            context.strokePath()
+        }
+        for point in mesh.puppetPoints(transform).map(view) {
+            let rect = CGRect(x: point.x - 5.5, y: point.y - 5.5, width: 11, height: 11)
+            context.setFillColor(NSColor.systemYellow.cgColor)
+            context.setStrokeColor(NSColor.black.cgColor)
+            context.setLineWidth(1.25)
+            context.addEllipse(in: rect)
+            context.drawPath(using: .fillStroke)
+            context.setFillColor(NSColor.black.cgColor)
+            context.fillEllipse(in: rect.insetBy(dx: 3.5, dy: 3.5))
         }
         context.restoreGState()
     }

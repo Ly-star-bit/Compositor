@@ -174,7 +174,8 @@ import Testing
         let set = try masks()
         #expect(value(set.lids, 200, 282) > 60 && value(set.lids, 200, 300) < 20 && value(set.lids, 300, 400) < 5)
         #expect(value(set.liner, 200, 287) > 150 && value(set.liner, 220, 370) < 5)
-        #expect(value(set.lipGloss, 300, 525) > 80 && value(set.lipGloss, 300, 490) < 5)
+        // The lower lip runs from the opening (524) to its foot (538): the gloss sits on its middle.
+        #expect(value(set.lipGloss, 300, 531) > 150 && value(set.lipGloss, 300, 490) < 5 && value(set.lipGloss, 300, 541) < 20)
     }
 
     @Test func aSolidColorImageHoldsItsColor() throws {
@@ -244,9 +245,10 @@ import Testing
 
     @Test func aShadowIsStrongestAtTheLashLineAndFadesTowardTheBrow() throws {
         let set = try masks()
-        // Strongest just above the lash line, then fading up toward the brow.
-        #expect(value(set.lids, 200, 270) > value(set.lids, 200, 250) + 20)
-        #expect(value(set.lids, 200, 250) > value(set.lids, 200, 232) + 20)
+        // Strongest just above the lash line, then fading up toward the brow, and off the brow itself (at 255).
+        #expect(value(set.lids, 200, 276) > 120)
+        #expect(value(set.lids, 200, 276) > value(set.lids, 200, 266) + 40)
+        #expect(value(set.lids, 200, 255) < 20 && value(set.lids, 200, 250) < 20)
     }
 
     @Test func noMarkIsTheStartOfAnother() {
@@ -338,5 +340,211 @@ import Testing
         var plane = MaskPlane(width: 64, height: 48)
         plane.data = [UInt8](repeating: 200, count: plane.data.count)
         #expect(plane.blurred(sigma: 4).data.allSatisfy { $0 == 200 })
+    }
+
+    @Test func theFullnessUnderTheEyeIsABandBelowTheLowerLidWithItsShadeUnderIt() throws {
+        let set = try masks()
+        // The lower lid is at 314: the band lies just under it, the shade under the band; neither on the eye or the cheek.
+        #expect(value(set.aegyo, 200, 324) > 150 && value(set.aegyo, 200, 300) == 0 && value(set.aegyo, 220, 370) == 0)
+        #expect(value(set.aegyoShade, 200, 338) > 60 && value(set.aegyoShade, 200, 338) > value(set.aegyo, 200, 338))
+        #expect(value(set.aegyoShade, 200, 318) < 10 && value(set.aegyoShade, 200, 300) == 0)
+        // Fading out toward the eye's corners.
+        #expect(value(set.aegyo, 200, 324) > value(set.aegyo, 160, 316) + 40)
+    }
+
+    @Test func theAegyoLayersFollowItsSwitchAndAmount() {
+        var options = MakeupOptions()
+        #expect(MakeupPart.aegyo.opacity(options) == 0 && MakeupPart.aegyoShade.opacity(options) == 0)
+        options.aegyo.isOn = true
+        options.aegyo.amount = 40
+        #expect(abs(MakeupPart.aegyo.opacity(options) - 0.4) < 1e-9 && abs(MakeupPart.aegyoShade.opacity(options) - 0.4) < 1e-9)
+        // The band is lifted and its shade pulled down, lightness only.
+        let band = MakeupPart.aegyo.channels(options)?[0] ?? [], shade = MakeupPart.aegyoShade.channels(options)?[0] ?? []
+        #expect(band.contains { $0.y > $0.x + 0.02 } && shade.contains { $0.y < $0.x - 0.02 })
+        #expect(MakeupPart.aegyo.blend == .luminosity && MakeupPart.aegyoShade.blend == .luminosity)
+    }
+
+    @Test func skinToneGoesFairerOrTannedAndWarmerOrCooler() {
+        var options = AutoPortraitOptions()
+        #expect(AutoPortraitPart.skinTone.opacity(options) == 0)
+        options.skinTone = true
+        options.skinFair = 50
+        options.skinWarmth = 40
+        #expect(AutoPortraitPart.skinTone.opacity(options) > 0)
+        let fair = AutoPortraitPart.skinTone.channels(options) ?? [:]
+        func bend(_ points: [CurvePoint]?) -> Double {
+            let moves: [Double] = (points ?? []).map { $0.y - $0.x }
+            return moves.max { abs($0) < abs($1) } ?? 0
+        }
+        #expect(bend(fair[0]) > 0.02 && bend(fair[1]) > 0.01 && bend(fair[3]) < -0.01)
+        options.skinFair = -50
+        options.skinWarmth = -40
+        let tan = AutoPortraitPart.skinTone.channels(options) ?? [:]
+        #expect(bend(tan[0]) < -0.02 && bend(tan[1]) < -0.01 && bend(tan[3]) > 0.01)
+    }
+
+    @Test func bodySkinIsWhatOfThePersonHasTheFacesColor() throws {
+        let width = 120, height = 80
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        func paint(_ x: Range<Int>, _ y: Range<Int>, _ r: UInt8, _ g: UInt8, _ b: UInt8) {
+            for row in y { for column in x { let i = (row * width + column) * 4; pixels[i] = r; pixels[i + 1] = g; pixels[i + 2] = b } }
+        }
+        paint(0..<120, 0..<80, 40, 60, 90)       // backdrop
+        paint(20..<50, 10..<40, 224, 172, 150)   // the face
+        paint(20..<50, 45..<75, 226, 170, 148)   // an arm, the same skin
+        paint(60..<90, 10..<75, 60, 90, 200)     // a blue shirt
+        paint(95..<115, 10..<40, 224, 172, 150)  // a skin-colored wall beside the person
+        var skin = MaskPlane(width: width, height: height), person = MaskPlane(width: width, height: height)
+        for y in 10..<40 { for x in 20..<50 { skin.data[y * width + x] = 255 } }
+        for y in 10..<75 { for x in 20..<90 { person.data[y * width + x] = 255 } }
+        let body = FaceMasks.bodySkin(pixels: pixels, skin: skin, person: person, width: width, height: height)
+        #expect(value(body, 35, 25) == 255 && value(body, 35, 60) > 220)
+        #expect(value(body, 75, 40) < 10 && value(body, 105, 25) == 0 && value(body, 5, 5) == 0)
+    }
+
+    private func part(_ name: String, in folder: UUID?, opacity: Double = 1) -> ImageLayer {
+        var layer = ImageLayer(name: name, blankSize: CGSize(width: 10, height: 10))
+        layer.parentID = folder
+        layer.opacity = opacity
+        return layer
+    }
+
+    @Test func bringingARetouchUpToDateKeepsWhatIsThereAndAddsWhatIsMissing() throws {
+        let names = PortraitRetouchNames.self
+        let photo = part("Photo", in: nil)
+        var folder = ImageLayer(name: names.autoFolder, blankSize: CGSize(width: 10, height: 10))
+        folder.isGroup = true
+        // The folder as it stands: glow painted and turned down, a layer the user added, lips, and teeth (not among what is made now).
+        var glow = part(names.glow, in: folder.id, opacity: 0.3)
+        let painted = try LayerMask.asset(from: try MaskPlane(width: 4, height: 4).image(width: 4, height: 4))
+        glow.mask = LayerMask(asset: painted, placement: nil, isLinked: false)
+        let mine = part("My own layer", in: folder.id)
+        let teeth = part(names.teeth, in: folder.id)
+        let lips = part(names.lips, in: folder.id, opacity: 0.2)
+        let other = part("Logo", in: nil)
+        // As it would be made now: tone (new), glow, eye whites (new), lips.
+        let fresh = [part(names.tone, in: nil), part(names.glow, in: nil), part(names.eyeWhites, in: nil), part(names.lips, in: nil)]
+        let result = EditorSession.refreshedRetouch([photo, folder, glow, mine, teeth, lips, other], folder: folder.id, parts: fresh,
+                                                    marks: AutoPortraitPart.allCases.map(\.mark), freshPixels: true)
+        #expect(result.map(\.name) == ["Photo", names.autoFolder, names.tone, names.glow, names.eyeWhites, "My own layer", names.teeth, names.lips, "Logo"])
+        // What was there is the same layer, as it was painted and set.
+        let keptGlow = try #require(result.first { $0.id == glow.id })
+        #expect(keptGlow.opacity == 0.3 && keptGlow.mask?.asset.image === painted.image)
+        // Nothing is taken out: a part not made this time stays, with whatever was painted on it.
+        #expect(result.first { $0.id == lips.id }?.opacity == 0.2 && result.contains { $0.id == teeth.id })
+        // What was added is in the folder.
+        #expect(result.filter { $0.name == names.tone || $0.name == names.eyeWhites }.allSatisfy { $0.parentID == folder.id })
+    }
+
+    @Test func aCopyOfThePhotoTakesFreshPixelsButKeepsItsMask() throws {
+        let names = PortraitRetouchNames.self
+        func pixels(_ gray: CGFloat) throws -> ImportedImage {
+            let context = try BrushRaster.context(width: 4, height: 4, mask: false)
+            context.setFillColor(gray: gray, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            let image = try #require(context.makeImage())
+            return ImportedImage(image: image, thumbnail: image, name: "copy")
+        }
+        var folder = ImageLayer(name: names.autoFolder, blankSize: CGSize(width: 4, height: 4))
+        folder.isGroup = true
+        var old = ImageLayer(asset: try pixels(0.2), origin: .zero)
+        old.name = names.autoSmoothing
+        old.parentID = folder.id
+        old.opacity = 0.45
+        let painted = try LayerMask.asset(from: try MaskPlane(width: 4, height: 4).image(width: 4, height: 4))
+        old.mask = LayerMask(asset: painted, placement: nil, isLinked: false)
+        var new = ImageLayer(asset: try pixels(0.8), origin: .zero)
+        new.name = names.autoSmoothing
+        let result = EditorSession.refreshedRetouch([folder, old], folder: folder.id, parts: [new],
+                                                    marks: AutoPortraitPart.allCases.map(\.mark), freshPixels: true)
+        #expect(result.count == 2 && result[1].id == old.id && result[1].asset?.image === new.asset?.image)
+        #expect(result[1].opacity == 0.45 && result[1].mask?.asset.image === painted.image)
+        // Makeup's solid colors are left alone: `setMakeup` owns them.
+        let untouched = EditorSession.refreshedRetouch([folder, old], folder: folder.id, parts: [new],
+                                                       marks: AutoPortraitPart.allCases.map(\.mark), freshPixels: false)
+        #expect(untouched[1].asset?.image === old.asset?.image)
+        // A mask still as a build made it is made afresh (the face may have moved); one painted since is kept.
+        let made = try LayerMask.asset(from: try MaskPlane(width: 4, height: 4).image(width: 4, height: 4))
+        new.mask = LayerMask(asset: made, placement: nil, isLinked: false)
+        RetouchMaskMemory.shared.remember([old])
+        #expect(RetouchMaskMemory.shared.isAsMade(old))
+        let renewed = EditorSession.refreshedRetouch([folder, old], folder: folder.id, parts: [new], marks: AutoPortraitPart.allCases.map(\.mark),
+                                                     freshPixels: true, asMade: RetouchMaskMemory.shared.isAsMade)
+        #expect(renewed[1].id == old.id && renewed[1].mask?.asset.image === made.image && renewed[1].opacity == 0.45)
+        var brushed = old
+        brushed.mask = LayerMask(asset: try LayerMask.asset(from: try MaskPlane(width: 4, height: 4).image(width: 4, height: 4)), placement: nil, isLinked: false)
+        #expect(!RetouchMaskMemory.shared.isAsMade(brushed))
+        let keptMask = EditorSession.refreshedRetouch([folder, brushed], folder: folder.id, parts: [new], marks: AutoPortraitPart.allCases.map(\.mark),
+                                                      freshPixels: true, asMade: RetouchMaskMemory.shared.isAsMade)
+        #expect(keptMask[1].mask?.asset.image === brushed.mask?.asset.image)
+        // A layer no build is remembered for counts as painted.
+        #expect(!RetouchMaskMemory.shared.isAsMade(new))
+    }
+
+    @Test func aFacesShareIsAGraySoftOvalInAWhiteMask() throws {
+        let photo = LayerTransform(origin: CGPoint(x: 100, y: 50), size: CGSize(width: 800, height: 600))
+        let faces = [CGRect(x: 300, y: 400, width: 200, height: 200), CGRect(x: 1100, y: 400, width: 200, height: 200)]
+        let pixelSize = CGSize(width: 1600, height: 1200), canvas = CGSize(width: 1000, height: 700)
+        // Every face at all of it: no mask.
+        #expect(try AutoPortraitFaces.shareMask(faces: faces, shares: [1, 1], pixelSize: pixelSize, photo: photo, canvas: canvas) == nil)
+        let plane = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: [0.4, 1], pixelSize: pixelSize, photo: photo, canvas: canvas))
+        #expect(plane.width == 640 && plane.height == 448)
+        // The photo is drawn at half size from (100, 50): the first face's middle is at (300, 300) in the document.
+        func at(_ x: Double, _ y: Double) -> Int { Int(plane.data[Int(y * 0.64) * plane.width + Int(x * 0.64)]) }
+        #expect(abs(at(300, 300) - 102) <= 2)          // 40%
+        #expect(at(700, 300) == 255 && at(950, 650) == 255 && at(20, 20) == 255)
+        // Its forehead and jaw go with it.
+        #expect(at(300, 220) < 140 && at(300, 360) < 140)
+        // And it has faded out well before the next face.
+        #expect(at(300, 120) > 240 && at(450, 300) > 240)
+        // Off altogether is black there.
+        let off = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: [1, 0], pixelSize: pixelSize, photo: photo, canvas: canvas))
+        #expect(off.data[Int(300 * 0.64) * off.width + Int(700 * 0.64)] <= 1 && off.data[Int(300 * 0.64) * off.width + Int(300 * 0.64)] == 255)
+    }
+
+    /// A face's share is set on the folder's mask in one undo step, read back from it, and setting what it already has
+    /// (as the panel does when it opens) is no step at all.
+    @Test func faceSharesAreKeptInTheFoldersMaskAndSettingThemAgainIsNoEdit() throws {
+        let session = EditorSession()
+        session.createDocument(width: 400, height: 300)
+        let context = try BrushRaster.context(width: 400, height: 300, mask: false)
+        context.setFillColor(gray: 0.5, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+        let image = try #require(context.makeImage())
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Photo"))
+        var folder = ImageLayer(name: PortraitRetouchNames.autoFolder, blankSize: CGSize(width: 400, height: 300))
+        folder.isGroup = true
+        var glow = ImageLayer(name: PortraitRetouchNames.glow, blankSize: CGSize(width: 400, height: 300))
+        glow.parentID = folder.id
+        session.beginEdit("Set up")
+        session.document?.layers.append(contentsOf: [folder, glow])
+        session.endEdit()
+        // Not yet run on this photo: no faces to list, and nothing to set.
+        #expect(session.autoPortraitFaces.isEmpty)
+        session.setAutoPortraitFaceShares([0.5])
+        #expect(session.autoPortraitFolder?.mask == nil)
+        // Two faces found, listed from the left whatever order they were found in.
+        AutoPortraitReport.shared.remember(faces: [CGRect(x: 260, y: 100, width: 60, height: 60), CGRect(x: 80, y: 100, width: 60, height: 60)], in: image)
+        #expect(session.autoPortraitFaces.map(\.minX) == [80, 260] && session.autoPortraitFaceShares == [1, 1])
+        let steps = session.history.undoCount
+        session.setAutoPortraitFaceShares([1, 1])
+        #expect(session.history.undoCount == steps && session.autoPortraitFolder?.mask == nil)
+        session.setAutoPortraitFaceShares([0.25, 1])
+        #expect(session.history.undoCount == steps + 1)
+        let shares = session.autoPortraitFaceShares
+        #expect(abs(shares[0] - 0.25) < 0.01 && shares[1] > 0.99)
+        // What it has, set again: no new step, and the same mask.
+        let mask = try #require(session.autoPortraitFolder?.mask?.asset.image)
+        session.setAutoPortraitFaceShares(shares)
+        session.setAutoPortraitFaceShares([0.25, 1])
+        #expect(session.history.undoCount == steps + 1 && session.autoPortraitFolder?.mask?.asset.image === mask)
+        // All of every face again: the mask goes, in a step of its own; undo brings the share back.
+        session.setAutoPortraitFaceShares([1, 1])
+        #expect(session.autoPortraitFolder?.mask == nil && session.history.undoCount == steps + 2)
+        session.undo()
+        #expect(abs(session.autoPortraitFaceShares[0] - 0.25) < 0.01)
+        // Another photo's faces aren't this one's.
+        let other = try #require(context.makeImage())
+        #expect(AutoPortraitReport.shared.faces(in: other).isEmpty && AutoPortraitReport.shared.faces(in: nil).isEmpty)
     }
 }

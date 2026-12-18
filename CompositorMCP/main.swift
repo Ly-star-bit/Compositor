@@ -130,9 +130,9 @@ let autoSettings: Schema = [
     "properties": [
         "strength": ["type": "number", "minimum": 0, "maximum": 100],
         "style": ["enum": ["Natural", "Refined", "Glam"]],
-        "parts": ["type": "object", "description": "Booleans: smoothing, tone, glow, eyes, teeth, lips, blemishes, brows, dimension, catchLight, relight, deShine, pores, wrinkles."],
-        "amounts": ["type": "object", "description": "Each part's own amount 0-100 by name: smoothing, blemishes, tone, glow, eyeWhites, irises, underEyes, teeth, lips, brows, highlights, contour, catchLight, relight, deShine, pores, wrinkles."],
-        "tuning": ["type": "object", "description": "Curve settings in levels (-60 to 60 unless noted): eyeWhitesLift, eyeVeins, irisContrast, underEyeLift, teethLift, teethYellow, lipsContrast, lipsRed, lipsDepth, glowLift, browDepth, highlightLift, contourDepth, catchLightLift (0-100), relightLift, relightWarmth (-100 to 100), relightAngle (0-360 degrees counterclockwise from the right; applies when redone), deShineDepth, wrinkleLift."],
+        "parts": ["type": "object", "description": "Booleans: smoothing, tone, glow, eyes, teeth, lips, blemishes, brows, dimension, catchLight, relight, deShine, pores, wrinkles, skinTone (the face's and body's skin made fairer or warmer; off by default)."],
+        "amounts": ["type": "object", "description": "Each part's own amount 0-100 by name: smoothing, blemishes, tone, glow, eyeWhites, irises, underEyes, teeth, lips, brows, highlights, contour, catchLight, relight, deShine, pores, wrinkles, skinTone."],
+        "tuning": ["type": "object", "description": "Curve settings in levels (-60 to 60 unless noted): eyeWhitesLift, eyeVeins, irisContrast, underEyeLift, teethLift, teethYellow, lipsContrast, lipsRed, lipsDepth, glowLift, browDepth, highlightLift, contourDepth, catchLightLift (0-100), relightLift, relightWarmth (-100 to 100), relightAngle (0-360 degrees counterclockwise from the right; applies when redone), deShineDepth, wrinkleLift, skinFair and skinWarmth (-100 to 100: fairer or more tanned, warmer or cooler)."],
     ],
     "additionalProperties": false,
 ]
@@ -142,7 +142,7 @@ let makeupSettings: Schema = [
         "look": ["enum": ["Nude", "Peach", "Rose", "Retro Red", "Warm Brown", "Smoky"]],
         "finish": ["enum": ["Matte", "Satin", "Gloss"]],
         "hairLift": ["type": "number", "minimum": 0, "maximum": 60],
-        "items": ["type": "object", "description": "By item (lipstick, blush, shadow, liner, brows, lenses, hair): {on: boolean, color: \"#RRGGBB\", amount: 0-100}."],
+        "items": ["type": "object", "description": "By item (lipstick, blush, shadow, liner, brows, lenses, hair, aegyo — the fullness under the eyes, which has no color): {on: boolean, color: \"#RRGGBB\", amount: 0-100}."],
     ],
     "additionalProperties": false,
 ]

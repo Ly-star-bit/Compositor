@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -46,6 +47,9 @@ struct PortraitRetouchPanel: View {
     /// The Skin Smoothing amount the texture guard last put on the panel: not the person's own choice, so the next build
     /// starts from the full amount again unless they've changed it since.
     @State private var guardedSmoothing: Double?
+    @State private var blurAmount = 40.0
+    @State private var blurUsesDepth = true
+    @ObservedObject private var blurReport = BackgroundBlurReport.shared
     /// A drag in a color picker as one undo step: open from its first change until the color has been still for a moment
     /// (a picker doesn't say when a drag ends).
     @State private var colorEdit: Task<Void, Never>?
@@ -114,6 +118,7 @@ struct PortraitRetouchPanel: View {
                     .opacity(page == .looks ? 1 : 0).disabled(page != .looks).accessibilityHidden(page != .looks)
             }
             .frame(height: Self.pageHeight, alignment: .top)
+            HoldToCompare(session: session)
             // Room kept for it, as the panel is sized once when it opens.
             Text(session.brushError ?? "").font(.callout).foregroundStyle(.red).lineLimit(2)
                 .frame(height: 30, alignment: .topLeading)
@@ -132,14 +137,22 @@ struct PortraitRetouchPanel: View {
             PanelCard {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
-                        Button { runAuto(session) } label: {
-                            Label(built ? "Redo Auto Portrait" : "Auto Portrait", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+                        Button { runAuto(session, rebuild: false) } label: {
+                            Label(built ? "Update Auto Portrait" : "Auto Portrait", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent).controlSize(.large)
                         .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                        .help(built ? "Finds the faces again and adds the parts switched on since. Masks you painted, opacities and curves stay as they are; a part switched off is hidden, not removed."
+                              : "Finds the faces and retouches skin, eyes, teeth and lips in one go, as layers you can still change")
+                        if built {
+                            Button { runAuto(session, rebuild: true) } label: { Image(systemName: "arrow.counterclockwise") }
+                                .buttonStyle(.bordered).controlSize(.large)
+                                .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                                .help("Rebuild from scratch: finds the faces again and replaces every part, masks you painted included")
+                                .accessibilityLabel("Rebuild from Scratch")
+                        }
                         if session.isProjectBusy { ProgressView().controlSize(.small) }
                     }
-                    .help("Finds the faces and retouches skin, eyes, teeth and lips in one go, as layers you can still change")
                     HStack(spacing: 8) {
                         Text("Strength").frame(width: 84, alignment: .leading)
                         AppSlider(value: $auto.strength, in: 0...100, step: 1) { editing in
@@ -170,9 +183,11 @@ struct PortraitRetouchPanel: View {
                     Toggle("De-shine", isOn: $auto.deShine)
                     Toggle("Pores", isOn: $auto.pores)
                     Toggle("Wrinkles", isOn: $auto.wrinkles)
+                    Toggle("Skin Tone", isOn: $auto.skinTone)
                 }
                 .toggleStyle(.checkbox)
             }
+            facesCard(session)
             PanelCard("Result", symbol: "slider.horizontal.below.rectangle") {
                 HStack(spacing: 8) {
                     PanelTile(symbol: session.isAutoPortraitShown || !built ? "eye.slash" : "eye",
@@ -209,6 +224,10 @@ struct PortraitRetouchPanel: View {
                     proPart(session, .wrinkles, "Wrinkles", symbol: "waveform.path", extra: [("Lift", $auto.wrinkleLift, 0...40)])
                     proPart(session, .deShine, "De-shine", symbol: "drop", extra: [("Depth", $auto.deShineDepth, 0...40)])
                     proPart(session, .glow, "Skin Glow", symbol: "sun.max", extra: [("Lift", $auto.glowLift, 0...40)])
+                    proPart(session, .skinTone, "Skin Tone", symbol: "thermometer.sun",
+                            extra: [("Fair", $auto.skinFair, -100...100), ("Warmth", $auto.skinWarmth, -100...100)])
+                    Text("Skin Tone works on the face and on the body’s skin: fairer or more tanned, warmer or cooler.")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 PanelCard("Eyes", symbol: "eye") {
                     proPart(session, .eyeWhites, "Eye Whites", symbol: "eye",
@@ -236,6 +255,53 @@ struct PortraitRetouchPanel: View {
             .padding(.trailing, 4)
         }
         .scrollIndicators(.automatic)
+    }
+
+    /// Each face's own share, when the photo has more than one: a face can be turned down or left out without touching any
+    /// part's mask.
+    @ViewBuilder private func facesCard(_ session: EditorSession) -> some View {
+        let faces = session.autoPortraitFaces
+        if faces.count >= 2 {
+            // Read from the folder's mask each time, not kept here: after an undo the sliders show what the project holds.
+            let shares = session.autoPortraitFaceShares.map { ($0 * 100).rounded() }
+            PanelCard("Faces", symbol: "person.2") {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(faces.enumerated()), id: \.offset) { index, box in
+                        HStack(spacing: 8) {
+                            faceThumbnail(session, box)
+                            Text("Face \(index + 1)").font(.callout).frame(width: 52, alignment: .leading)
+                            AppSlider(value: Binding(get: { index < shares.count ? shares[index] : 100 },
+                                                     set: { value in
+                                                         var next = shares
+                                                         if index < next.count { next[index] = value }
+                                                         session.setAutoPortraitFaceShares(next.map { $0 / 100 }, standalone: !tuning)
+                                                     }),
+                                      in: 0...100, step: 1) { editing in
+                                tuning = editing
+                                if editing { session.beginEdit(String(localized: "Auto Portrait Faces")) } else { session.endEdit() }
+                            }
+                            Text("\(Int((index < shares.count ? shares[index] : 100).rounded()))%").font(.caption).monospacedDigit()
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+                    Text("How much of the retouch each face takes, from left to right in the photo: 0% leaves that face as it was.")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                .disabled(!session.canEditLayers)
+            }
+        }
+    }
+
+    /// A face cut from the photo, small, to tell the rows apart.
+    @ViewBuilder private func faceThumbnail(_ session: EditorSession, _ box: CGRect) -> some View {
+        if let image = session.retouchPhotoLayer?.asset?.image,
+           let cut = image.cropping(to: box.insetBy(dx: -box.width * 0.15, dy: -box.height * 0.15).integral
+            .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))) {
+            Image(decorative: cut, scale: 1).resizable().interpolation(.medium).aspectRatio(contentMode: .fill)
+                .frame(width: 26, height: 26).clipShape(Circle())
+        } else {
+            Image(systemName: "person.crop.circle").frame(width: 26, height: 26)
+        }
     }
 
     /// A part's row: its amount, its own settings, and the brush on its mask.
@@ -308,6 +374,8 @@ struct PortraitRetouchPanel: View {
                             Divider()
                             makeupRow(session, .liner, "Eyeliner", \.liner)
                             Divider()
+                            makeupRow(session, .aegyo, "Aegyo-sal", \.aegyo, hasColor: false)
+                            Divider()
                             makeupRow(session, .brows, "Brow Tint", \.brows)
                             Divider()
                             makeupRow(session, .lenses, "Colored Lenses", \.lenses)
@@ -346,9 +414,18 @@ struct PortraitRetouchPanel: View {
                     .disabled(!built || !session.canEditLayers)
                 PanelTile(symbol: "trash", title: "Remove".localized, height: 36) { session.removeMakeup() }
                     .disabled(!built || !session.canEditLayers)
-                Button(built ? "Redo Makeup" : "Apply Makeup") { Task { await session.buildMakeup(makeup) } }
+                Button(built ? "Update Makeup" : "Apply Makeup") { Task { await session.buildMakeup(makeup, rebuild: false) } }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                    .help(built ? "Finds the faces again and adds the items switched on since. The layers already there keep the masks you painted."
+                          : "Finds the faces and puts the makeup on as layers you can still change")
+                if built {
+                    Button { Task { await session.buildMakeup(makeup, rebuild: true) } } label: { Image(systemName: "arrow.counterclockwise") }
+                        .buttonStyle(.bordered).controlSize(.large)
+                        .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                        .help("Rebuild from scratch: finds the faces again and replaces every item, masks you painted included")
+                        .accessibilityLabel("Rebuild from Scratch")
+                }
                 if session.isProjectBusy { ProgressView().controlSize(.small) }
             }
         }
@@ -356,7 +433,7 @@ struct PortraitRetouchPanel: View {
 
     /// One makeup item's row: on or off, its color, how strong, and the brush on its mask.
     private func makeupRow(_ session: EditorSession, _ part: MakeupPart, _ title: LocalizedStringKey,
-                           _ item: WritableKeyPath<MakeupOptions, MakeupItem>) -> some View {
+                           _ item: WritableKeyPath<MakeupOptions, MakeupItem>, hasColor: Bool = true) -> some View {
         let binding = Binding(get: { color(makeup[keyPath: item].color) },
                               set: { picked in pickColor(session) { makeup[keyPath: item].color = makeupColor(picked) } })
         return VStack(alignment: .leading, spacing: 4) {
@@ -364,7 +441,7 @@ struct PortraitRetouchPanel: View {
                 Toggle(title, isOn: Binding(get: { makeup[keyPath: item].isOn }, set: { makeup[keyPath: item].isOn = $0 }))
                     .toggleStyle(.checkbox).font(.callout.weight(.semibold))
                 Spacer(minLength: 0)
-                ColorPicker("", selection: binding, supportsOpacity: false).labelsHidden()
+                if hasColor { ColorPicker("", selection: binding, supportsOpacity: false).labelsHidden() }
                 Button { session.paintMakeup(part) } label: { Image(systemName: "paintbrush.pointed") }
                     .buttonStyle(.borderless).help("Paint this item’s mask: white adds, black (X) takes away")
                     .disabled(!session.hasMakeupPart(part))
@@ -549,11 +626,11 @@ struct PortraitRetouchPanel: View {
         Task { await batch.run(files: files, recipe: recipe, into: folder, format: format, workspace: workspace) }
     }
 
-    private func runAuto(_ session: EditorSession) {
+    private func runAuto(_ session: EditorSession, rebuild: Bool) {
         var options = auto
         if let held = guardedSmoothing, options.amounts[.smoothing] == held { options.amounts[.smoothing] = nil }
         Task {
-            guard await session.buildAutoPortrait(options) else { return }
+            guard await session.buildAutoPortrait(options, rebuild: rebuild) else { return }
             adoptHeldSmoothing()
         }
     }
@@ -684,7 +761,8 @@ struct PortraitRetouchPanel: View {
         let names = PortraitRetouchNames.self
         let built = [names.grayMark, names.smoothingMark, names.lightenMark, names.darkenMark].contains { session.retouchLayer(marked: $0) != nil }
         let liquifying = session.tool == .blur && session.blurMode == .liquify
-        return VStack(alignment: .leading, spacing: 12) {
+        // It scrolls, as the Auto and Pro pages do: its cards are taller together than the page.
+        return ScrollView { VStack(alignment: .leading, spacing: 12) {
             PanelCard("Brush", symbol: "paintbrush.pointed") {
                 if built {
                     HStack(spacing: 8) {
@@ -726,6 +804,37 @@ struct PortraitRetouchPanel: View {
                 .help("Finds the body and slims the waist, shoulders, arms and legs, lengthens the legs and shrinks the head with sliders")
                 .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
             }
+            PanelCard("Background Blur", symbol: "camera.aperture") {
+                let blurred = session.hasBackgroundBlur
+                HStack(spacing: 8) {
+                    Text("Strength").frame(width: 66, alignment: .leading)
+                    AppSlider(value: $blurAmount, in: 5...100, step: 1) { editing in
+                        // Worked out again when the slider is let go: its mask stays as it was painted.
+                        if !editing, blurred { Task { await session.buildBackgroundBlur(amount: blurAmount, usesDepth: blurUsesDepth, rebuild: false) } }
+                    }
+                    Text("\(Int(blurAmount.rounded()))").monospacedDigit().frame(width: 38, alignment: .trailing)
+                }
+                Toggle("Blur farther things more", isOn: $blurUsesDepth).toggleStyle(.checkbox)
+                    .help("Goes by the picture’s depth: what stands beside the person stays sharp. Uses a small depth model, downloaded the first time (about 2.6 MB); without it the whole background blurs alike")
+                HStack(spacing: 8) {
+                    Button { Task { await session.buildBackgroundBlur(amount: blurAmount, usesDepth: blurUsesDepth) } } label: {
+                        Label(blurred ? "Redo Background Blur" : "Blur Background", systemImage: "camera.aperture").frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                    .help("Keeps the person sharp and puts what’s behind them out of focus, as a layer with a mask you can paint")
+                    Button { session.paintBackgroundBlur() } label: { Image(systemName: "paintbrush.pointed") }
+                        .controlSize(.large).disabled(!blurred || !session.canEditLayers)
+                        .help("Paint the blur’s mask: white blurs, black (X) keeps sharp")
+                    Button { session.removeBackgroundBlur() } label: { Image(systemName: "trash") }
+                        .controlSize(.large).disabled(!blurred || !session.canEditLayers)
+                        .help("Remove the background blur")
+                }
+                if blurred, blurUsesDepth, blurReport.usedDepth == false {
+                    Text("The depth model wasn’t available, so the whole background is blurred alike.")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             PanelCard("Inspect", symbol: "eye") {
                 HStack(spacing: 8) {
                     PanelTile(symbol: "circle.righthalf.filled", title: "Black & White".localized, height: 46) {
@@ -738,6 +847,8 @@ struct PortraitRetouchPanel: View {
                 .disabled(session.retouchLayer(marked: names.inspectionMark) == nil || !session.canEditLayers)
             }
         }
+        .padding(.trailing, 4) }
+        .scrollIndicators(.automatic)
     }
 
     /// A look for the person and another for the background, each a Color Lookup layer behind its own mask.
@@ -1102,4 +1213,41 @@ enum PortraitPanelPage: String, CaseIterable {
 enum PortraitLookTarget: String, CaseIterable {
     case person = "Person", background = "Background"
     var title: String { rawValue.localized }
+}
+
+/// Held down, the canvas shows the photo without its retouch layers; let go, the retouch is back. Nothing in the project
+/// changes: no layer is hidden, and there is nothing to undo.
+private struct HoldToCompare: View {
+    let session: EditorSession
+    @State private var held = false
+
+    var body: some View {
+        Label(held ? "Showing Original" : "Hold to Compare", systemImage: "rectangle.lefthalf.inset.filled")
+            .font(.callout).frame(maxWidth: .infinity, minHeight: 28)
+            .background(held ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+            .opacity(session.canCompare || held ? 1 : 0.45)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !held, session.canCompare else { return }
+                    held = true
+                    session.beginCompare()
+                }
+                .onEnded { _ in
+                    held = false
+                    session.endCompare()
+                })
+            .onDisappear {
+                held = false
+                session.endCompare()
+            }
+            // Let go in another app, the release never arrives here.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                held = false
+                session.endCompare()
+            }
+            .help("Hold to see the photo without the retouch layers, or hold \\ over the canvas. Nothing in the project changes")
+            .accessibilityAddTraits(.isButton)
+    }
 }

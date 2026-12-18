@@ -263,6 +263,34 @@ private nonisolated struct Built: @unchecked Sendable {
 }
 
 extension EditorSession {
+    /// The layers a retouch made, by their marks: folders and the layers that stand by themselves. What the compare view
+    /// leaves out.
+    var retouchLayerIDs: Set<UUID> {
+        let marks = PortraitRetouchNames.allMarks
+        return Set((document?.layers ?? []).filter { layer in marks.contains { layer.name.hasPrefix($0) } }.map(\.id))
+    }
+
+    /// Whether there is a retouch to compare the photo with.
+    var canCompare: Bool { document?.layers.contains { layer in PortraitRetouchNames.allMarks.contains { layer.name.hasPrefix($0) } && layer.isVisible } ?? false }
+
+    /// Whether the canvas is showing the photo without its retouch.
+    var isComparing: Bool { document?.compareHidden.isEmpty == false }
+
+    /// Shows the picture without the retouch layers for as long as a key or a button is held: the canvas alone leaves
+    /// them out. No layer's own visibility changes, so there is no undo step and nothing to save.
+    func beginCompare() {
+        guard let document, document.compareHidden.isEmpty else { return }
+        let hidden = retouchLayerIDs
+        guard !hidden.isEmpty else { return }
+        self.document?.compareHidden = hidden
+    }
+
+    /// Back to the picture as it is.
+    func endCompare() {
+        guard document?.compareHidden.isEmpty == false else { return }
+        document?.compareHidden = []
+    }
+
     /// The layer a portrait retouch works from: the active layer when it holds pixels, otherwise the lowest one that does.
     var retouchPhotoLayer: ImageLayer? {
         let marks = PortraitRetouchNames.allMarks

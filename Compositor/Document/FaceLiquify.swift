@@ -32,8 +32,41 @@ nonisolated struct FaceLandmarks: Equatable, Sendable {
 /// One face's sliders, as Photoshop's Face-Aware Liquify has them, each −100…100: positive makes the eyes bigger,
 /// higher, wider, tilted up at their outer corners and farther apart; the nose higher and wider; a smile; the lips
 /// fuller, the mouth wider and taller; the forehead taller, the chin longer, the jaw and the face wider.
+/// One eye's own share of the eye sliders, added to what both eyes are given: for eyes that aren't a pair.
+nonisolated struct EyeOffsets: Equatable, Sendable {
+    var size = 0.0, height = 0.0, width = 0.0, tilt = 0.0
+}
+
+/// A named starting point for a face: a handful of the sliders set together.
+nonisolated struct FacePreset: Identifiable, Sendable {
+    var name: String
+    var adjustments: FaceAdjustments
+    var id: String { name }
+    var title: String { name.localized }
+
+    static let all: [FacePreset] = {
+        func make(_ name: String, _ set: (inout FaceAdjustments) -> Void) -> FacePreset {
+            var adjustments = FaceAdjustments()
+            set(&adjustments)
+            return FacePreset(name: name, adjustments: adjustments)
+        }
+        return [
+            make("Slim Face") { $0.faceWidth = -35; $0.jawline = -25 },
+            make("V Face") { $0.jawline = -45; $0.chinHeight = 20; $0.faceWidth = -20 },
+            make("Small Face") { $0.faceWidth = -30; $0.jawline = -30; $0.chinHeight = -20; $0.forehead = -15 },
+            make("Big Eyes") { $0.eyeSize = 35 },
+            make("Smile") { $0.smile = 40; $0.mouthWidth = 10 },
+            make("Slim Nose") { $0.noseWidth = -35 },
+            make("Sweet") { $0.eyeSize = 25; $0.smile = 25; $0.faceWidth = -20; $0.jawline = -20; $0.noseWidth = -15 },
+            make("Refined") { $0.eyeSize = 15; $0.noseWidth = -20; $0.faceWidth = -15; $0.jawline = -15; $0.chinHeight = 8 },
+        ]
+    }()
+}
+
 nonisolated struct FaceAdjustments: Equatable, Sendable {
     var eyeSize = 0.0, eyeHeight = 0.0, eyeWidth = 0.0, eyeTilt = 0.0, eyeDistance = 0.0
+    /// What the eye on the picture's left and the one on its right take on top of the four sliders above.
+    var leftEye = EyeOffsets(), rightEye = EyeOffsets()
     var noseHeight = 0.0, noseWidth = 0.0
     var smile = 0.0, upperLip = 0.0, lowerLip = 0.0, mouthWidth = 0.0, mouthHeight = 0.0
     var forehead = 0.0, chinHeight = 0.0, jawline = 0.0, faceWidth = 0.0
@@ -44,6 +77,10 @@ nonisolated struct FaceAdjustments: Equatable, Sendable {
         var result = self
         result.eyeSize = change(eyeSize); result.eyeHeight = change(eyeHeight); result.eyeWidth = change(eyeWidth)
         result.eyeTilt = change(eyeTilt); result.eyeDistance = change(eyeDistance)
+        for eye in [\FaceAdjustments.leftEye, \FaceAdjustments.rightEye] {
+            result[keyPath: eye] = EyeOffsets(size: change(self[keyPath: eye].size), height: change(self[keyPath: eye].height),
+                                              width: change(self[keyPath: eye].width), tilt: change(self[keyPath: eye].tilt))
+        }
         result.noseHeight = change(noseHeight); result.noseWidth = change(noseWidth)
         result.smile = change(smile); result.upperLip = change(upperLip); result.lowerLip = change(lowerLip)
         result.mouthWidth = change(mouthWidth); result.mouthHeight = change(mouthHeight)
@@ -202,23 +239,32 @@ nonisolated enum FaceLiquify {
 
         // Eyes: each one's own size, the pushes reaching a little past its corners and lids, and less far up toward the
         // brow, which a bigger or turned eye shouldn't drag along.
-        for (side, points) in [(-1.0, face.leftEye), (1.0, face.rightEye)] {
+        // The sliders' left eye is the one on the picture's left, whichever the landmarks call it.
+        let leftFirst = leftEye.x <= rightEye.x
+        for (side, points, own) in [(-1.0, face.leftEye, leftFirst ? a.leftEye : a.rightEye),
+                                    (1.0, face.rightEye, leftFirst ? a.rightEye : a.leftEye)] {
+            // Both eyes' share and this eye's own, together within a slider's range.
+            func both(_ shared: Double, _ own: Double) -> Double {
+                min(FaceAdjustments.range.upperBound, max(FaceAdjustments.range.lowerBound, shared + own))
+            }
+            let eyeSize = both(a.eyeSize, own.size), eyeHeight = both(a.eyeHeight, own.height)
+            let eyeWidth = both(a.eyeWidth, own.width), eyeTilt = both(a.eyeTilt, own.tilt)
             let eye = center(points)
             let along = extent(points, u)
             let width = max(along.high - along.low, 0.35 * span)
             let outward = u * side
             // Growing an eye goes further than shrinking it: with every eye slider down at once, shrinking as far
             // squeezed the lids almost flat.
-            if a.eyeSize != 0 {
-                let scale = amount(a.eyeSize) * (a.eyeSize > 0 ? 0.4 : 0.3)
+            if eyeSize != 0 {
+                let scale = amount(eyeSize) * (eyeSize > 0 ? 0.4 : 0.3)
                 push(eye, along: 1.1 * width, across: 0.7 * width, m: (scale, 0, 0, scale))
             }
-            if a.eyeHeight != 0 { push(eye, along: 1.4 * width, across: 1.1 * width, t: -v * (amount(a.eyeHeight) * 0.08 * span)) }
-            if a.eyeWidth != 0 { push(eye, along: 1.1 * width, across: 0.7 * width, m: stretch(u, amount(a.eyeWidth) * 0.25)) }
-            if a.eyeTilt != 0 {
+            if eyeHeight != 0 { push(eye, along: 1.4 * width, across: 1.1 * width, t: -v * (amount(eyeHeight) * 0.08 * span)) }
+            if eyeWidth != 0 { push(eye, along: 1.1 * width, across: 0.7 * width, m: stretch(u, amount(eyeWidth) * 0.25)) }
+            if eyeTilt != 0 {
                 // Turning the outer corner up, by up to about 14°: M = turn × (up outwardᵀ − outward upᵀ) sends
                 // `outward` to `up` (−v) and `up` to inward.
-                let turn = amount(a.eyeTilt) * 0.25
+                let turn = amount(eyeTilt) * 0.25
                 let up = -v
                 push(eye, along: 1.1 * width, across: 0.8 * width,
                      m: (turn * (up.x * outward.x - outward.x * up.x), turn * (up.x * outward.y - outward.x * up.y),
