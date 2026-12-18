@@ -63,7 +63,18 @@ struct ColorLookBrowser: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            CompositorSegmentedPicker("Look", selection: $category, options: ColorLookCategory.allCases) { Text($0.title) }
+            // The families side by side where they fit (in Chinese they do); otherwise a menu, rather than pushing the
+            // panel wider.
+            ViewThatFits(in: .horizontal) {
+                CompositorSegmentedPicker("Look", selection: $category, options: ColorLookCategory.allCases) { Text($0.title) }
+                Picker("Look", selection: $category) {
+                    ForEach(ColorLookCategory.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .labelsHidden().fixedSize()
+            }
+            // The same height for every family, two rows and a little of the third, so a family of more scrolls rather
+            // than resizing the panel.
+            ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), alignment: .leading, spacing: 10) {
                 if category == .imported {
                     ForEach(library) { entry in
@@ -86,6 +97,9 @@ struct ColorLookBrowser: View {
                     }
                 }
             }
+            .padding(.trailing, 2)
+            }
+            .frame(height: 206)
             if let importError {
                 Text(importError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }

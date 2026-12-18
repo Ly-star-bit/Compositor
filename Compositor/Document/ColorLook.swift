@@ -3,8 +3,9 @@ import Foundation
 
 /// Color Lookup's families of looks, in the order its panel shows them.
 nonisolated enum ColorLookCategory: String, CaseIterable, Sendable {
-    case skin = "Skin Tone", film = "Film", cinema = "Cinema", mono = "Black & White", imported = "Imported"
-    var title: String { rawValue.localized }
+    case skin = "Skin Tone", film = "Film", cinema = "Cinema", camera = "Camera", mono = "B&W", imported = "Imported"
+    /// Short, as six of them share a row.
+    var title: String { (self == .skin ? "Skin" : rawValue).localized }
 }
 
 /// A Color Lookup's settings (Photoshop's Color Lookup): a look, built in or imported from a .cube file, how strongly it
@@ -184,6 +185,68 @@ nonisolated enum ColorLook {
             $0.bands = [blue: Band(chroma: 0.8)]
             $0.shadowTint = Tint(hue: 30, amount: 0.01); $0.highlightTint = Tint(hue: 65, amount: 0.03)
             $0.protection = 40
+        },
+        // Camera: in the spirit of the color styles cameras build in, by what they do rather than whose they are.
+        make("Soft Slide", .camera) {
+            $0.brightness = 0.04; $0.contrast = -0.08; $0.highlights = -0.08; $0.saturation = 1.04; $0.vibrance = 0.1
+            $0.bands = [blue: Band(chroma: 1.08), green: Band(chroma: 1.05)]
+            $0.skin = Band(chroma: 0.95, lightness: 0.02); $0.protection = 70
+        },
+        make("Vivid Slide", .camera) {
+            $0.contrast = 0.2; $0.shadows = -0.05; $0.saturation = 1.22
+            $0.bands = [blue: Band(hue: 5, chroma: 1.12), green: Band(hue: -4, chroma: 1.15), magenta: Band(chroma: 1.1), red: Band(chroma: 1.05)]
+            $0.skin = Band(chroma: 0.92); $0.protection = 75
+        },
+        make("Documentary", .camera) {
+            $0.contrast = 0.15; $0.shadows = -0.08; $0.highlights = -0.04; $0.saturation = 0.74
+            $0.bands = [blue: Band(hue: -12, chroma: 0.78), green: Band(hue: -8, chroma: 0.72), red: Band(hue: 4, chroma: 0.88),
+                        yellow: Band(chroma: 0.82)]
+            $0.shadowTint = Tint(hue: 200, amount: 0.01); $0.highlightTint = Tint(hue: 75, amount: 0.008)
+            $0.skin = Band(chroma: 0.9); $0.protection = 50
+        },
+        make("Street Negative", .camera) {
+            $0.contrast = 0.22; $0.shadows = -0.05; $0.saturation = 0.86
+            $0.bands = [green: Band(hue: 15, chroma: 0.8), red: Band(hue: -4, chroma: 1.1), yellow: Band(chroma: 0.85),
+                        blue: Band(hue: -10, chroma: 0.9)]
+            $0.shadowTint = Tint(hue: 175, amount: 0.03); $0.highlightTint = Tint(hue: 350, amount: 0.012)
+            $0.skin = Band(hue: -2, chroma: 0.92); $0.protection = 45
+        },
+        make("Amber Negative", .camera) {
+            $0.temperature = 0.1; $0.contrast = 0.05; $0.shadows = 0.06; $0.fade = 0.02
+            $0.bands = [red: Band(chroma: 1.05), blue: Band(chroma: 0.85)]
+            $0.highlightTint = Tint(hue: 70, amount: 0.035)
+            $0.protection = 40
+        },
+        make("Flat Cinema", .camera) {
+            $0.contrast = -0.25; $0.fade = 0.03; $0.rolloff = 0.04; $0.saturation = 0.7
+            $0.bands = [green: Band(hue: 12, chroma: 0.7), orange: Band(chroma: 0.9)]
+            $0.shadowTint = Tint(hue: 200, amount: 0.02)
+            $0.protection = 60
+        },
+        make("Cool Film", .camera) {
+            $0.temperature = -0.04; $0.contrast = 0.12; $0.saturation = 0.8
+            $0.bands = [green: Band(hue: 8, chroma: 0.75), yellow: Band(chroma: 0.85)]
+            $0.shadowTint = Tint(hue: 205, amount: 0.03); $0.highlightTint = Tint(hue: 75, amount: 0.012)
+            $0.protection = 55
+        },
+        make("Instant", .camera) {
+            $0.temperature = 0.06; $0.contrast = -0.1; $0.highlights = -0.05; $0.fade = 0.07; $0.saturation = 0.85
+            $0.shadowTint = Tint(hue: 260, amount: 0.01); $0.highlightTint = Tint(hue: 80, amount: 0.01)
+            $0.protection = 50
+        },
+        make("Soft High-Key", .camera) {
+            $0.temperature = -0.03; $0.tint = 0.02; $0.brightness = 0.25; $0.contrast = -0.15; $0.shadows = 0.08; $0.rolloff = 0.02
+            $0.saturation = 0.9
+            $0.skin = Band(chroma: 0.9, lightness: 0.03); $0.protection = 70
+        },
+        make("Vintage Classic", .camera) {
+            $0.temperature = 0.05; $0.contrast = 0.08; $0.fade = 0.05; $0.saturation = 0.8
+            $0.bands = [green: Band(hue: 5, chroma: 0.75)]
+            $0.shadowTint = Tint(hue: 120, amount: 0.012); $0.highlightTint = Tint(hue: 70, amount: 0.02)
+            $0.protection = 50
+        },
+        make("Deep Mono", .camera) {
+            $0.mono = SIMD3(0.4, 0.5, 0.1); $0.contrast = 0.35; $0.shadows = -0.08; $0.highlights = 0.03
         },
         // Black and white.
         make("Fine Art B&W", .mono) {

@@ -1517,7 +1517,7 @@
 "Shows or hides the color view: even skin shows gray, redness red, a cast under the eyes blue" = "显示或隐藏颜色视图：均匀的皮肤显示为灰色，泛红处显示为红色，眼下色偏显示为蓝色";
 "Shrink the mask to drop the rim of background color around the subject, or grow it" = "收缩蒙版以去除主体周围的背景色边缘，或扩大蒙版";
 "Size" = "大小";
-"Skin" = "皮肤";
+"Skin" = "肤色";
 "Skin Smoothing" = "磨皮";
 "Skin Smoothing · paint white where to smooth" = "磨皮 · 黑蒙版涂白处磨皮";
 "Skip This Version" = "跳过此版本";
@@ -1904,7 +1904,6 @@
 "New Color Lookup Adjustment" = "新建颜色查找调整";
 "Look" = "风格";
 "Looks" = "风格";
-"Skin Tone" = "肤色";
 "Film" = "胶片";
 "Cinema" = "电影";
 "Imported" = "导入";
@@ -1947,3 +1946,16 @@
 "High Contrast B&W" = "高反差黑白";
 "Silver Tone" = "银调黑白";
 "Warm Tone B&W" = "暖调黑白";
+"Camera" = "相机";
+"Soft Slide" = "柔和正片";
+"Vivid Slide" = "浓郁正片";
+"Documentary" = "纪实正片";
+"Street Negative" = "街拍负片";
+"Amber Negative" = "琥珀负片";
+"Flat Cinema" = "电影低反差";
+"Cool Film" = "冷调胶片";
+"Instant" = "拍立得";
+"Soft High-Key" = "柔光高调";
+"Vintage Classic" = "复古经典";
+"Deep Mono" = "浓郁黑白";
+"B&W" = "黑白";
