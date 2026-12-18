@@ -13,13 +13,19 @@ nonisolated struct FaceLandmarks: Equatable, Sendable {
     var outerLips: [CGPoint]
     /// The jaw's line, from one side of the face round the chin to the other.
     var contour: [CGPoint]
+    /// The opening between the lips, empty when Vision finds none.
+    var innerLips: [CGPoint] = []
+    var leftPupil: CGPoint? = nil
+    var rightPupil: CGPoint? = nil
 
     /// The same face in an image `factor` times the size, as a filter's preview is of its layer.
     func scaled(by factor: CGFloat) -> FaceLandmarks {
         func scale(_ points: [CGPoint]) -> [CGPoint] { points.map { CGPoint(x: $0.x * factor, y: $0.y * factor) } }
         return FaceLandmarks(bounds: bounds.applying(CGAffineTransform(scaleX: factor, y: factor)),
                              leftEye: scale(leftEye), rightEye: scale(rightEye), leftBrow: scale(leftBrow),
-                             rightBrow: scale(rightBrow), nose: scale(nose), outerLips: scale(outerLips), contour: scale(contour))
+                             rightBrow: scale(rightBrow), nose: scale(nose), outerLips: scale(outerLips), contour: scale(contour),
+                             innerLips: scale(innerLips), leftPupil: leftPupil.map { CGPoint(x: $0.x * factor, y: $0.y * factor) },
+                             rightPupil: rightPupil.map { CGPoint(x: $0.x * factor, y: $0.y * factor) })
     }
 }
 
@@ -120,13 +126,15 @@ nonisolated enum FaceLiquify {
             let nose = points(marks.nose), lips = points(marks.outerLips), contour = points(marks.faceContour)
             guard !leftEye.isEmpty, !rightEye.isEmpty, !nose.isEmpty, !lips.isEmpty else { continue }
             // Named by the side of the picture they're on, whichever way the face turns.
-            if mean(leftEye).x > mean(rightEye).x { swap(&leftEye, &rightEye) }
+            var leftPupil = points(marks.leftPupil).first, rightPupil = points(marks.rightPupil).first
+            if mean(leftEye).x > mean(rightEye).x { swap(&leftEye, &rightEye); swap(&leftPupil, &rightPupil) }
             if !leftBrow.isEmpty, !rightBrow.isEmpty, mean(leftBrow).x > mean(rightBrow).x { swap(&leftBrow, &rightBrow) }
             let box = observation.boundingBox
             let bounds = CGRect(x: box.minX * CGFloat(image.width), y: (1 - box.maxY) * CGFloat(image.height),
                                 width: box.width * CGFloat(image.width), height: box.height * CGFloat(image.height))
             faces.append(FaceLandmarks(bounds: bounds, leftEye: leftEye, rightEye: rightEye, leftBrow: leftBrow, rightBrow: rightBrow,
-                                       nose: nose, outerLips: lips, contour: contour))
+                                       nose: nose, outerLips: lips, contour: contour,
+                                       innerLips: points(marks.innerLips), leftPupil: leftPupil, rightPupil: rightPupil))
         }
         return faces.sorted { $0.bounds.midX < $1.bounds.midX }
     }
@@ -310,7 +318,11 @@ nonisolated enum FaceLiquify {
     /// selection, its coverage in the image's pixels (a byte each, rows top-down), which holds back what's outside it,
     /// a soft edge partly, as Liquify does. 8- and 16-bit and HDR pixels are each warped as they are.
     static func apply(_ settings: FaceLiquifySettings, faces: [FaceLandmarks], to image: CGImage, freedom: [UInt8]? = nil) throws -> CGImage {
-        let primitives = primitives(settings, faces: faces)
+        try warp(primitives(settings, faces: faces), image: image, freedom: freedom)
+    }
+
+    /// `image` moved by `primitives`, as `apply` does for a face's: shared with Body Liquify.
+    static func warp(_ primitives: [warp_primitive], image: CGImage, freedom: [UInt8]? = nil) throws -> CGImage {
         let width = image.width, height = image.height
         guard !primitives.isEmpty, width >= 2, height >= 2 else { return image }
         let region = reach(of: primitives).intersection(CGRect(x: 0, y: 0, width: width, height: height))

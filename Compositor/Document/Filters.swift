@@ -23,6 +23,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     case rimLight = "Rim Light"
     case lensCorrection = "Lens Correction"
     case faceLiquify = "Face-Aware Liquify"
+    case bodyLiquify = "Body Liquify"
     case cameraRaw = "Camera Raw Filter"
     case removeBackground = "Remove Background"
     case contentAwareFill = "Content-Aware Fill"
@@ -41,7 +42,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     /// 16-bit pixels, rather than three times through `DeepLayer.run`.
     var runsAtSixteenBits: Bool {
         self == .gaussianBlur || self == .motionBlur || self == .progressiveBlur || self == .bloomGlow || self == .lensEffects
-            || self == .sharpen || self == .rimLight || self == .volumetricLight || self == .faceLiquify
+            || self == .sharpen || self == .rimLight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
     }
     /// Filters whose output channels each depend on all three input channels (Camera Raw's color, and the ones that work
     /// from brightness), which a 16-bit layer runs the slower, channel-by-channel way (`DeepLayer.run`).
@@ -169,6 +170,8 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     var shiftEdge: Double = 0
     /// Face-Aware Liquify: each face's sliders. The faces themselves are found as the panel opens (`FilterEdit.faces`).
     var faceLiquify = FaceLiquifySettings()
+    /// Body Liquify's sliders, for every body found as the panel opens (`FilterEdit.bodies`).
+    var bodyLiquify = BodyAdjustments()
     var normalized: Self {
         func clamp(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
             value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
@@ -218,6 +221,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
         result.volumetric = volumetric.normalized
         result.cameraRaw = cameraRaw.normalized
         result.faceLiquify = faceLiquify.normalized
+        result.bodyLiquify = bodyLiquify.normalized
         return result
     }
 }
@@ -252,6 +256,8 @@ nonisolated struct FilterJob: @unchecked Sendable {
     var sixteenBit = false
     /// Face-Aware Liquify: the faces, in the layer's own pixels (`scale` takes them into `image`'s).
     var faces: [FaceLandmarks] = []
+    /// Body Liquify: the bodies, in the layer's own pixels (`scale` takes them into `image`'s).
+    var bodies: [BodyPose] = []
     /// Camera Raw's Option-drag clipping view. Preview only; committing leaves this nil.
     var cameraRawClipping: CameraRawClipping? = nil
     /// Persistent histogram clipping indicators. Preview only; committing leaves these off.
@@ -373,6 +379,12 @@ nonisolated enum PixelFilter {
                 try FaceLiquify.freedom($0, width: job.image.width, height: job.image.height, pixelToDocument: job.mapping)
             }
             return try FaceLiquify.apply(settings.faceLiquify, faces: job.faces.map { $0.scaled(by: job.scale) }, to: job.image,
+                                         freedom: freedom)
+        case .bodyLiquify:
+            let freedom = try job.selection.map {
+                try FaceLiquify.freedom($0, width: job.image.width, height: job.image.height, pixelToDocument: job.mapping)
+            }
+            return try BodyLiquify.apply(settings.bodyLiquify, bodies: job.bodies.map { $0.scaled(by: job.scale) }, to: job.image,
                                          freedom: freedom)
         case .curves: image = try settings.curves.apply(job.image)
         case .exposure: image = try settings.exposure.apply(job.image)
@@ -628,6 +640,8 @@ final class FilterEdit {
     /// Face-Aware Liquify: the faces found as the panel opened, in the layer's pixels, which the preview and OK both
     /// reshape, so OK makes what the preview showed.
     var faces: [FaceLandmarks] = []
+    /// Body Liquify: the bodies found as the panel opened, in the layer's pixels.
+    var bodies: [BodyPose] = []
     /// Camera Raw panel eyes. Off drops that group's amounts from the preview and from OK, without clearing the sliders.
     var showsCameraRawLight = true
     var showsCameraRawColor = true
@@ -856,6 +870,7 @@ final class FilterEdit {
         job.canvas = canvas
         job.canvasSides = canvasSides
         job.faces = faces
+        job.bodies = bodies
         job.cameraRawClipping = cameraRawClipping
         job.showsShadowClipping = showsShadowClipping
         job.showsHighlightClipping = showsHighlightClipping
@@ -910,6 +925,20 @@ extension EditorSession {
                 }
                 settings.faceLiquify = repeating ? settings.faceLiquify.fitted(to: faces.count) : FaceLiquifySettings(faces: faces.count)
             }
+            // Body Liquify finds the bodies first, as Face-Aware Liquify the faces.
+            var bodies: [BodyPose] = []
+            if kind == .bodyLiquify {
+                guard !isMaskSelected else {
+                    brushError = String(localized: "Body Liquify reshapes a layer’s pixels, not its mask.")
+                    return
+                }
+                if let image = layer.asset?.image { bodies = try BodyLiquify.detect(in: image) }
+                guard !bodies.isEmpty else {
+                    brushError = String(localized: "No body found on this layer. Select the photo’s layer: the person should show at least their shoulders or hips clearly.")
+                    return
+                }
+                if !repeating { settings.bodyLiquify = BodyAdjustments() }
+            }
             // Progressive Blur starts sharp at the top of the layer's visible part, blurring to its foot; Last Filter
             // keeps the line it had.
             if kind == .progressiveBlur, !repeating {
@@ -947,6 +976,7 @@ extension EditorSession {
                                       growingTo: area, canvas: document.size)
             if fillsCanvas { edit.canvas = canvas }
             edit.faces = faces
+            edit.bodies = bodies
             edit.startedEmpty = startedEmpty
             edit.repeating = repeating
             filterEdit = edit
@@ -1010,14 +1040,17 @@ extension EditorSession {
     }
 
     /// Face-Aware Liquify: the face clicked on the canvas (document coordinates) becomes the one the sliders change.
-    func selectFace(at point: CGPoint) {
-        guard let edit = filterEdit, edit.kind == .faceLiquify, !edit.committing,
-              let index = FaceLiquify.face(at: point.applying(edit.mapping.inverted()), in: edit.faces),
-              index != edit.settings.faceLiquify.selected else { return }
+    /// Whether a face outlined on the canvas was there to click: with the overlay hidden, or away from every face, the
+    /// click is left to the tool.
+    @discardableResult func selectFace(at point: CGPoint) -> Bool {
+        guard let edit = filterEdit, edit.kind == .faceLiquify, !edit.committing, edit.showsFaceOverlay,
+              let index = FaceLiquify.face(at: point.applying(edit.mapping.inverted()), in: edit.faces) else { return false }
+        guard index != edit.settings.faceLiquify.selected else { return true }
         var settings = edit.settings
         settings.faceLiquify.selected = index
         updateFilter(settings, preview: edit.preview)
         brushRevision += 1
+        return true
     }
 
     /// Volumetric Light's light, clicked or dragged on the canvas (document coordinates).
@@ -1239,6 +1272,7 @@ extension EditorSession {
         job.canvas = edit.canvas
         job.canvasSides = edit.canvasSides
         job.faces = edit.faces
+        job.bodies = edit.bodies
         let cached = edit.kind.isAutomatic && edit.preparedSettings == edit.settings ? edit.preparedPreview : nil
         do {
             let grown = keepsOutline ? nil : edit.grownTransform

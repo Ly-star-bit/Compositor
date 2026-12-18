@@ -203,13 +203,16 @@ import Testing
         #expect(zip(read.table.values, table.values).allSatisfy { abs($0 - $1) < 2e-6 })
     }
 
-    /// An imported .cube goes into the library under its title, a number added when that's taken, and shows among the
-    /// thumbnails beside every built-in look; one that isn't a table stays out.
+    /// An imported .cube goes into the library under its file's name (not its title, which a pack's tables often share),
+    /// a number added when that's taken, and shows among the thumbnails beside every built-in look; one that isn't a
+    /// table stays out.
     @Test func libraryKeepsImportedTables() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Looks-\(UUID())", isDirectory: true)
-        let source = FileManager.default.temporaryDirectory.appendingPathComponent("source-\(UUID()).cube")
-        defer { try? FileManager.default.removeItem(at: folder); try? FileManager.default.removeItem(at: source) }
-        try Data("TITLE \"Soft/Warm\"\nLUT_1D_SIZE 2\n0 0 0\n1 0.9 0.8\n".utf8).write(to: source)
+        let sources = FileManager.default.temporaryDirectory.appendingPathComponent("Sources-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        let source = sources.appendingPathComponent("Soft:Warm.cube")
+        defer { try? FileManager.default.removeItem(at: folder); try? FileManager.default.removeItem(at: sources) }
+        try Data("TITLE \"Pack\"\nLUT_1D_SIZE 2\n0 0 0\n1 0.9 0.8\n".utf8).write(to: source)
         let first = try ColorLookLibrary.add(source, to: folder), second = try ColorLookLibrary.add(source, to: folder)
         #expect(first.entry.name == "Soft-Warm" && second.entry.name == "Soft-Warm 2")
         #expect(ColorLookLibrary.entries(in: folder).map(\.name) == ["Soft-Warm", "Soft-Warm 2"])
@@ -388,6 +391,102 @@ import Testing
         for o in stride(from: 0, to: after.count, by: 4 * 37) {
             #expect(abs(Int(after[o]) - Int(after[o + 1])) <= 2 && abs(Int(after[o + 1]) - Int(after[o + 2])) <= 2)
         }
+    }
+
+    /// Strength only blends toward the full look, exactly as working the look out at that strength would.
+    @Test func strengthBlendsTowardTheFullLook() throws {
+        var full = look("Teal & Orange")
+        full.amount = 100
+        var partly = full
+        partly.amount = 37
+        let n = ColorLook.dimension
+        let whole = try #require(ColorLook.cube(full)), some = try #require(ColorLook.cube(partly))
+        let recipe = try #require(ColorLook.recipe(full.look))
+        whole.withUnsafeBytes { wholeRaw in some.withUnsafeBytes { someRaw in
+            let a = wholeRaw.assumingMemoryBound(to: Float.self), b = someRaw.assumingMemoryBound(to: Float.self)
+            for (r, g, bl) in [(0, 0, 0), (5, 17, 30), (32, 32, 32), (20, 11, 4)] {
+                let i = ((bl * n + g) * n + r) * 4
+                let color = SIMD3(Double(r), Double(g), Double(bl)) / Double(n - 1)
+                let looked = ColorLook.render(color, recipe, protection: full.skinProtection / 100)
+                let expected = color + (looked - color) * 0.37
+                #expect(b[i] == Float(expected.x) && b[i + 1] == Float(expected.y) && b[i + 2] == Float(expected.z))
+                #expect(a[i] == Float(color.x + (looked.x - color.x)))
+            }
+        } }
+    }
+
+    /// Through automation, an imported look keeps its table while it's that look; Color Lookup settings on another kind
+    /// of adjustment are refused, rather than making the project fail to save.
+    @Test func automationKeepsTheTableAndTheKind() throws {
+        let n = ColorLook.dimension
+        let table = try #require(ColorLookTable(values: [Float](repeating: 0.5, count: n * n * n * 3)))
+        var old = LayerAdjustment(kind: .colorLookup)
+        old.colorLook.look = ColorLook.importedID
+        old.colorLook.importedName = "Pack"
+        old.colorLook.table = table
+        let weaker = try EditorAutomation.mergedAdjustment(old, with: ["colorLookSettings": ["amount": 50.0]])
+        #expect(weaker.colorLook.amount == 50 && weaker.colorLook.table == table && !weaker.colorLook.isIdentity)
+        let builtIn = try EditorAutomation.mergedAdjustment(old, with: ["colorLookSettings": ["look": "Warm Film"]])
+        #expect(builtIn.colorLook.table == nil)
+        #expect(throws: (any Error).self) {
+            try EditorAutomation.mergedAdjustment(LayerAdjustment(kind: .curves),
+                                                  with: ["colorLookSettings": ["look": "Warm Film", "amount": 50.0, "skinProtection": 60.0]])
+        }
+    }
+
+    /// Over an Auto Portrait and makeup already on the photo, the looks go above them: their layers are made from the
+    /// ungraded photo, and would cover the look on the skin.
+    @Test func portraitLooksGoAboveAutoPortraitAndMakeup() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 60, height: 40)
+        let photo = try pattern(60, 40)
+        session.insert(ImportedImage(image: photo, thumbnail: photo, name: "Photo"))
+        let photoID = try #require(session.activeLayerID)
+        let names = PortraitRetouchNames.self
+        for mark in [names.autoMark, names.makeupMark] {
+            var layers = try #require(session.document?.layers)
+            let at = try #require(layers.firstIndex { $0.id == photoID })
+            var folder = ImageLayer(name: mark + " Folder", blankSize: CGSize(width: 60, height: 40))
+            folder.isGroup = true
+            folder.parentID = layers[at].parentID
+            var inside = ImageLayer(name: "Part", blankSize: CGSize(width: 60, height: 40))
+            inside.parentID = folder.id
+            layers.insert(contentsOf: [folder, inside], at: at + 1)
+            session.document?.layers = layers
+        }
+        session.activeLayerID = photoID
+        let everyone = try #require(LayerMask.solid(revealing: true)?.asset.image)
+        await session.applyPortraitLooks(person: look("Warm Film"), background: nil, findPerson: { _ in everyone })
+        #expect(session.brushError == nil)
+        let layers = try #require(session.document?.layers)
+        let looks = try #require(layers.firstIndex { $0.isGroup && $0.name.hasPrefix(names.looksMark) })
+        for mark in [names.autoMark, names.makeupMark] {
+            let folder = try #require(layers.first { $0.isGroup && $0.name.hasPrefix(mark) })
+            #expect(looks > layers.lastIndex { $0.id == folder.id || $0.parentID == folder.id }!)
+        }
+    }
+
+    /// Once applied, a part takes a new look, or a slider's change, at once, as one undo step; a part without a layer
+    /// waits for Apply.
+    @Test func appliedLooksChangeAtOnce() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 60, height: 40)
+        let photo = try pattern(60, 40)
+        session.insert(ImportedImage(image: photo, thumbnail: photo, name: "Photo"))
+        let everyone = try #require(LayerMask.solid(revealing: true)?.asset.image)
+        await session.applyPortraitLooks(person: look("Warm Film"), background: nil, findPerson: { _ in everyone })
+        let names = PortraitRetouchNames.self
+        let person = try #require(session.document?.layers.first { $0.name.hasPrefix(names.personLookMark) })
+        var teal = look("Teal & Orange")
+        teal.amount = 60
+        session.setPortraitLook(teal, person: true)
+        let changed = try #require(session.document?.layers.first { $0.id == person.id })
+        #expect(changed.adjustment?.colorLook == teal && changed.mask == person.mask && changed.name != person.name)
+        let count = session.document?.layers.count
+        session.setPortraitLook(look("Muted Gray"), person: false)
+        #expect(session.document?.layers.count == count, "no background layer to change, and none made")
+        session.undo()
+        #expect(session.document?.layers.first { $0.id == person.id }?.adjustment?.colorLook == look("Warm Film"))
     }
 
     /// An imported look whose table isn't there changes nothing, and saves.

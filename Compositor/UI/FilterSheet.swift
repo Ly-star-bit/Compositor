@@ -223,6 +223,8 @@ struct FilterSheet: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .faceLiquify:
                 faceLiquifyControls
+            case .bodyLiquify:
+                bodyLiquifyControls
             }
             // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
             if session.adjustmentOriginal == nil {
@@ -574,6 +576,16 @@ struct FilterSheet: View {
     /// The setting put back to its filter's default, as a double-click on a colored slider does.
     /// Face-Aware Liquify's sliders for the face chosen, Photoshop's, one group at a time: all sixteen in a column ran
     /// past the bottom of a laptop's screen. The groups lie one over another, so changing group doesn't resize the panel.
+    /// Body Liquify's six sliders: positive slims or lengthens, negative the other way.
+    private var bodyLiquifyControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(BodyLiquifySliders.all, id: \.key) { slider in
+                control(slider.title, slider.key, range: BodyAdjustments.range, unit: "", decimals: 0, logarithmic: false, track: .plain)
+            }
+            Button("Reset") { update { $0.bodyLiquify = BodyAdjustments() } }.disabled(settings.bodyLiquify.isNeutral)
+        }
+    }
+
     private var faceLiquifyControls: some View {
         let count = settings.faceLiquify.faces.count
         return VStack(alignment: .leading, spacing: 12) {
@@ -773,4 +785,11 @@ enum FaceLiquifyGroup: String, CaseIterable {
                           ("Jawline", \.faceLiquify.current.jawline), ("Face Width", \.faceLiquify.current.faceWidth)]
         }
     }
+}
+
+/// Body Liquify's sliders.
+enum BodyLiquifySliders {
+    static let all: [(title: LocalizedStringResource, key: WritableKeyPath<FilterSettings, Double>)] = [
+        ("Waist", \.bodyLiquify.waist), ("Shoulders", \.bodyLiquify.shoulders), ("Arms", \.bodyLiquify.arms),
+        ("Legs", \.bodyLiquify.legs), ("Leg Length", \.bodyLiquify.legLength), ("Head Size", \.bodyLiquify.headSize)]
 }

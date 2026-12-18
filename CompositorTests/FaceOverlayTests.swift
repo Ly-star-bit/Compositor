@@ -39,6 +39,29 @@ import Testing
         #expect(FaceLiquify.face(at: CGPoint(x: 600, y: 1200), in: [left, right]) == nil)
     }
 
+    /// On the canvas, only a click on an outlined face is the panel's: away from every face, or with the overlay hidden,
+    /// it's left to the tool (the Hand, the Zoom), as it was before the overlay.
+    @Test func canvasClickTakesOnlyAnOutlinedFace() throws {
+        let session = EditorSession()
+        session.createDocument(width: 1200, height: 800)
+        let blank = try #require(try BrushRaster.context(width: 1200, height: 800, mask: false).makeImage())
+        session.insert(ImportedImage(image: blank, thumbnail: blank, name: "Photo"))
+        let layer = try #require(session.activeLayer)
+        var settings = FilterSettings()
+        settings.faceLiquify = FaceLiquifySettings(faces: 2)
+        let edit = try FilterEdit(kind: .faceLiquify, layer: layer, selection: nil, settings: settings)
+        edit.faces = [FaceLiquifyTests.face(center: CGPoint(x: 300, y: 300)), FaceLiquifyTests.face(center: CGPoint(x: 900, y: 320))]
+        session.filterEdit = edit
+        #expect(session.selectFace(at: CGPoint(x: 880, y: 360)))
+        #expect(session.filterEdit?.settings.faceLiquify.selected == 1)
+        #expect(session.selectFace(at: CGPoint(x: 880, y: 360)), "the face already chosen is still a face")
+        #expect(!session.selectFace(at: CGPoint(x: 600, y: 780)), "no face there")
+        edit.showsFaceOverlay = false
+        #expect(!session.selectFace(at: CGPoint(x: 310, y: 350)), "nothing outlined to click")
+        #expect(session.filterEdit?.settings.faceLiquify.selected == 1)
+        session.filterEdit = nil
+    }
+
     /// The overlay draws the chosen face bright and the others faint, where the faces are.
     @Test func overlayDrawsOverTheFaces() throws {
         let left = FaceLiquifyTests.face(center: CGPoint(x: 300, y: 300)), right = FaceLiquifyTests.face(center: CGPoint(x: 900, y: 320))

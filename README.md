@@ -68,8 +68,13 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 
 ### Portrait retouching
 - The Portrait Retouch panel (Retouch menu) sets up a retouch in one click, as ordinary layers to go on working on: frequency separation (Linear Light, rebuilding the photo to within a level, 16-bit for a 16-bit photo), skin smoothing behind a black mask to brush in, a neutral gray layer for dodge and burn, dual curves, and hidden black-and-white and color inspection views tuned to the face. Everyday and Studio presets; radii sized from the face Vision finds
-- One-click brush set-ups for dodge and burn, skin smoothing and the dual curves, and Liquify's tools, which also open under their own button in the tool rail
+- Auto Portrait (the panel's Auto page): one click finds each face, small ones in a full-length shot too, and adds a folder of layers, each behind its own mask: skin smoothing, blemish removal that leaves moles, even tone, glow, eye whites, irises, under-eyes, teeth and lips, and optionally brows, contouring, catch lights, a soft relight, de-shine, pores and wrinkles. One strength slider that needs no recalculation, three styles, and smoothing held back before the skin loses its texture
+- The Pro page tunes each of those layers on its own, as you drag: its amount and its own settings, with a brush button for painting its mask
+- Makeup: six looks, and lipstick (matte, satin or gloss), blush, eye shadow, eyeliner, brow tint, colored lenses and hair color, each a color layer behind its own mask that keeps the skin's own texture
+- Recipes keep a whole look (body, Auto Portrait, makeup) as a JSON file to apply again, and Batch retouches a set of photos with one into new files, noting shut eyes, soft focus and blown highlights
+- One-click brush set-ups for dodge and burn, skin smoothing and the dual curves, and Liquify's tools, which have a button of their own in the tool rail and lay out in the options bar
 - Face-Aware Liquify (Filter menu, beside Liquify, and in Liquify's options bar): Vision finds each face, outlined over the picture as Photoshop's are and following the sliders, a click on one choosing it; and sixteen sliders, Photoshop's, reshape its eyes, nose, mouth and face shape without a brush. Sized from the face's own landmarks, so they fit a face of any size turned any way; each face has its own settings; 16-bit and HDR layers are reshaped at their own depth; with a selection, what's outside it holds still
+- Body Liquify (Filter menu, and the panel's Tools page): Vision finds the body's joints, and six sliders slim the waist, shoulders, arms and legs, lengthen the legs and shrink the head, without a brush
 - Layers are named as the compositor-retouch skill names its own, by the emoji they begin with, so each recognizes what the other made
 
 ### AI

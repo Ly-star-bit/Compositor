@@ -192,6 +192,18 @@ final class EditorAutomation {
             guard workspace.tabs.contains(where: { $0.id == id }) else { throw Failure("Project tab was not found.") }
             workspace.select(id)
             return project(workspace.current)
+        case "list_portrait_recipes":
+            let store = PortraitRecipeStore.shared
+            return ["recipes": store.all.map { ["name": $0.name, "summary": $0.summary, "built_in": store.isBuiltIn($0)] as [String: Any] }]
+        case "get_portrait_recipe":
+            guard let name = args["name"] as? String, let recipe = PortraitRecipeStore.shared.recipe(named: name) else {
+                throw Failure("No recipe has that name. Call list_portrait_recipes.")
+            }
+            return ["recipe": try Self.json(recipe)]
+        case "save_portrait_recipe":
+            let recipe = try Self.decode(PortraitRecipe.self, from: args["recipe"])
+            do { try PortraitRecipeStore.shared.save(recipe) } catch { throw Failure(error.localizedDescription) }
+            return ["saved": recipe.name]
         default:
             break
         }
@@ -283,6 +295,27 @@ final class EditorAutomation {
             let waiting = !session.canEditLayers || NSApp.modalWindow != nil || workspace.window?.attachedSheet != nil
             if waiting { NSApp.activate() }
             return ["started": true, "command": command.title, "waiting_for_person": waiting]
+        case "portrait_auto", "portrait_makeup", "portrait_body", "apply_portrait_recipe":
+            var recipe = PortraitRecipe(name: action)
+            switch action {
+            case "portrait_auto": recipe.auto = try Self.decode(AutoRecipe.self, from: args["settings"] ?? [String: Any]())
+            case "portrait_makeup": recipe.makeup = try Self.decode(MakeupRecipe.self, from: args["settings"] ?? [String: Any]())
+            case "portrait_body":
+                recipe.body = try Self.decode(BodyRecipe.self, from: args["settings"])
+                guard recipe.body?.adjustments.isNeutral == false else { throw Failure("Give at least one body setting other than 0.") }
+            default:
+                if let name = args["name"] as? String {
+                    guard let found = PortraitRecipeStore.shared.recipe(named: name) else {
+                        throw Failure("No recipe has that name. Call list_portrait_recipes.")
+                    }
+                    recipe = found
+                } else if args["recipe"] != nil {
+                    recipe = try Self.decode(PortraitRecipe.self, from: args["recipe"])
+                } else { throw Failure("Pass the name of a recipe, or a recipe object.") }
+                guard !recipe.isEmpty else { throw Failure("That recipe does nothing.") }
+            }
+            guard session.retouchPhotoLayer != nil else { throw Failure("This project has no photo layer to retouch. Import the photo first.") }
+            guard await session.applyPortraitRecipe(recipe) else { throw Failure(session.brushError ?? "The retouch couldn’t be applied.") }
         case "select_layer", "edit_layer", "delete_layer", "duplicate_layer", "move_layer":
             let id = try identifier(args, "layer_id")
             guard let target = document.layers.first(where: { $0.id == id }) else { throw Failure("Layer was not found.") }
@@ -410,6 +443,20 @@ final class EditorAutomation {
         } else {
             await session.importImages([input])
         }
+    }
+
+    /// `value` (an object read from JSON) as a `T`; fields it leaves out keep their defaults.
+    static func decode<T: Decodable>(_ type: T.Type, from value: Any?) throws -> T {
+        guard let value, JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value),
+              let decoded = try? JSONDecoder().decode(type, from: data) else {
+            throw Failure("The settings aren’t in the expected form. See the portrait tools’ descriptions.")
+        }
+        return decoded
+    }
+
+    static func json<T: Encodable>(_ value: T) throws -> Any {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
     }
 
     static func rawSettings(_ asShot: RawDevelopSettings, with fields: [String: Any]) throws -> RawDevelopSettings {
@@ -557,7 +604,7 @@ final class EditorAutomation {
         }
         let merged = mergeObjects(serialized, fields)
         let data = try JSONSerialization.data(withJSONObject: merged)
-        let value: LayerAdjustment
+        var value: LayerAdjustment
         do {
             value = try JSONDecoder().decode(LayerAdjustment.self, from: data)
         } catch let error as DecodingError {
@@ -565,6 +612,12 @@ final class EditorAutomation {
             throw Failure(path.isEmpty ? "Invalid settings for this adjustment." : "Invalid setting for \"\(path)\".")
         }
         guard value.kind == old.kind else { throw Failure("Invalid setting for \"kind\".") }
+        // An imported Color Lookup's table isn't in the settings it's sent as: it stays with the layer while the layer
+        // keeps that look.
+        if let table = old.colorLookSettings?.table, old.colorLook.isImported, value.colorLook.isImported,
+           value.colorLookSettings?.importedName == old.colorLookSettings?.importedName {
+            value.colorLookSettings?.table = table
+        }
         if let field = value.invalidField { throw Failure("Invalid setting for \"\(field)\".") }
         return value
     }

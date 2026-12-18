@@ -19,7 +19,8 @@ enum ToolRailLayout {
     }
 }
 
-/// What the rail shows: the tools, and Liquify beside Smear, the tool it's a mode of, with a button of its own.
+/// What the rail shows: the tools, and Liquify beside Smear, the tool it's a mode of, with a button of its own. Liquify's
+/// own tools are in the options bar, so the rail keeps its height whichever tool is in use.
 enum ToolRailItem: Hashable {
     case tool(NavigationTool)
     case liquify
@@ -53,8 +54,7 @@ struct ToolRailStack: View {
 
     var body: some View {
         let width = ToolRailLayout.width(columns: columns)
-        let twoColumns = columns >= 2
-        let inner = twoColumns ? ToolRailLayout.buttonSize * 2 + ToolRailLayout.columnSpacing : ToolRailLayout.buttonSize
+        let inner = columns >= 2 ? ToolRailLayout.buttonSize * 2 + ToolRailLayout.columnSpacing : ToolRailLayout.buttonSize
         VStack(spacing: ToolRailLayout.rowSpacing) {
             ForEach(Array(ToolRailLayout.rows(ToolRailItem.all, columns: columns).enumerated()), id: \.offset) { _, row in
                 HStack(spacing: ToolRailLayout.columnSpacing) {
@@ -67,10 +67,6 @@ struct ToolRailStack: View {
                 }
                 // A lone last tool stays in the left column.
                 .frame(width: inner, alignment: .leading)
-                // Liquify's own tools, open under it while it's in use.
-                if liquifying, row.contains(.liquify) {
-                    LiquifyRailGroup(session: session, columns: twoColumns ? 3 : 2).frame(width: inner + 8)
-                }
             }
             ColorPaletteControls(session: session)
         }
@@ -124,58 +120,5 @@ struct ToolRailStack: View {
         .buttonStyle(.plain).help(tool.label).accessibilityLabel(tool.label)
         .foregroundStyle(.primary)
         .accessibilityAddTraits(isSelected(tool) ? .isSelected : [])
-    }
-}
-
-/// Liquify's tools in the rail, open under its button while it's in use: its ten tools, Face-Aware Liquify, and Restore
-/// All, Thaw All and Show Mesh, each a click away.
-struct LiquifyRailGroup: View {
-    @Bindable var session: EditorSession
-    let columns: Int
-
-    /// One cell of the group: a tool, or a command.
-    enum Entry: Hashable {
-        case mode(LiquifyMode), faceAware, restoreAll, thawAll, mesh
-        static let all: [Entry] = LiquifyMode.allCases.map(Entry.mode) + [.faceAware, .restoreAll, .thawAll, .mesh]
-    }
-
-    var body: some View {
-        let size: CGFloat = columns >= 3 ? 24 : 20
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(size), spacing: 3), count: columns), spacing: 3) {
-            ForEach(Entry.all, id: \.self) { cell($0, size: size) }
-        }
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity)
-        .background(CompositorAppearance.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func cell(_ entry: Entry, size: CGFloat) -> some View {
-        let (symbol, title, on, enabled): (String, String, Bool, Bool) = switch entry {
-        case .mode(let mode): (mode.symbol, mode.title, session.brushSettings.liquify == mode, true)
-        case .faceAware: ("face.smiling", FilterKind.faceLiquify.title + "…", false,
-                          session.canAdjustColors && session.filterEdit == nil && session.hueSaturation == nil)
-        case .restoreAll: ("arrow.uturn.backward.circle", "Restore All".localized, false, session.canRestoreLiquify)
-        case .thawAll: ("sun.max.circle", "Thaw All".localized, false, session.canThawLiquify)
-        case .mesh: ("squareshape.split.3x3", "Show Mesh".localized, session.showsLiquifyMesh, true)
-        }
-        return Button {
-            switch entry {
-            case .mode(let mode): session.selectLiquify(mode)
-            case .faceAware: session.beginFilter(.faceLiquify)
-            case .restoreAll: session.restoreLiquify()
-            case .thawAll: session.thawLiquify()
-            case .mesh: session.setLiquifyMesh(!session.showsLiquifyMesh)
-            }
-        } label: {
-            Image(systemName: symbol).font(.system(size: size >= 24 ? 13 : 11))
-                .frame(width: size, height: size)
-                .background(on ? CompositorAppearance.ink.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).foregroundStyle(.primary)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
-        .help(title).accessibilityLabel(title)
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }

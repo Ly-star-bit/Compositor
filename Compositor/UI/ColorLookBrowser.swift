@@ -21,13 +21,13 @@ nonisolated enum ColorLookLibrary {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// Reads `url` and, if it's a table this app can use, copies it into `folder` under its title (or file name), a
-    /// number added if that's taken.
+    /// Reads `url` and, if it's a table this app can use, copies it into `folder` under its file's name, a number added
+    /// if that's taken: the file's name, not its title, which the tables of one pack often share.
     static func add(_ url: URL, to folder: URL = folder) throws -> (entry: Entry, table: ColorLookTable) {
         let data = try Data(contentsOf: url)
         let read = try ColorLook.readCube(data)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let base = (read.title ?? url.deletingPathExtension().lastPathComponent)
+        let base = url.deletingPathExtension().lastPathComponent
             .components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-")
         var name = base.isEmpty ? "Look" : String(base.prefix(80)), copy = 2
         while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name + ".cube").path) {
@@ -35,12 +35,27 @@ nonisolated enum ColorLookLibrary {
         }
         let destination = folder.appendingPathComponent(name + ".cube")
         try data.write(to: destination, options: .atomic)
+        lock.withLock { tables[destination] = (modified(destination), read.table) }
         return (Entry(url: destination), read.table)
     }
 
-    static func remove(_ entry: Entry) { try? FileManager.default.removeItem(at: entry.url) }
+    static func remove(_ entry: Entry) {
+        try? FileManager.default.removeItem(at: entry.url)
+        lock.withLock { tables[entry.url] = nil }
+    }
 
-    static func table(_ entry: Entry) throws -> ColorLookTable { try ColorLook.readCube(Data(contentsOf: entry.url)).table }
+    /// `entry`'s table, read once for as long as its file stays as it is: a large one takes a quarter of a second.
+    static func table(_ entry: Entry) throws -> ColorLookTable {
+        let date = modified(entry.url)
+        if let known = lock.withLock({ tables[entry.url] }), known.modified == date { return known.table }
+        let table = try ColorLook.readCube(Data(contentsOf: entry.url)).table
+        lock.withLock { tables[entry.url] = (date, table) }
+        return table
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var tables: [URL: (modified: Date?, table: ColorLookTable)] = [:]
+    private static func modified(_ url: URL) -> Date? { try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
 }
 
 /// Color Lookup's looks: one family at a time, each shown on the picture it would change, and the .cube files imported
@@ -49,17 +64,32 @@ struct ColorLookBrowser: View {
     @Binding var settings: ColorLookSettings
     /// The picture the looks are shown on: the layer, or what lies under an adjustment layer.
     let source: CGImage?
+    /// Showing, so worth making thumbnails for: not while it waits on a hidden page.
+    var isActive = true
+    /// A look picked starts at its own skin protection; off, at none, for a look kept off the person by a mask already.
+    var protectsSkin = true
     @State private var category: ColorLookCategory
-    @State private var thumbnails: [String: CGImage] = [:]
-    @State private var library: [ColorLookLibrary.Entry] = []
+    @State private var thumbnails: [String: CGImage]
+    @State private var library: [ColorLookLibrary.Entry]
     @State private var importError: String?
+    /// The imported table being read, so a slower read of an earlier pick doesn't land after it.
+    @State private var reading: URL?
 
-    init(settings: Binding<ColorLookSettings>, source: CGImage?) {
+    init(settings: Binding<ColorLookSettings>, source: CGImage?, isActive: Bool = true, protectsSkin: Bool = true) {
         _settings = settings
         self.source = source
+        self.isActive = isActive
+        self.protectsSkin = protectsSkin
         let current = settings.wrappedValue
         _category = State(initialValue: current.isImported ? .imported : ColorLook.recipe(current.look)?.category ?? .skin)
+        // What was made for this picture last, so a browser made again (the other part on the Looks page) shows them at
+        // once.
+        _thumbnails = State(initialValue: Self.made.flatMap { $0.source === source ? $0.thumbnails : nil } ?? [:])
+        _library = State(initialValue: ColorLookLibrary.entries())
     }
+
+    /// The thumbnails made last, and the picture they were made from.
+    private static var made: (source: CGImage, thumbnails: [String: CGImage])?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -118,7 +148,7 @@ struct ColorLookBrowser: View {
                 Text(importError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task(id: source.map { ObjectIdentifier($0) }) { await makeThumbnails() }
+        .task(id: isActive ? source.map { ObjectIdentifier($0) } : nil) { if isActive { await makeThumbnails() } }
     }
 
     nonisolated private static func key(_ entry: ColorLookLibrary.Entry) -> String { "file:" + entry.url.path }
@@ -166,18 +196,28 @@ struct ColorLookBrowser: View {
     }
 
     private func pick(_ recipe: ColorLook.Recipe) {
+        reading = nil
         var value = settings
         value.look = recipe.id
         value.importedName = nil
         value.table = nil
         value.tableFile = nil
-        value.skinProtection = recipe.protection
+        value.skinProtection = protectsSkin ? recipe.protection : 0
         settings = value
     }
 
+    /// An imported look, its table read off the main thread.
     private func pick(_ entry: ColorLookLibrary.Entry) {
-        do { use(try ColorLookLibrary.table(entry), name: entry.name) }
-        catch { importError = error.localizedDescription }
+        reading = entry.url
+        Task {
+            let read = await Task.detached(priority: .userInitiated) { Result { try ColorLookLibrary.table(entry) } }.value
+            guard reading == entry.url else { return }
+            reading = nil
+            switch read {
+            case .success(let table): use(table, name: entry.name)
+            case .failure(let error): importError = error.localizedDescription
+            }
+        }
     }
 
     /// An imported table on the layer: as it was made, skin left to it until asked.
@@ -198,43 +238,70 @@ struct ColorLookBrowser: View {
         panel.allowsMultipleSelection = false
         panel.message = String(localized: "Choose a .cube color lookup table")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let added = try ColorLookLibrary.add(url)
-            library = ColorLookLibrary.entries()
-            use(added.table, name: added.entry.name)
-            Task { await makeThumbnails() }
-        } catch {
-            importError = error.localizedDescription
+        reading = url
+        Task {
+            // Read and copied off the main thread: a large table takes a moment.
+            let added = await Task.detached(priority: .userInitiated) { Result { try ColorLookLibrary.add(url) } }.value
+            guard reading == url else { return }
+            reading = nil
+            switch added {
+            case .success(let added):
+                library = ColorLookLibrary.entries()
+                use(added.table, name: added.entry.name)
+                await makeThumbnails()
+            case .failure(let error): importError = error.localizedDescription
+            }
         }
     }
 
-    /// Every look, and every imported table, on a small copy of the picture, worked out off the main thread.
+    /// Every look, and every imported table, on a small copy of the picture, worked out off the main thread: only those
+    /// not made for this picture already. A picture that changes as it's worked on (each stroke on the photo) waits until
+    /// it has settled a moment, keeping the last ones until then.
     private func makeThumbnails() async {
         let entries = ColorLookLibrary.entries()
         library = entries
         guard let source else { return }
-        let made = await Task.detached(priority: .userInitiated) { Self.thumbnails(of: source, entries: entries) }.value
+        var known = Self.made?.source === source ? Self.made?.thumbnails ?? [:] : [:]
+        let wanted = ColorLook.recipes.map(\.id) + entries.map(Self.key)
+        known = known.filter { wanted.contains($0.key) }
+        guard wanted.contains(where: { known[$0] == nil }) else {
+            thumbnails = known
+            return
+        }
+        if !thumbnails.isEmpty, Self.made?.source !== source {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+        }
+        let have = Set(known.keys)
+        let work = Task.detached(priority: .userInitiated) { Self.thumbnails(of: source, entries: entries, skipping: have) }
+        let made = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         guard !Task.isCancelled else { return }
-        thumbnails = made
+        let all = known.merging(made) { $1 }
+        Self.made = (source, all)
+        thumbnails = all
     }
 
-    /// `source` about 200 pixels across under every built-in look, keyed by its id, and under each of `entries`.
-    nonisolated static func thumbnails(of source: CGImage, entries: [ColorLookLibrary.Entry]) -> [String: CGImage] {
+    /// `source` about 200 pixels across under every built-in look, keyed by its id, and under each of `entries`, but for
+    /// the keys in `skipping`; as far as it got when its task is cancelled. The canvas's own tables stay cached.
+    nonisolated static func thumbnails(of source: CGImage, entries: [ColorLookLibrary.Entry],
+                                       skipping: Set<String> = []) -> [String: CGImage] {
         guard let small = try? PortraitPixels.scaled(source, by: min(1, 200 / CGFloat(max(source.width, source.height)))) else { return [:] }
         var result: [String: CGImage] = [:]
-        for recipe in ColorLook.recipes {
+        for recipe in ColorLook.recipes where !skipping.contains(recipe.id) {
+            guard !Task.isCancelled else { return result }
             var look = ColorLookSettings()
             look.look = recipe.id
             look.skinProtection = recipe.protection
-            result[recipe.id] = try? ColorLook.apply(look, to: small)
+            result[recipe.id] = try? ColorLook.apply(look, to: small, caches: false)
         }
-        for entry in entries {
+        for entry in entries where !skipping.contains(key(entry)) {
+            guard !Task.isCancelled else { return result }
             guard let table = try? ColorLookLibrary.table(entry) else { continue }
             var look = ColorLookSettings()
             look.look = ColorLook.importedID
             look.table = table
             look.skinProtection = 0
-            result[key(entry)] = try? ColorLook.apply(look, to: small)
+            result[key(entry)] = try? ColorLook.apply(look, to: small, caches: false)
         }
         return result
     }

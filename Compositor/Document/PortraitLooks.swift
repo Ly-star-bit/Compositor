@@ -140,9 +140,9 @@ extension EditorSession {
                     var folder = ImageLayer(name: names.looksFolder, blankSize: current.size)
                     folder.isGroup = true
                     folder.parentID = photo.parentID
-                    // Above the photo and the retouch built on it (frequency separation, skin, light and shadow), whose
-                    // layers are made from the ungraded photo and would cover a look beneath them; below the inspection
-                    // views, which check the picture as it ends up.
+                    // Above the photo and the retouch built on it (frequency separation, skin, light and shadow, Auto
+                    // Portrait, makeup), whose layers are made from the ungraded photo and would cover a look beneath
+                    // them; below the inspection views, which check the picture as it ends up.
                     func isInside(_ layer: ImageLayer, _ folder: UUID) -> Bool {
                         var parent = layer.parentID, depth = 0
                         while let id = parent, depth < 64 {
@@ -152,7 +152,7 @@ extension EditorSession {
                         }
                         return false
                     }
-                    let retouch = [names.frequencyMark, names.skinMark, names.lightMark]
+                    let retouch = [names.frequencyMark, names.skinMark, names.lightMark, names.autoMark, names.makeupMark]
                     let under = layers.filter { layer in
                         layer.id == photo.id || (layer.parentID == photo.parentID && layer.isGroup
                                                  && retouch.contains { layer.name.hasPrefix($0) })
@@ -174,6 +174,27 @@ extension EditorSession {
         } catch {
             brushError = error.localizedDescription
         }
+    }
+
+    /// The Looks page's look for the person or the background, changed: the layer that part is on takes it at once, as an
+    /// Auto Portrait's strength does; nothing while that part has no layer, which Apply makes. `standalone`: an undo step
+    /// of its own, rather than part of a slider's drag.
+    func setPortraitLook(_ look: ColorLookSettings, person: Bool, standalone: Bool = true) {
+        let names = PortraitRetouchNames.self
+        let mark = person ? names.personLookMark : names.backgroundLookMark
+        guard canEditLayers, look.isValid,
+              let index = document?.layers.lastIndex(where: { $0.name.hasPrefix(mark) && $0.adjustment != nil }),
+              var adjustment = document?.layers[index].adjustment, adjustment.colorLookSettings != look else { return }
+        adjustment.kind = .colorLookup
+        adjustment.colorLook = look
+        let title = look.isImported ? look.importedName ?? String(localized: "Imported") : look.look.localized
+        if standalone {
+            finishOpacityEdit()
+            beginEdit(String(localized: "Portrait Looks"))
+        }
+        document?.layers[index].adjustment = adjustment
+        document?.layers[index].name = person ? names.personLook(title) : names.backgroundLook(title)
+        if standalone { endEdit() }
     }
 
     /// The looks the Portrait Retouch panel's Looks page has applied: the person's and the background's, nil where there's

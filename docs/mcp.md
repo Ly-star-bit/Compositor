@@ -57,3 +57,37 @@ Use your active project ID and a local RAW file. The result is a full-resolution
 | `lens_correction`, `highlight_recovery` | `true` or `false` |
 
 Noise reduction, lens correction, and highlight recovery depend on camera support. An unsupported or invalid field returns an error naming that field. Supplying `raw` for a non-RAW file also fails.
+
+## Portrait retouching
+
+Import the photo, then retouch it. Every part is ordinary layers behind masks, in folders named ✨ Auto Portrait and 💄 Makeup, so an AI app’s result can be refined by hand in the editor or with the other tools here. All settings are optional; what a call leaves out keeps its default.
+
+| Tool | What it does |
+| --- | --- |
+| `portrait_body` | Reshapes the body: `waist`, `shoulders`, `arms`, `legs`, `legLength`, `headSize`, each −100 to 100 (positive is slimmer, longer or smaller). It moves the photo’s pixels, so do it first. |
+| `portrait_auto` | The one-click retouch: skin smoothing, blemishes, even tone, glow, eyes, teeth, lips, and optionally brows, contouring, catch lights, a soft relight, de-shine, pores and wrinkles. Needs a face. |
+| `portrait_makeup` | A `look` (Nude, Peach, Rose, Retro Red, Warm Brown, Smoky) and changes to any item: lipstick, blush, shadow, liner, brows, lenses, hair. |
+| `apply_portrait_recipe` | Body, then auto portrait, then makeup, from a recipe named in `list_portrait_recipes` or passed as an object. |
+| `list_portrait_recipes`, `get_portrait_recipe`, `save_portrait_recipe` | Read and keep recipes. A built-in recipe’s name can’t be reused. |
+
+```json
+{
+  "project_id": "b9fa0039-c316-414d-a2ce-dafcb968037a",
+  "settings": { "strength": 70, "style": "Refined", "parts": { "dimension": true } }
+}
+```
+
+A recipe is plain JSON, shared as a file from the Recipes page of the Portrait Retouch panel as well:
+
+```json
+{
+  "name": "Soft Rose",
+  "auto": { "strength": 60, "style": "Natural" },
+  "makeup": { "look": "Rose", "items": { "lipstick": { "color": "#C85A6E", "amount": 60 }, "hair": { "on": true, "color": "#6B3F2A" } } },
+  "body": { "waist": 20, "legLength": 25 }
+}
+```
+
+To retouch several photos from an AI app, make a project for each (`new_project` at the photo’s size), then `import_media`, `apply_portrait_recipe` and `export_png`. In the app, use Batch on the Recipes page, which retouches the files you choose into a folder of new copies. Originals are never changed. A photo with no face, or no body for a recipe that reshapes one, is reported and skipped.
+
+A recipe either goes on whole or not at all: if a part can't be done (no face for the Auto Portrait, say), what the call had already done is undone and the error says why. Applying the same recipe again replaces its Auto Portrait and makeup, and leaves the body as the first time reshaped it; a different body setting adds to what's there, so undo first.

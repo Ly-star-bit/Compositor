@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Retouch menu's two panels, one each for the app: they work on whichever project is in front.
 @MainActor enum RetouchPanels {
@@ -34,15 +35,41 @@ struct PortraitRetouchPanel: View {
     @State private var smoothingRadius = 15.0
     /// Setting up, the tools for working on what's set up, or looks: one at a time, as together they ran past the bottom
     /// of a laptop's screen.
-    @State private var page = PortraitPanelPage.setUp
+    @State private var page = PortraitPanelPage.auto
+    /// The Auto page: how far, in which style, and which parts the one-click retouch makes.
+    @State private var auto = AutoPortraitOptions()
+    /// A Pro slider is being dragged: its changes make one undo step.
+    @State private var tuning = false
+    @ObservedObject private var store = PortraitRecipeStore.shared
+    @StateObject private var batch = PortraitBatch()
+    @ObservedObject private var autoReport = AutoPortraitReport.shared
+    /// The Skin Smoothing amount the texture guard last put on the panel: not the person's own choice, so the next build
+    /// starts from the full amount again unless they've changed it since.
+    @State private var guardedSmoothing: Double?
+    /// A drag in a color picker as one undo step: open from its first change until the color has been still for a moment
+    /// (a picker doesn't say when a drag ends).
+    @State private var colorEdit: Task<Void, Never>?
+    /// The Recipes page: the name a look is saved under, what goes in it, the recipe a batch uses, and its files.
+    @State private var recipeName = ""
+    @State private var keepAuto = true
+    @State private var keepMakeup = true
+    @State private var chosenRecipe = ""
+    @State private var batchFiles: [URL] = []
+    @State private var batchFolder: URL?
+    @State private var batchFormat = PortraitBatch.Format.jpeg
+    @State private var recipeMessage: String?
+    /// The Makeup page's look: each item's color and strength.
+    @State private var makeup = MakeupLook.rose.options
     /// The Looks page: which part is being chosen for, and each part's look, off where it has none.
     @State private var lookTarget = PortraitLookTarget.person
     @State private var personLook = ColorLookSettings()
-    @State private var backgroundLook = { var look = ColorLookSettings(); look.look = "Muted Gray"; look.skinProtection = 70; return look }()
+    // No skin protection behind the person: their mask keeps the look off them already, and protection would only hold
+    // back warm wood, walls and sand.
+    @State private var backgroundLook = { var look = ColorLookSettings(); look.look = "Muted Gray"; look.skinProtection = 0; return look }()
     @State private var personLookOn = true
     @State private var backgroundLookOn = true
 
-    init(workspace: ProjectWorkspace, page: PortraitPanelPage = .setUp) {
+    init(workspace: ProjectWorkspace, page: PortraitPanelPage = .auto) {
         self.workspace = workspace
         _page = State(initialValue: page)
     }
@@ -55,10 +82,30 @@ struct PortraitRetouchPanel: View {
     var body: some View {
         let session = self.session
         VStack(alignment: .leading, spacing: 14) {
-            CompositorSegmentedPicker("Page", selection: $page, options: PortraitPanelPage.allCases) { Text($0.title) }
-                .frame(maxWidth: .infinity)
+            // Two rows of tabs: seven pages don't fit one segmented row at the panel's width.
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(PortraitPanelPage.allCases, id: \.self) { tab in
+                    Button { page = tab } label: {
+                        Text(tab.title).font(.callout.weight(page == tab ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 26)
+                            .background(page == tab ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(page == tab ? .isSelected : [])
+                }
+            }
             // The pages lie one over another, so changing page doesn't resize the panel.
             ZStack(alignment: .topLeading) {
+                autoPage(session)
+                    .opacity(page == .auto ? 1 : 0).disabled(page != .auto).accessibilityHidden(page != .auto)
+                proPage(session)
+                    .opacity(page == .pro ? 1 : 0).disabled(page != .pro).accessibilityHidden(page != .pro)
+                recipesPage(session)
+                    .opacity(page == .recipes ? 1 : 0).disabled(page != .recipes).accessibilityHidden(page != .recipes)
+                makeupPage(session)
+                    .opacity(page == .makeup ? 1 : 0).disabled(page != .makeup).accessibilityHidden(page != .makeup)
                 setUp(session)
                     .opacity(page == .setUp ? 1 : 0).disabled(page != .setUp).accessibilityHidden(page != .setUp)
                 tools(session)
@@ -73,6 +120,471 @@ struct PortraitRetouchPanel: View {
         }
         .padding(20)
         .frame(width: 400)
+        .onChange(of: auto) { old, new in session.setAutoPortraitStrength(new, from: old, standalone: !tuning) }
+        .onChange(of: makeup) { old, new in session.setMakeup(new, from: old, standalone: !tuning) }
+    }
+
+    /// One click: the faces found, skin smoothed, tone evened, eyes, teeth and lips brightened, each a layer behind its
+    /// own mask. The strength can be changed afterwards without working it out again; anything else is the other pages.
+    private func autoPage(_ session: EditorSession) -> some View {
+        let built = session.hasAutoPortrait
+        return ScrollView { VStack(alignment: .leading, spacing: 12) {
+            PanelCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button { runAuto(session) } label: {
+                            Label(built ? "Redo Auto Portrait" : "Auto Portrait", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                        if session.isProjectBusy { ProgressView().controlSize(.small) }
+                    }
+                    .help("Finds the faces and retouches skin, eyes, teeth and lips in one go, as layers you can still change")
+                    HStack(spacing: 8) {
+                        Text("Strength").frame(width: 84, alignment: .leading)
+                        AppSlider(value: $auto.strength, in: 0...100, step: 1) { editing in
+                            tuning = editing
+                            if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
+                        }
+                        Text("\(Int(auto.strength.rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+                    }
+                    .help("How far every part goes; changing it needs no recalculation")
+                    if let note = autoReport.note { Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    CompositorSegmentedPicker("Style", selection: $auto.style, options: AutoPortraitStyle.allCases) { Text($0.title) }
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            PanelCard("Parts", symbol: "checklist") {
+                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 8) {
+                    Toggle("Skin Smoothing", isOn: $auto.smoothing)
+                    Toggle("Even Tone", isOn: $auto.tone)
+                    Toggle("Skin Glow", isOn: $auto.glow)
+                    Toggle("Eyes", isOn: $auto.eyes)
+                    Toggle("Teeth", isOn: $auto.teeth)
+                    Toggle("Lips", isOn: $auto.lips)
+                    Toggle("Blemishes", isOn: $auto.blemishes)
+                    Toggle("Brows", isOn: $auto.brows)
+                    Toggle("Contouring", isOn: $auto.dimension)
+                    Toggle("Catch Lights", isOn: $auto.catchLight)
+                    Toggle("Relight", isOn: $auto.relight)
+                    Toggle("De-shine", isOn: $auto.deShine)
+                    Toggle("Pores", isOn: $auto.pores)
+                    Toggle("Wrinkles", isOn: $auto.wrinkles)
+                }
+                .toggleStyle(.checkbox)
+            }
+            PanelCard("Result", symbol: "slider.horizontal.below.rectangle") {
+                HStack(spacing: 8) {
+                    PanelTile(symbol: session.isAutoPortraitShown || !built ? "eye.slash" : "eye",
+                              title: (session.isAutoPortraitShown || !built ? "Show Original" : "Show Retouched").localized, height: 46) {
+                        session.toggleAutoPortrait()
+                    }
+                    .help("Hides or shows the retouch, to compare with the photo as it was")
+                    PanelTile(symbol: "trash", title: "Remove".localized, height: 46) { session.removeAutoPortrait() }
+                }
+                .disabled(!built || !session.canEditLayers)
+                Text("Each part is a layer with its own mask in the Auto Portrait folder: repaint a mask, change its opacity or edit it like any layer. The Tools page has the brushes.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.trailing, 4) }
+        .scrollIndicators(.automatic)
+    }
+
+    /// Each part on its own: how much of it, how it's shaped, and the brush to paint where it goes. They change the layers
+    /// the Auto page made, as they're moved; a part that isn't there yet is made by turning it on there and redoing.
+    private func proPage(_ session: EditorSession) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if !session.hasAutoPortrait {
+                    Text("Make the Auto Portrait first: these controls tune what it made, part by part.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                PanelCard("Skin", symbol: "face.dashed") {
+                    proPart(session, .smoothing, "Skin Smoothing", symbol: "sparkles")
+                    proPart(session, .blemishes, "Blemishes", symbol: "bandage")
+                    proPart(session, .tone, "Even Tone", symbol: "drop.halffull")
+                    proPart(session, .pores, "Pores", symbol: "circle.dotted")
+                    proPart(session, .wrinkles, "Wrinkles", symbol: "waveform.path", extra: [("Lift", $auto.wrinkleLift, 0...40)])
+                    proPart(session, .deShine, "De-shine", symbol: "drop", extra: [("Depth", $auto.deShineDepth, 0...40)])
+                    proPart(session, .glow, "Skin Glow", symbol: "sun.max", extra: [("Lift", $auto.glowLift, 0...40)])
+                }
+                PanelCard("Eyes", symbol: "eye") {
+                    proPart(session, .eyeWhites, "Eye Whites", symbol: "eye",
+                            extra: [("Brighten", $auto.eyeWhitesLift, 0...50), ("Veins", $auto.eyeVeins, 0...30)])
+                    proPart(session, .catchLight, "Catch Lights", symbol: "sparkle", extra: [("Lift", $auto.catchLightLift, 0...100)])
+                    proPart(session, .irises, "Irises", symbol: "circle.circle", extra: [("Contrast", $auto.irisContrast, 0...40)])
+                    proPart(session, .underEyes, "Under Eyes", symbol: "moon", extra: [("Lift", $auto.underEyeLift, 0...50)])
+                    proPart(session, .brows, "Brows", symbol: "scribble", extra: [("Depth", $auto.browDepth, 0...50)])
+                }
+                PanelCard("Mouth", symbol: "mouth") {
+                    proPart(session, .teeth, "Teeth", symbol: "sparkle",
+                            extra: [("Brighten", $auto.teethLift, 0...50), ("Yellow", $auto.teethYellow, 0...40)])
+                    proPart(session, .lips, "Lips", symbol: "heart",
+                            extra: [("Contrast", $auto.lipsContrast, 0...30), ("Red", $auto.lipsRed, 0...40), ("Depth", $auto.lipsDepth, 0...30)])
+                }
+                PanelCard("Face", symbol: "person.crop.square") {
+                    proPart(session, .highlights, "Highlights", symbol: "light.max", extra: [("Lift", $auto.highlightLift, 0...40)])
+                    proPart(session, .contour, "Contour", symbol: "moon.stars", extra: [("Depth", $auto.contourDepth, 0...40)])
+                    proPart(session, .relight, "Relight", symbol: "lightbulb",
+                            extra: [("Lift", $auto.relightLift, 0...50), ("Warmth", $auto.relightWarmth, -100...100),
+                                    ("Direction", $auto.relightAngle, 0...360)])
+                    Text("Direction takes effect when Auto Portrait is redone.").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.trailing, 4)
+        }
+        .scrollIndicators(.automatic)
+    }
+
+    /// A part's row: its amount, its own settings, and the brush on its mask.
+    private func proPart(_ session: EditorSession, _ part: AutoPortraitPart, _ title: LocalizedStringKey, symbol: String,
+                         extra: [(LocalizedStringKey, Binding<Double>, ClosedRange<Double>)] = []) -> some View {
+        let there = session.hasAutoPortraitPart(part)
+        let amount = Binding(get: { auto.amount(part) }, set: { auto.amounts[part] = $0 })
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                PanelIcon(symbol: symbol, tint: there ? .accentColor : .secondary, size: 22)
+                Text(title).font(.callout.weight(.semibold))
+                if !there { Text("not made").font(.caption2).foregroundStyle(.secondary) }
+                Spacer(minLength: 0)
+                Button { session.paintAutoPortrait(part) } label: { Image(systemName: "paintbrush.pointed") }
+                    .buttonStyle(.borderless).help("Paint this part’s mask: white adds, black (X) takes away")
+            }
+            proSlider("Strength", amount, 0...100, unit: "%")
+            ForEach(Array(extra.enumerated()), id: \.offset) { _, row in proSlider(row.0, row.1, row.2, unit: "") }
+        }
+        .disabled(!there || !session.canEditLayers)
+        .padding(.vertical, 2)
+    }
+
+    private func proSlider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>, unit: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.caption).frame(width: 66, alignment: .leading)
+            AppSlider(value: value, in: range, step: 1) { editing in
+                tuning = editing
+                if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
+            }
+            Text("\(Int(value.wrappedValue.rounded()))\(unit)").font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+        }
+    }
+
+    /// Makeup: a complete look in a tap, then each item's color and strength, and the brush for its mask. Colors and
+    /// strengths change the layers already made as they're moved; Apply makes them.
+    private func makeupPage(_ session: EditorSession) -> some View {
+        let built = session.hasMakeup
+        return VStack(alignment: .leading, spacing: 10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    PanelCard("Looks", symbol: "sparkles") {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                            ForEach(MakeupLook.allCases, id: \.self) { look in
+                                let o = look.options
+                                Button { makeup = o } label: {
+                                    HStack(spacing: 6) {
+                                        Circle().fill(color(o.lipstick.color)).frame(width: 14, height: 14)
+                                        Text(look.title).font(.caption).lineLimit(1)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 32)
+                                    .background(makeup == o ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.045),
+                                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    PanelCard("Items", symbol: "paintpalette") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            makeupRow(session, .lipstick, "Lipstick", \.lipstick)
+                            CompositorSegmentedPicker("Finish", selection: $makeup.finish, options: LipFinish.allCases) { Text($0.title) }
+                                .frame(maxWidth: .infinity).disabled(!makeup.lipstick.isOn)
+                            Divider()
+                            makeupRow(session, .blush, "Blush", \.blush)
+                            Divider()
+                            makeupRow(session, .shadow, "Eye Shadow", \.shadow)
+                            Divider()
+                            makeupRow(session, .liner, "Eyeliner", \.liner)
+                            Divider()
+                            makeupRow(session, .brows, "Brow Tint", \.brows)
+                            Divider()
+                            makeupRow(session, .lenses, "Colored Lenses", \.lenses)
+                            Divider()
+                            makeupRow(session, .hair, "Hair Color", \.hair)
+                            HStack(spacing: 6) {
+                                ForEach(Array(Self.hairColors.enumerated()), id: \.offset) { _, c in
+                                    Button { makeup.hair.color = c; makeup.hair.isOn = true } label: {
+                                        Circle().fill(color(c)).frame(width: 18, height: 18)
+                                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            HStack(spacing: 8) {
+                                Text("Lightness").font(.caption).frame(width: 66, alignment: .leading)
+                                AppSlider(value: $makeup.hairLift, in: 0...60, step: 1) { editing in
+                                    tuning = editing
+                                    if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
+                                }
+                                Text("\(Int(makeup.hairLift.rounded()))").font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+                            }
+                            .disabled(!makeup.hair.isOn)
+                        }
+                    }
+                }
+                .padding(.trailing, 4)
+            }
+            .scrollIndicators(.automatic)
+            HStack(spacing: 8) {
+                PanelTile(symbol: session.isMakeupShown || !built ? "eye.slash" : "eye",
+                          title: (session.isMakeupShown || !built ? "Show Original" : "Show Retouched").localized, height: 36) {
+                    session.toggleMakeup()
+                }
+                    .disabled(!built || !session.canEditLayers)
+                PanelTile(symbol: "trash", title: "Remove".localized, height: 36) { session.removeMakeup() }
+                    .disabled(!built || !session.canEditLayers)
+                Button(built ? "Redo Makeup" : "Apply Makeup") { Task { await session.buildMakeup(makeup) } }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                if session.isProjectBusy { ProgressView().controlSize(.small) }
+            }
+        }
+    }
+
+    /// One makeup item's row: on or off, its color, how strong, and the brush on its mask.
+    private func makeupRow(_ session: EditorSession, _ part: MakeupPart, _ title: LocalizedStringKey,
+                           _ item: WritableKeyPath<MakeupOptions, MakeupItem>) -> some View {
+        let binding = Binding(get: { color(makeup[keyPath: item].color) },
+                              set: { picked in pickColor(session) { makeup[keyPath: item].color = makeupColor(picked) } })
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Toggle(title, isOn: Binding(get: { makeup[keyPath: item].isOn }, set: { makeup[keyPath: item].isOn = $0 }))
+                    .toggleStyle(.checkbox).font(.callout.weight(.semibold))
+                Spacer(minLength: 0)
+                ColorPicker("", selection: binding, supportsOpacity: false).labelsHidden()
+                Button { session.paintMakeup(part) } label: { Image(systemName: "paintbrush.pointed") }
+                    .buttonStyle(.borderless).help("Paint this item’s mask: white adds, black (X) takes away")
+                    .disabled(!session.hasMakeupPart(part))
+            }
+            HStack(spacing: 8) {
+                Text("Strength").font(.caption).frame(width: 66, alignment: .leading)
+                AppSlider(value: Binding(get: { makeup[keyPath: item].amount }, set: { makeup[keyPath: item].amount = $0 }),
+                          in: 0...100, step: 1) { editing in
+                    tuning = editing
+                    if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
+                }
+                Text("\(Int(makeup[keyPath: item].amount.rounded()))%").font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+            }
+            .disabled(!makeup[keyPath: item].isOn)
+        }
+    }
+
+    /// Hair colors to start from, dark to light and then the bright ones.
+    private static let hairColors = [MakeupColor(0.1, 0.08, 0.08), MakeupColor(0.25, 0.15, 0.1), MakeupColor(0.45, 0.27, 0.17),
+                                     MakeupColor(0.85, 0.65, 0.35), MakeupColor(0.5, 0.1, 0.2), MakeupColor(0.9, 0.5, 0.65),
+                                     MakeupColor(0.4, 0.5, 0.62), MakeupColor(0.78, 0.78, 0.82)]
+
+    private func color(_ c: MakeupColor) -> Color { Color(.sRGB, red: c.red, green: c.green, blue: c.blue) }
+
+    private func makeupColor(_ color: Color) -> MakeupColor {
+        let ns = NSColor(color).usingColorSpace(.sRGB) ?? .black
+        return MakeupColor(Double(ns.redComponent), Double(ns.greenComponent), Double(ns.blueComponent))
+    }
+
+    /// Recipes: a look kept by name and put on a photo in a tap, and a batch of photos retouched with one into a folder of
+    /// new files.
+    private func recipesPage(_ session: EditorSession) -> some View {
+        let recipes = store.all
+        let chosen = recipes.first { $0.name == chosenRecipe } ?? recipes.first
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                PanelCard("Recipes", symbol: "list.bullet.rectangle") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(recipes, id: \.name) { recipe in
+                            HStack(spacing: 8) {
+                                Button { chosenRecipe = recipe.name } label: {
+                                    Image(systemName: chosen?.name == recipe.name ? "largecircle.fill.circle" : "circle")
+                                }
+                                .buttonStyle(.borderless).help("Use this recipe for a batch")
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(recipe.name).font(.callout.weight(.semibold)).lineLimit(1)
+                                    Text(recipe.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Button("Apply") { applyRecipe(recipe, session) }
+                                    .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                                if !store.isBuiltIn(recipe) {
+                                    Button { exportRecipe(recipe) } label: { Image(systemName: "square.and.arrow.up") }
+                                        .buttonStyle(.borderless).help("Save this recipe as a file")
+                                    Button { store.delete(recipe) } label: { Image(systemName: "trash") }
+                                        .buttonStyle(.borderless).help("Delete this recipe")
+                                }
+                            }
+                        }
+                    }
+                }
+                PanelCard("Save This Look", symbol: "square.and.arrow.down") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("Recipe name", text: $recipeName).textFieldStyle(.roundedBorder)
+                        HStack(spacing: 16) {
+                            Toggle("Auto Portrait", isOn: $keepAuto)
+                            Toggle("Makeup", isOn: $keepMakeup)
+                        }
+                        .toggleStyle(.checkbox)
+                        HStack {
+                            Button("Save") { saveRecipe() }
+                                .disabled(recipeName.trimmingCharacters(in: .whitespaces).isEmpty || !(keepAuto || keepMakeup))
+                            Button("Import…") { importRecipe() }
+                            Spacer(minLength: 0)
+                        }
+                        Text("Keeps the Auto and Makeup pages’ settings as they are now.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                PanelCard("Batch", symbol: "square.stack.3d.up") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Button("Choose Photos…") { chooseBatchPhotos() }
+                            Group {
+                                if batchFiles.isEmpty { Text("None chosen") } else { Text("\(batchFiles.count) photos") }
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Button("Choose Folder…") { chooseBatchFolder() }
+                            Text(batchFolder?.lastPathComponent ?? "None chosen".localized).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        CompositorSegmentedPicker("Format", selection: $batchFormat, options: PortraitBatch.Format.allCases) { Text($0.rawValue) }
+                        HStack(spacing: 8) {
+                            if batch.isRunning {
+                                Button("Stop") { batch.cancel() }
+                                ProgressView(value: Double(batch.done), total: Double(max(1, batch.total))).frame(maxWidth: .infinity)
+                                Text("\(batch.done)/\(batch.total)").font(.caption).monospacedDigit()
+                            } else {
+                                Button("Retouch \(batchFiles.count) Photos") { runBatch(chosen, session) }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(chosen == nil || batchFiles.isEmpty || batchFolder == nil || !session.canBuildPortraitRetouch)
+                            }
+                        }
+                        if batch.isRunning { Text(batch.current).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                        else if batch.total > 0 {
+                            Text("Done: \(batch.done - batch.failures.count) of \(batch.total) retouched.").font(.caption)
+                        }
+                        ForEach(batch.failures, id: \.self) { Text($0).font(.caption2).foregroundStyle(.red).lineLimit(2) }
+                        ForEach(batch.notes, id: \.self) { Text($0).font(.caption2).foregroundStyle(.orange).lineLimit(2) }
+                        Text("Each photo is opened, retouched with the chosen recipe and saved as a new file; the originals are never changed. A photo with no face is skipped.")
+                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let recipeMessage { Text(recipeMessage).font(.caption).foregroundStyle(.red) }
+            }
+            .padding(.trailing, 4)
+        }
+        .scrollIndicators(.automatic)
+    }
+
+    private func applyRecipe(_ recipe: PortraitRecipe, _ session: EditorSession) {
+        Task {
+            guard await session.applyPortraitRecipe(recipe) else { return }
+            // The panel's own pages show what was applied, so the sliders there carry on from it.
+            if let a = recipe.auto {
+                auto = a.options()
+                guardedSmoothing = nil
+                adoptHeldSmoothing()
+            }
+            if let m = recipe.makeup { makeup = m.options() }
+        }
+    }
+
+    private func saveRecipe() {
+        let name = recipeName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recipe = PortraitRecipe(name: name, auto: keepAuto ? AutoRecipe(auto) : nil, makeup: keepMakeup ? MakeupRecipe(makeup) : nil)
+        do { try store.save(recipe); recipeMessage = nil; chosenRecipe = store.recipe(named: name)?.name ?? name }
+        catch { recipeMessage = error.localizedDescription }
+    }
+
+    private func importRecipe() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { chosenRecipe = try store.importRecipe(from: url).name; recipeMessage = nil }
+        catch { recipeMessage = error.localizedDescription }
+    }
+
+    private func exportRecipe(_ recipe: PortraitRecipe) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = PortraitRecipeStore.fileName(recipe.name)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try store.export(recipe, to: url); recipeMessage = nil }
+        catch { recipeMessage = error.localizedDescription }
+    }
+
+    private func chooseBatchPhotos() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { return }
+        batchFiles = panel.urls
+    }
+
+    private func chooseBatchFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = String(localized: "Choose")
+        guard panel.runModal() == .OK else { return }
+        batchFolder = panel.url
+    }
+
+    private func runBatch(_ recipe: PortraitRecipe?, _ session: EditorSession) {
+        guard let recipe, let folder = batchFolder else { return }
+        let files = batchFiles, format = batchFormat
+        Task { await batch.run(files: files, recipe: recipe, into: folder, format: format, workspace: workspace) }
+    }
+
+    private func runAuto(_ session: EditorSession) {
+        var options = auto
+        if let held = guardedSmoothing, options.amounts[.smoothing] == held { options.amounts[.smoothing] = nil }
+        Task {
+            guard await session.buildAutoPortrait(options) else { return }
+            adoptHeldSmoothing()
+        }
+    }
+
+    /// The panel takes the Skin Smoothing amount the build settled on, held back or not, so the next slider change starts
+    /// from what was built: left at what was asked for, a nudge to Strength would put back the smoothing the guard took out.
+    private func adoptHeldSmoothing() {
+        let held = AutoPortraitReport.shared.heldSmoothing
+        if let held {
+            auto.amounts[.smoothing] = held
+        } else if let previous = guardedSmoothing, auto.amounts[.smoothing] == previous {
+            auto.amounts[.smoothing] = nil
+        }
+        guardedSmoothing = held
+    }
+
+    /// A color picked for a makeup item: applied at once, inside one undo step for the whole drag.
+    private func pickColor(_ session: EditorSession, _ change: () -> Void) {
+        if colorEdit == nil {
+            session.beginEdit(String(localized: "Makeup"))
+            tuning = true
+        }
+        change()
+        colorEdit?.cancel()
+        colorEdit = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            colorEdit = nil
+            tuning = false
+            session.endEdit()
+        }
     }
 
     /// The layers a retouch starts from, set up in one go: a preset, or each part switched on, then Create.
@@ -207,6 +719,12 @@ struct PortraitRetouchPanel: View {
                 .controlSize(.large)
                 .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
                 .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
+                Button { session.beginFilter(.bodyLiquify) } label: {
+                    Label("Body Liquify…", systemImage: "figure.stand").frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+                .help("Finds the body and slims the waist, shoulders, arms and legs, lengthens the legs and shrinks the head with sliders")
+                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
             }
             PanelCard("Inspect", symbol: "eye") {
                 HStack(spacing: 8) {
@@ -240,12 +758,12 @@ struct PortraitRetouchPanel: View {
                               .toggleStyle(.switch).controlSize(.mini).labelsHidden()
                       }) {
                 VStack(alignment: .leading, spacing: 10) {
-                    ColorLookBrowser(settings: look, source: session.retouchPhotoLayer?.asset?.image)
+                    ColorLookBrowser(settings: look, source: session.retouchPhotoLayer?.asset?.image, isActive: page == .looks,
+                                     protectsSkin: isPerson)
                         .id(lookTarget)
-                    sliderRow("Strength", value: look.amount, range: ColorLookSettings.range, unit: "%",
-                              help: "How much of the look shows")
-                    sliderRow("Skin Protection", value: look.skinProtection, range: ColorLookSettings.range, unit: "%",
-                              help: "Keep skin tones their own color: they still take the look's light, but not the cast it gives everything else")
+                    lookSlider("Strength", value: look.amount, help: "How much of the look shows")
+                    lookSlider("Skin Protection", value: look.skinProtection,
+                               help: "Keep skin tones their own color: they still take the look's light, but not the cast it gives everything else")
                         .disabled(ColorLook.recipe(look.wrappedValue.look)?.mono != nil)
                 }
                 .disabled(!on.wrappedValue)
@@ -278,6 +796,34 @@ struct PortraitRetouchPanel: View {
             personLookOn = applied.person != nil
             backgroundLookOn = applied.background != nil
         }
+        // A part already applied takes a look, or a slider's change, at once, as the Auto page's strength does; Apply or
+        // Update makes the layers, and takes away a part switched off.
+        .onChange(of: personLook) { _, look in
+            if personLookOn { session.setPortraitLook(look, person: true, standalone: !tuning) }
+        }
+        .onChange(of: backgroundLook) { _, look in
+            if backgroundLookOn { session.setPortraitLook(look, person: false, standalone: !tuning) }
+        }
+        // And the other way: an undo, or another project in front, shows its looks here.
+        .onChange(of: session.portraitLooks.person) { _, look in
+            if let look, look != personLook { personLook = look }
+        }
+        .onChange(of: session.portraitLooks.background) { _, look in
+            if let look, look != backgroundLook { backgroundLook = look }
+        }
+    }
+
+    /// A Looks page slider, whose drag is one undo step, as the Auto page's are.
+    private func lookSlider(_ title: LocalizedStringKey, value: Binding<Double>, help: LocalizedStringKey) -> some View {
+        HStack(spacing: 8) {
+            Text(title).frame(width: 84, alignment: .leading)
+            AppSlider(value: value, in: ColorLookSettings.range, step: 1) { editing in
+                tuning = editing
+                if editing { session.beginEdit(String(localized: "Portrait Looks")) } else { session.endEdit() }
+            }
+            Text("\(Int(value.wrappedValue.rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+        }
+        .help(help)
     }
 
     private func preset(_ preset: PortraitRetouchOptions) {
@@ -548,7 +1094,7 @@ struct AIPanel: View {
 
 /// The Portrait Retouch panel's pages.
 enum PortraitPanelPage: String, CaseIterable {
-    case setUp = "Set Up", tools = "Tools", looks = "Looks"
+    case auto = "Auto", pro = "Pro", makeup = "Makeup", recipes = "Recipes", setUp = "Set Up", tools = "Tools", looks = "Looks"
     var title: String { rawValue.localized }
 }
 

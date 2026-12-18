@@ -28,9 +28,6 @@ struct BrushControls: View {
                             Text($0.rawValue.localized)
                         }.fixedSize()
                         .help("Liquify pushes pixels · Blur softens · Smudge drags color along")
-                        if session.blurMode == .liquify {
-                            LiquifyBarTools(session: session)
-                        }
                     }
                     if session.tool == .spotHealing {
                         CompositorSegmentedPicker("Type", selection: $session.spotHealingMode,
@@ -107,6 +104,11 @@ struct BrushControls: View {
                             .toggleStyle(PenPressureToggleStyle())
                             .help("Pen pressure sets the strength: a light touch moves pixels less, up to the brush’s Strength")
                             .accessibilityLabel("Pressure for strength")
+                    }
+                    // Liquify's tools after the brush's size and strength, which every stroke needs: those stay in view
+                    // when the window is too narrow for the whole bar.
+                    if session.tool == .blur, session.blurMode == .liquify {
+                        LiquifyBarTools(session: session)
                     }
                     // Blur softens by a radius of its own, apart from how strongly it lays the softening down.
                     if session.tool == .blur, session.blurMode == .blur {
@@ -194,8 +196,8 @@ struct CloneStampToolIcon: View {
     }
 }
 
-/// Liquify's tools in the options bar, each a click away as in Photoshop's Liquify, then what acts on what it has done:
-/// Show Mesh, Restore All, Thaw All, and Face-Aware Liquify.
+/// Liquify's tools in the options bar, each a click away as in Photoshop's Liquify, then Face-Aware Liquify, and what
+/// acts on what it has done: Show Mesh, Restore All and Thaw All, as icons, so it all fits a laptop's window.
 struct LiquifyBarTools: View {
     @Bindable var session: EditorSession
 
@@ -219,21 +221,22 @@ struct LiquifyBarTools: View {
             .padding(2)
             .background(CompositorAppearance.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .help("Push moves pixels along with the brush, Push Left to the side of its way · Reconstruct puts them back, Smooth evens out kinks · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · Freeze Mask holds still what it paints red; so does a selection, everything outside it")
+            Button { session.beginFilter(.faceLiquify) } label: { Label("Face-Aware Liquify…", systemImage: "face.smiling") }
+                .fixedSize()
+                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
+                .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
             Toggle(isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) })) {
-                Label("Show Mesh", systemImage: "squareshape.split.3x3")
+                Image(systemName: "squareshape.split.3x3")
             }
             .toggleStyle(.button).fixedSize()
-            .help("Draw a grid bent as the pixels moved")
+            .help(String(localized: "Show Mesh") + " · " + String(localized: "Draw a grid bent as the pixels moved"))
+            .accessibilityLabel("Show Mesh".localized)
             Button { session.restoreLiquify() } label: { Image(systemName: "arrow.uturn.backward.circle") }
                 .disabled(!session.canRestoreLiquify)
                 .help("Restore All".localized).accessibilityLabel("Restore All".localized)
             Button { session.thawLiquify() } label: { Image(systemName: "sun.max.circle") }
                 .disabled(!session.canThawLiquify)
                 .help("Thaw All".localized).accessibilityLabel("Thaw All".localized)
-            Button { session.beginFilter(.faceLiquify) } label: { Label("Face-Aware Liquify…", systemImage: "face.smiling") }
-                .fixedSize()
-                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
-                .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
         }
     }
 }

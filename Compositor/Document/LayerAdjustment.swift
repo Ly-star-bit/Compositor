@@ -191,7 +191,8 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         if !grain.isValid { return "grainSettings" }
         if !blackWhite.isValid { return "blackWhiteSettings" }
         if !colorBalance.isValid { return "colorBalanceSettings" }
-        if !colorLook.isValid { return "colorLookSettings" }
+        // Only a Color Lookup layer has a look; a project keeps no other with one.
+        if !colorLook.isValid || (colorLookSettings != nil && kind != .colorLookup) { return "colorLookSettings" }
         if !(gaussianRadius.isFinite && (0.1...250).contains(gaussianRadius)) { return "blurRadius" }
         if !(resolvedMotionAngle.isFinite && (-90...90).contains(resolvedMotionAngle)) { return "motionAngle" }
         if !(resolvedMotionDistance.isFinite && (1...2000).contains(resolvedMotionDistance)) { return "motionDistance" }

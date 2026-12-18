@@ -122,6 +122,60 @@ tool("select_gif_frame", "Show a GIF frame by one-based position in the filmstri
      ["frame": ["type": "integer", "minimum": 1]])
 tool("set_gif_delay", "Set a uniform GIF frame delay in milliseconds, or pass null to restore original timing.",
      ["milliseconds": ["type": ["number", "null"], "minimum": 20, "maximum": 655350]])
+
+// MARK: Portrait retouching
+
+let autoSettings: Schema = [
+    "type": "object",
+    "properties": [
+        "strength": ["type": "number", "minimum": 0, "maximum": 100],
+        "style": ["enum": ["Natural", "Refined", "Glam"]],
+        "parts": ["type": "object", "description": "Booleans: smoothing, tone, glow, eyes, teeth, lips, blemishes, brows, dimension, catchLight, relight, deShine, pores, wrinkles."],
+        "amounts": ["type": "object", "description": "Each part's own amount 0-100 by name: smoothing, blemishes, tone, glow, eyeWhites, irises, underEyes, teeth, lips, brows, highlights, contour, catchLight, relight, deShine, pores, wrinkles."],
+        "tuning": ["type": "object", "description": "Curve settings in levels (-60 to 60 unless noted): eyeWhitesLift, eyeVeins, irisContrast, underEyeLift, teethLift, teethYellow, lipsContrast, lipsRed, lipsDepth, glowLift, browDepth, highlightLift, contourDepth, catchLightLift (0-100), relightLift, relightWarmth (-100 to 100), relightAngle (0-360 degrees counterclockwise from the right; applies when redone), deShineDepth, wrinkleLift."],
+    ],
+    "additionalProperties": false,
+]
+let makeupSettings: Schema = [
+    "type": "object",
+    "properties": [
+        "look": ["enum": ["Nude", "Peach", "Rose", "Retro Red", "Warm Brown", "Smoky"]],
+        "finish": ["enum": ["Matte", "Satin", "Gloss"]],
+        "hairLift": ["type": "number", "minimum": 0, "maximum": 60],
+        "items": ["type": "object", "description": "By item (lipstick, blush, shadow, liner, brows, lenses, hair): {on: boolean, color: \"#RRGGBB\", amount: 0-100}."],
+    ],
+    "additionalProperties": false,
+]
+let bodySettings: Schema = [
+    "type": "object",
+    "properties": ["waist": number, "shoulders": number, "arms": number, "legs": number, "legLength": number, "headSize": number],
+    "additionalProperties": false,
+]
+let recipeSchema: Schema = [
+    "type": "object",
+    "properties": ["version": ["type": "integer", "minimum": 1], "name": string, "auto": autoSettings, "makeup": makeupSettings,
+                   "body": bodySettings],
+    "required": ["name"],
+    "additionalProperties": false,
+]
+
+tool("portrait_auto", "One-click portrait retouch on the project's photo layer: finds the faces and adds a folder of "
+     + "layers, each behind its own mask (skin smoothing, blemish removal, even tone, glow, eyes, teeth, lips, optionally "
+     + "brows, contouring, catch lights, a soft relight, de-shine, pores and wrinkles). Every setting is optional. Run again to replace what it made. Needs a face in the photo.",
+     [:], ["settings": autoSettings])
+tool("portrait_makeup", "Put makeup on the faces in the photo: pick a look (Nude, Peach, Rose, Retro Red, Warm Brown, Smoky) "
+     + "and change any item's color and amount; hair color is an item too. Each item is a color layer behind its own mask.",
+     [:], ["settings": makeupSettings])
+tool("portrait_body", "Reshape the body in the photo: waist, shoulders, arms, legs (thickness), legLength and headSize, each "
+     + "-100 to 100, positive slimmer, longer or smaller. Moves the photo's pixels, so do it before portrait_auto.",
+     ["settings": bodySettings])
+tool("apply_portrait_recipe", "Apply a saved or built-in portrait recipe (body, then auto portrait, then makeup) to the "
+     + "photo. Name one from list_portrait_recipes, or pass a recipe object.", [:], ["name": string, "recipe": recipeSchema])
+tool("list_portrait_recipes", "List the built-in and saved portrait recipes.", active: false, readOnly: true)
+tool("get_portrait_recipe", "Read a portrait recipe as JSON, to adapt it.", ["name": string], active: false, readOnly: true)
+tool("save_portrait_recipe", "Keep a portrait recipe for later use by name (it can't take a built-in recipe's name).",
+     ["recipe": recipeSchema], active: false)
+
 tool("undo", "Undo the last edit in the active project.")
 tool("redo", "Redo the last undone edit in the active project.")
 

@@ -1582,8 +1582,6 @@ final class CanvasView: NSView {
         drawTextBoxDraft()
     }
 
-    /// While Liquify is the tool: its freeze mask in red, and with Show Mesh, its mesh, bent as the session has moved the
-    /// pixels (a straight grid before anything has).
     /// Face-Aware Liquify's faces, outlined over the picture where the sliders have moved them.
     private func drawFaceOverlay(document: CanvasDocument, context: CGContext) {
         guard let edit = session.filterEdit, edit.kind == .faceLiquify, edit.showsFaceOverlay, !edit.faces.isEmpty else { return }
@@ -1593,8 +1591,10 @@ final class CanvasView: NSView {
         let down = viewport.viewPoint(from: CGPoint(x: 0, y: 1), documentSize: document.size)
         let toView = CGAffineTransform(a: across.x - origin.x, b: across.y - origin.y, c: down.x - origin.x, d: down.y - origin.y,
                                        tx: origin.x, ty: origin.y)
+        // With Preview off the canvas shows the faces as they were, and so do their outlines.
+        let moved = edit.preview ? edit.settings.faceLiquify : FaceLiquifySettings(faces: edit.faces.count)
         Self.drawFaceOverlay(in: context, toView: edit.mapping.concatenating(toView), faces: edit.faces,
-                             outlines: FaceLiquify.outlines(edit.settings.faceLiquify, faces: edit.faces),
+                             outlines: FaceLiquify.outlines(moved, faces: edit.faces),
                              selected: edit.settings.faceLiquify.selected)
     }
 
@@ -1654,6 +1654,8 @@ final class CanvasView: NSView {
         }
     }
 
+    /// While Liquify is the tool: its freeze mask in red, and with Show Mesh, its mesh, bent as the session has moved the
+    /// pixels (a straight grid before anything has).
     private func drawLiquifyOverlays(document: CanvasDocument, context: CGContext) {
         guard session.tool == .blur, session.blurMode == .liquify else { return }
         // The red shows whenever the mask belongs to this layer; the mesh bends only while the session goes on.
@@ -2136,9 +2138,11 @@ final class CanvasView: NSView {
             beginProgressiveDrag(at: point)
             return
         }
-        // Face-Aware Liquify: a click on a face picks it, as the panel's Face menu does.
-        if session.filterEdit?.kind == .faceLiquify, !spaceHeld, let document = session.document {
-            session.selectFace(at: session.viewport.documentPoint(from: point, documentSize: document.size))
+        // Face-Aware Liquify: a click on an outlined face picks it, as the panel's Face menu does; anywhere else, and
+        // with the Hand or Zoom, the click is the tool's, as before.
+        if session.filterEdit?.kind == .faceLiquify, !spaceHeld, session.tool != .hand, session.tool != .zoom,
+           let document = session.document,
+           session.selectFace(at: session.viewport.documentPoint(from: point, documentSize: document.size)) {
             synchronizeDisplay()
             return
         }

@@ -74,4 +74,63 @@ struct ToolRailTests {
         #expect(session.tool == .blur && session.blurMode == .liquify && session.brushSettings.liquify == .bloat)
         #expect(session.smearMode == .smudge)
     }
+
+    /// Liquify's tools are in the options bar, so picking it leaves the rail as it was: in a window tall enough for one
+    /// column it stays one column, not flipping to two and back, moving the canvas, each time Liquify comes and goes.
+    @Test func liquifyKeepsTheRailsSize() {
+        let session = EditorSession()
+        session.createDocument(width: 40, height: 30)
+        session.selectTool(.brush)
+        let sizes = [1, 2].map { NSHostingView(rootView: ToolRailStack(session: session, columns: $0)).fittingSize }
+        session.selectLiquify(.push)
+        #expect([1, 2].map { NSHostingView(rootView: ToolRailStack(session: session, columns: $0)).fittingSize } == sizes)
+        let rail = NSHostingView(rootView: ToolRail(session: session).frame(height: sizes[0].height + 20))
+        #expect(rail.fittingSize.width == 56, "one column, Liquify or not")
+    }
+
+    /// Contents that grow or shrink by themselves, not only when SwiftUI hands over new ones, start at the top of the
+    /// scroll view; shrunk after scrolling down, they go back to the top, with nothing empty above them.
+    @Test func scrollingContentsStayAtTheTop() async throws {
+        let model = ScrollModel()
+        let host = NSHostingView(rootView: IndicatorlessScrollView { ScrollModelView(model: model) }.frame(width: 92, height: 560))
+        host.frame = CGRect(x: 0, y: 0, width: 92, height: 560)
+        host.layoutSubtreeIfNeeded()
+        let scroll = try #require(Self.scrollView(in: host))
+        let document = try #require(scroll.documentView)
+        #expect(scroll.contentView.isFlipped)
+        #expect(document.frame.height == 300 && document.frame.origin == .zero, "shorter than the view, at its top")
+        /// The contents redraw, then tell the scroll view their height, a turn of the run loop later: however long that
+        /// takes while other tests keep the main thread busy.
+        func settle(_ done: () -> Bool) async throws {
+            for _ in 0..<150 where !done() {
+                try await Task.sleep(for: .milliseconds(20))
+                host.layoutSubtreeIfNeeded()
+            }
+        }
+        // Taller than the view, scrolled to the foot, then short again.
+        model.tall = true
+        try await settle { document.frame.height == 900 }
+        #expect(document.frame.height == 900)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 900 - scroll.contentView.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        #expect(scroll.contentView.bounds.origin.y > 0)
+        model.tall = false
+        try await settle { document.frame.height == 300 && scroll.contentView.bounds.origin.y == 0 }
+        #expect(document.frame.height == 300 && document.frame.origin == .zero)
+        #expect(scroll.contentView.bounds.origin.y == 0, "back at the top, nothing empty above")
+    }
+
+    private static func scrollView(in view: NSView) -> NSScrollView? {
+        view as? NSScrollView ?? view.subviews.lazy.compactMap(scrollView).first
+    }
+}
+
+/// Contents whose height changes by themselves.
+@Observable private final class ScrollModel {
+    var tall = false
+}
+
+private struct ScrollModelView: View {
+    let model: ScrollModel
+    var body: some View { Color.gray.frame(height: model.tall ? 900 : 300) }
 }

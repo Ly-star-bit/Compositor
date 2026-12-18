@@ -480,43 +480,74 @@ nonisolated enum ColorLook {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cubes: [(settings: ColorLookSettings, data: Data)] = []
+    nonisolated(unsafe) private static var looks: [(settings: ColorLookSettings, values: [Double])] = []
 
     /// The look as a color cube for Core Image and `cube_apply`: `dimension`³ RGBA entries (alpha 1), red fastest, Amount
-    /// and skin protection in it; nil for a look it doesn't know or an imported one without its table.
-    static func cube(_ settings: ColorLookSettings) -> Data? {
+    /// and skin protection in it; nil for a look it doesn't know or an imported one without its table. `caches`: kept
+    /// for the next call, as the canvas wants; the panel's thumbnails, each wanted once, leave the canvas's in place.
+    static func cube(_ settings: ColorLookSettings, caches: Bool = true) -> Data? {
         var key = settings
         key.tableFile = nil
         if let known = lock.withLock({ cubes.first { $0.settings == key }?.data }) { return known }
-        let recipe = recipe(settings.look)
-        guard recipe != nil || settings.table != nil else { return nil }
-        let n = dimension, amount = settings.amount / 100, protection = settings.skinProtection / 100
+        guard let looked = lookedValues(settings, caches: caches) else { return nil }
+        // Amount only blends each point toward the full look: dragging Strength takes this, not the look again.
+        let n = dimension, amount = settings.amount / 100
         var floats = [Float](repeating: 1, count: n * n * n * 4)
-        DispatchQueue.concurrentPerform(iterations: n) { b in
-            var row = [Float](repeating: 1, count: n * n * 4)
+        for b in 0..<n {
             for g in 0..<n {
                 for r in 0..<n {
+                    let i = (b * n + g) * n + r
                     let color = SIMD3(Double(r), Double(g), Double(b)) / Double(n - 1)
-                    let looked = settings.isImported
-                        ? render(color, table: settings.table!, protection: protection)
-                        : render(color, recipe!, protection: protection)
-                    let out = color + (looked - color) * amount
-                    let o = (g * n + r) * 4
-                    row[o] = Float(out.x); row[o + 1] = Float(out.y); row[o + 2] = Float(out.z)
-                }
-            }
-            lock.withLock {
-                floats.withUnsafeMutableBufferPointer { all in
-                    for i in 0..<row.count { all[b * n * n * 4 + i] = row[i] }
+                    let out = color + (SIMD3(looked[i * 3], looked[i * 3 + 1], looked[i * 3 + 2]) - color) * amount
+                    floats[i * 4] = Float(out.x); floats[i * 4 + 1] = Float(out.y); floats[i * 4 + 2] = Float(out.z)
                 }
             }
         }
         let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
-        lock.withLock {
-            cubes.removeAll { $0.settings == key }
-            cubes.insert((key, data), at: 0)
-            if cubes.count > 12 { cubes.removeLast() }
+        if caches {
+            lock.withLock {
+                cubes.removeAll { $0.settings == key }
+                cubes.insert((key, data), at: 0)
+                if cubes.count > 12 { cubes.removeLast() }
+            }
         }
         return data
+    }
+
+    /// The look at full Amount at each lattice point, RGB with red fastest, as `cube` blends from; nil as for `cube`.
+    private static func lookedValues(_ settings: ColorLookSettings, caches: Bool) -> [Double]? {
+        var key = settings
+        key.tableFile = nil
+        key.amount = 100
+        if let known = lock.withLock({ looks.first { $0.settings == key }?.values }) { return known }
+        let recipe = recipe(settings.look)
+        guard settings.isImported ? settings.table != nil : recipe != nil else { return nil }
+        let n = dimension, protection = settings.skinProtection / 100
+        var values = [Double](repeating: 0, count: n * n * n * 3)
+        values.withUnsafeMutableBufferPointer { buffer in
+            let all = buffer.baseAddress!
+            // Each blue plane on a core of its own, into its own part of `values`.
+            DispatchQueue.concurrentPerform(iterations: n) { b in
+                for g in 0..<n {
+                    for r in 0..<n {
+                        let color = SIMD3(Double(r), Double(g), Double(b)) / Double(n - 1)
+                        let looked = settings.isImported
+                            ? render(color, table: settings.table!, protection: protection)
+                            : render(color, recipe!, protection: protection)
+                        let o = ((b * n + g) * n + r) * 3
+                        all[o] = looked.x; all[o + 1] = looked.y; all[o + 2] = looked.z
+                    }
+                }
+            }
+        }
+        if caches {
+            lock.withLock {
+                looks.removeAll { $0.settings == key }
+                looks.insert((key, values), at: 0)
+                if looks.count > 6 { looks.removeLast() }
+            }
+        }
+        return values
     }
 }
 

@@ -1,0 +1,388 @@
+import AppKit
+import CoreGraphics
+
+/// A color for makeup, sRGB, each 0…1.
+nonisolated struct MakeupColor: Equatable, Sendable {
+    var red: Double, green: Double, blue: Double
+    init(_ red: Double, _ green: Double, _ blue: Double) { self.red = red; self.green = green; self.blue = blue }
+    var clamped: MakeupColor { MakeupColor(min(1, max(0, red)), min(1, max(0, green)), min(1, max(0, blue))) }
+}
+
+nonisolated enum LipFinish: String, CaseIterable, Sendable {
+    case matte = "Matte", satin = "Satin", gloss = "Gloss"
+    var title: String { rawValue.localized }
+    /// How much of the lower lip's gloss shows, 0…1.
+    var gloss: Double { self == .matte ? 0 : self == .satin ? 0.35 : 0.75 }
+}
+
+/// One makeup item: on or off, its color and how strong it is, 0–100.
+nonisolated struct MakeupItem: Equatable, Sendable {
+    var isOn: Bool
+    var color: MakeupColor
+    var amount: Double
+}
+
+/// What the Makeup page puts on a face: each item a solid-color layer behind its own mask, so its color and strength can
+/// change later and a stray edge can be painted away.
+nonisolated struct MakeupOptions: Equatable, Sendable {
+    var lipstick = MakeupItem(isOn: true, color: MakeupColor(0.86, 0.32, 0.45), amount: 65)
+    var finish = LipFinish.satin
+    var blush = MakeupItem(isOn: true, color: MakeupColor(0.95, 0.5, 0.58), amount: 45)
+    var shadow = MakeupItem(isOn: true, color: MakeupColor(0.8, 0.55, 0.6), amount: 35)
+    var liner = MakeupItem(isOn: false, color: MakeupColor(0.1, 0.07, 0.07), amount: 60)
+    var brows = MakeupItem(isOn: false, color: MakeupColor(0.3, 0.2, 0.15), amount: 40)
+    var lenses = MakeupItem(isOn: false, color: MakeupColor(0.25, 0.45, 0.6), amount: 55)
+    var hair = MakeupItem(isOn: false, color: MakeupColor(0.45, 0.27, 0.17), amount: 70)
+    /// How much lighter the hair goes under its new color, in levels: dye over dark hair shows little without it.
+    var hairLift = 20.0
+
+    func item(_ part: MakeupPart) -> MakeupItem {
+        switch part {
+        case .lipstick, .gloss, .lipstickTone: lipstick
+        case .blush: blush
+        case .shadow, .shadowTone: shadow
+        case .liner: liner
+        case .brows, .browsTone: brows
+        case .lenses: lenses
+        case .hair, .hairLift: hair
+        }
+    }
+}
+
+nonisolated enum MakeupPart: CaseIterable, Sendable {
+    case lipstick, gloss, blush, shadow, liner, brows, lenses, hair, hairLift
+    /// The lightness a color pulls its skin toward, a capped share of the way (the layer under it sets hue and saturation
+    /// only): without it a deep red on pale lips stays pale, and with all of it the skin's own texture is flattened.
+    case lipstickTone, shadowTone, browsTone
+
+    var mark: String {
+        switch self {
+        case .lipstick: "🌹"
+        case .gloss: "💧"
+        case .blush: "🍑"
+        case .shadow: "🪄"
+        case .liner: "✒️"
+        case .brows: "🟤"
+        case .lenses: "🔮"
+        case .hair: "💇"
+        case .hairLift: "🔦"
+        case .lipstickTone: "◐🌹"
+        case .shadowTone: "◐🪄"
+        case .browsTone: "◐🟤"
+        }
+    }
+
+    var blend: LayerBlendMode {
+        switch self {
+        case .liner: .multiply
+        case .gloss, .hairLift, .lipstickTone, .shadowTone, .browsTone: .luminosity
+        default: .color
+        }
+    }
+
+    /// How much of the way to the shade's own lightness the skin is pulled at most, by the item at full amount.
+    func lightnessShare(_ options: MakeupOptions) -> Double {
+        switch self {
+        case .lipstickTone: options.finish == .matte ? 0.30 : 0.35
+        case .shadowTone: 0.30
+        case .browsTone: 0.20
+        default: 1
+        }
+    }
+
+    /// The layer's opacity, 0…1: the item's amount (its lightness share for the companions), and for the gloss the finish;
+    /// 0 while the item is switched off, so unticking it hides what it made.
+    func opacity(_ options: MakeupOptions) -> Double {
+        switch self {
+        case .gloss: return options.lipstick.isOn ? options.finish.gloss : 0
+        case .hairLift: return options.hair.isOn ? min(1, max(0, options.hair.amount / 100)) : 0
+        default:
+            guard options.item(self).isOn else { return 0 }
+            return min(1, max(0, options.item(self).amount / 100 * lightnessShare(options)))
+        }
+    }
+
+    /// The curves of a part that is a Curves layer (the gloss, the hair's lightness); nil for the color layers.
+    func channels(_ options: MakeupOptions) -> [Int: [CurvePoint]]? {
+        switch self {
+        case .gloss: [0: AutoPortraitCurves.lift(46)]
+        case .hairLift: [0: AutoPortraitCurves.lift(options.hairLift)]
+        default: nil
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .lipstick: "🌹 " + String(localized: "Lipstick")
+        case .gloss: "💧 " + String(localized: "Lip Gloss")
+        case .blush: "🍑 " + String(localized: "Blush")
+        case .shadow: "🪄 " + String(localized: "Eye Shadow")
+        case .liner: "✒️ " + String(localized: "Eyeliner")
+        case .brows: "🟤 " + String(localized: "Brow Tint")
+        case .lenses: "🔮 " + String(localized: "Colored Lenses")
+        case .hair: "💇 " + String(localized: "Hair Color")
+        case .hairLift: "🔦 " + String(localized: "Hair Lightness")
+        case .lipstickTone: "◐🌹 " + String(localized: "Lipstick · lightness")
+        case .shadowTone: "◐🪄 " + String(localized: "Eye Shadow · lightness")
+        case .browsTone: "◐🟤 " + String(localized: "Brow Tint · lightness")
+        }
+    }
+}
+
+/// Complete looks: every item's color and strength, set in one tap.
+nonisolated enum MakeupLook: String, CaseIterable, Sendable {
+    case nude = "Nude", peach = "Peach", rose = "Rose", retroRed = "Retro Red", warmBrown = "Warm Brown", smoky = "Smoky"
+    var title: String { rawValue.localized }
+
+    var options: MakeupOptions {
+        var o = MakeupOptions()
+        func set(_ item: inout MakeupItem, _ on: Bool, _ c: (Double, Double, Double), _ amount: Double) {
+            item = MakeupItem(isOn: on, color: MakeupColor(c.0, c.1, c.2), amount: amount)
+        }
+        switch self {
+        case .nude:
+            set(&o.lipstick, true, (0.80, 0.52, 0.48), 55); o.finish = .satin
+            set(&o.blush, true, (0.95, 0.62, 0.55), 35); set(&o.shadow, true, (0.75, 0.55, 0.48), 30)
+            set(&o.liner, false, (0.1, 0.07, 0.07), 40)
+        case .peach:
+            set(&o.lipstick, true, (0.95, 0.45, 0.38), 65); o.finish = .gloss
+            set(&o.blush, true, (1.0, 0.6, 0.45), 50); set(&o.shadow, true, (0.95, 0.65, 0.5), 35)
+            set(&o.liner, false, (0.1, 0.07, 0.07), 40)
+        case .rose:
+            set(&o.lipstick, true, (0.86, 0.32, 0.45), 65); o.finish = .satin
+            set(&o.blush, true, (0.95, 0.5, 0.58), 45); set(&o.shadow, true, (0.8, 0.55, 0.6), 35)
+            set(&o.liner, false, (0.1, 0.07, 0.07), 40)
+        case .retroRed:
+            set(&o.lipstick, true, (0.72, 0.08, 0.12), 80); o.finish = .matte
+            set(&o.blush, true, (0.85, 0.45, 0.42), 30); set(&o.shadow, true, (0.5, 0.3, 0.25), 30)
+            set(&o.liner, true, (0.1, 0.07, 0.07), 60)
+        case .warmBrown:
+            set(&o.lipstick, true, (0.65, 0.35, 0.28), 60); o.finish = .satin
+            set(&o.blush, true, (0.8, 0.5, 0.35), 35); set(&o.shadow, true, (0.55, 0.38, 0.28), 45)
+            set(&o.liner, true, (0.15, 0.1, 0.08), 45)
+        case .smoky:
+            set(&o.lipstick, true, (0.55, 0.25, 0.28), 55); o.finish = .matte
+            set(&o.blush, true, (0.7, 0.4, 0.38), 25); set(&o.shadow, true, (0.22, 0.18, 0.2), 60)
+            set(&o.liner, true, (0.05, 0.04, 0.05), 75)
+        }
+        return o
+    }
+}
+
+extension EditorSession {
+    var makeupFolder: ImageLayer? { document?.layers.last { $0.isGroup && $0.name.hasPrefix(PortraitRetouchNames.makeupMark) } }
+    var hasMakeup: Bool { makeupFolder != nil }
+    var isMakeupShown: Bool { makeupFolder?.isVisible ?? false }
+
+    /// Puts `options` on the faces in the photo: a folder of color layers above the photo and any Auto Portrait, one undo
+    /// step. Run again, it replaces the last makeup.
+    @discardableResult
+    func buildMakeup(_ options: MakeupOptions) async -> Bool {
+        guard canBuildPortraitRetouch, let document else {
+            brushError = String(localized: "Finish what’s in progress, and open a photo, then try again.")
+            return false
+        }
+        commitTransform()
+        guard let photo = retouchPhotoLayer.map(pixelEditingLayer(for:)), let image = photo.asset?.image else {
+            brushError = String(localized: "Makeup works from the photo’s layer. Select it and try again.")
+            return false
+        }
+        isProjectBusy = true
+        brushError = nil
+        let wantsHair = options.hair.isOn
+        let found: Result<FaceMaskSet?, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                let faces = try FaceDetection.faces(in: image)
+                guard !faces.isEmpty else { return nil }
+                let person = wantsHair ? try? PortraitLookMasks.person(in: image) : nil
+                return try FaceMasks.masks(for: faces, in: image, workSide: 2560, includeHair: wantsHair, person: person)
+            }
+        }.value
+        isProjectBusy = false
+        let masks: FaceMaskSet
+        switch found {
+        case .failure(let error): brushError = error.localizedDescription; return false
+        case .success(nil): brushError = String(localized: "No face found in the photo. Makeup needs a face to work on."); return false
+        case .success(let value?): masks = value
+        }
+        guard canEditLayers, let current = self.document, current.id == document.id,
+              let now = current.layers.first(where: { $0.id == photo.id }), pixelEditTargetMatches(now, original: photo) else {
+            brushError = String(localized: "The photo changed while the faces were being found. Try again.")
+            return false
+        }
+        do {
+            var layers = current.layers
+            let names = PortraitRetouchNames.self
+            func isInside(_ layer: ImageLayer, _ folder: UUID) -> Bool {
+                var parent = layer.parentID, depth = 0
+                while let id = parent, depth < 64 {
+                    if id == folder { return true }
+                    parent = layers.first { $0.id == id }?.parentID
+                    depth += 1
+                }
+                return false
+            }
+            let old = layers.filter { $0.isGroup && $0.name.hasPrefix(names.makeupMark) }.map(\.id)
+            layers.removeAll { layer in old.contains(layer.id) || old.contains { isInside(layer, $0) } }
+            var folder = ImageLayer(name: names.makeupFolder, blankSize: current.size)
+            folder.isGroup = true
+            folder.parentID = photo.parentID
+            let children = try Self.makeupLayers(options, masks: masks, photo: photo).map { layer -> ImageLayer in
+                var layer = layer; layer.parentID = folder.id; return layer
+            }
+            // Over the photo, over a Frequency Separation folder on it and over an Auto Portrait, so the color goes on the retouched skin.
+            let index = Self.retouchInsertionIndex(in: layers, photo: photo, above: [names.frequencyMark, names.autoMark])
+            layers.insert(contentsOf: [folder] + children, at: index)
+            guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
+            finishOpacityEdit()
+            beginEdit(String(localized: "Makeup"))
+            self.document?.layers = layers
+            collapsedGroupIDs.remove(folder.id)
+            endEdit()
+            return true
+        } catch { brushError = error.localizedDescription; return false }
+    }
+
+    @MainActor private static func makeupLayers(_ options: MakeupOptions, masks: FaceMaskSet, photo: ImageLayer) throws -> [ImageLayer] {
+        func mask(_ plane: MaskPlane) throws -> LayerMask {
+            let image = try plane.image(width: plane.width, height: plane.height)
+            return LayerMask(asset: try LayerMask.asset(from: image), placement: photo.transform, isLinked: false)
+        }
+        var result: [ImageLayer] = []
+        func add(_ part: MakeupPart, _ plane: MaskPlane) throws {
+            guard options.item(part).isOn || part == .gloss else { return }
+            var layer: ImageLayer
+            if let channels = part.channels(options) {
+                // A lift of lightness only: the lower lip's middle, or the hair under its color.
+                layer = ImageLayer(name: part.name, blankSize: photo.transform.size)
+                var adjustment = LayerAdjustment(kind: .curves)
+                for (channel, points) in channels { adjustment.curves.channels[channel] = points }
+                layer.adjustment = adjustment
+            } else {
+                let image = try MakeupPixels.solid(options.item(part).color)
+                layer = ImageLayer(id: UUID(), asset: ImportedImage(image: image, thumbnail: image, name: part.name), name: part.name,
+                                   isVisible: true, transform: photo.transform)
+            }
+            layer.blendMode = part.blend
+            layer.opacity = part.opacity(options)
+            layer.mask = try mask(plane)
+            result.append(layer)
+        }
+        try add(.hair, masks.hair)
+        try add(.hairLift, masks.hair)
+        try add(.blush, masks.cheeks)
+        try add(.shadow, masks.lids)
+        try add(.shadowTone, masks.lids)
+        try add(.liner, masks.liner)
+        try add(.brows, masks.brows)
+        try add(.browsTone, masks.brows)
+        try add(.lenses, masks.irises)
+        try add(.lipstick, masks.lips)
+        try add(.lipstickTone, masks.lips)
+        try add(.gloss, masks.lipGloss)
+        return result
+    }
+
+    /// Changes the makeup's colors and strengths on the layers it made, without finding the faces again. One undo step, or
+    /// part of the one a drag has open when `standalone` is false.
+    /// `old`, the options the panel had a moment ago, limits the writing to the items that changed between the two (the panel
+    /// starts at its defaults whatever the project holds, so a nudge must not reset what was tuned another way).
+    func setMakeup(_ options: MakeupOptions, from old: MakeupOptions? = nil, standalone: Bool = true) {
+        guard canEditLayers, let folder = makeupFolder, let document else { return }
+        var changes: [(id: UUID, opacity: Double, asset: ImportedImage?, adjustment: LayerAdjustment?)] = []
+        for layer in document.layers where layer.parentID == folder.id {
+            guard let part = MakeupPart.allCases.first(where: { layer.name.hasPrefix($0.mark) }) else { continue }
+            if let old, part.opacity(old) == part.opacity(options), old.item(part).color == options.item(part).color,
+               part.channels(old) == part.channels(options) { continue }
+            let opacity = part.opacity(options)
+            var asset: ImportedImage?
+            if layer.adjustment == nil, let image = try? MakeupPixels.solid(options.item(part).color),
+               !MakeupPixels.holds(layer.asset?.image, options.item(part).color) {
+                asset = ImportedImage(image: image, thumbnail: image, name: part.name)
+            }
+            var adjustment = layer.adjustment
+            if let channels = part.channels(options), var current = adjustment {
+                for (channel, points) in channels { current.curves.channels[channel] = points }
+                adjustment = current
+            }
+            if abs(layer.opacity - opacity) > 0.001 || asset != nil || adjustment != layer.adjustment {
+                changes.append((layer.id, opacity, asset, adjustment))
+            }
+        }
+        guard !changes.isEmpty else { return }
+        if standalone { beginEdit(String(localized: "Makeup")) }
+        for change in changes {
+            guard let index = self.document?.layers.firstIndex(where: { $0.id == change.id }) else { continue }
+            self.document?.layers[index].opacity = change.opacity
+            if let asset = change.asset { self.document?.layers[index].asset = asset }
+            if let adjustment = change.adjustment { self.document?.layers[index].adjustment = adjustment }
+        }
+        if standalone { endEdit() }
+    }
+
+    /// The Brush on a makeup item's mask, to paint it by hand.
+    func paintMakeup(_ part: MakeupPart) {
+        guard canEditLayers, let layer = makeupLayer(part) else { return }
+        setUpRetouchBrush(on: layer.id, mask: true)
+        if tool == .brush { brushSettings.opacity = 0.35 }
+    }
+
+    func hasMakeupPart(_ part: MakeupPart) -> Bool { makeupLayer(part) != nil }
+
+    /// The layer the makeup made for `part`, in its own folder.
+    func makeupLayer(_ part: MakeupPart) -> ImageLayer? {
+        guard let folder = makeupFolder else { return nil }
+        return document?.layers.last { $0.parentID == folder.id && $0.name.hasPrefix(part.mark) }
+    }
+
+    func toggleMakeup() {
+        guard canEditLayers, let folder = makeupFolder, let index = document?.layers.firstIndex(where: { $0.id == folder.id }) else { return }
+        beginEdit(folder.isVisible ? "Hide Layer" : "Show Layer")
+        document?.layers[index].isVisible.toggle()
+        endEdit()
+    }
+
+    func removeMakeup() {
+        guard canEditLayers, let folder = makeupFolder, let document else { return }
+        var layers = document.layers
+        func isInside(_ layer: ImageLayer) -> Bool {
+            var parent = layer.parentID, depth = 0
+            while let id = parent, depth < 64 {
+                if id == folder.id { return true }
+                parent = layers.first { $0.id == id }?.parentID
+                depth += 1
+            }
+            return false
+        }
+        layers.removeAll { $0.id == folder.id || isInside($0) }
+        beginEdit(String(localized: "Remove Makeup"))
+        self.document?.layers = layers
+        endEdit()
+    }
+}
+
+nonisolated enum MakeupPixels {
+    /// A small solid-color image, stretched over a layer's place.
+    static func solid(_ color: MakeupColor) throws -> CGImage {
+        let c = color.clamped
+        let context = try BrushRaster.context(width: 4, height: 4, mask: false)
+        context.setFillColor(CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        guard let image = context.makeImage() else { throw ExportError.render }
+        return image
+    }
+
+    /// Whether `image` is a `solid` one of `color`, to a byte's rounding: a change of color needs a new image, nothing else does.
+    static func holds(_ image: CGImage?, _ color: MakeupColor) -> Bool {
+        guard let image, image.width == 4, image.height == 4,
+              let context = try? BrushRaster.copy(image), let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        let c = color.clamped
+        return abs(Double(data[0]) / 255 - c.red) < 0.004 && abs(Double(data[1]) / 255 - c.green) < 0.004
+            && abs(Double(data[2]) / 255 - c.blue) < 0.004
+    }
+}
+
+extension PortraitRetouchNames {
+    static let makeupMark = "💄"
+    static var makeupFolder: String { "💄 " + String(localized: "Makeup") }
+}

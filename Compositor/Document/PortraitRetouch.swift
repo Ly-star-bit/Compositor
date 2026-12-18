@@ -87,7 +87,7 @@ nonisolated enum PortraitPixels {
         return max(3, (Double(min(width, height)) / 150).rounded())
     }
 
-    private static func blurred(_ image: CGImage, sigma: Double, sixteenBit: Bool) throws -> CGImage {
+    static func blurred(_ image: CGImage, sigma: Double, sixteenBit: Bool) throws -> CGImage {
         let source = CIImage(cgImage: image)
         let extent = source.extent
         let blurred = source.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: extent)
@@ -265,9 +265,7 @@ private nonisolated struct Built: @unchecked Sendable {
 extension EditorSession {
     /// The layer a portrait retouch works from: the active layer when it holds pixels, otherwise the lowest one that does.
     var retouchPhotoLayer: ImageLayer? {
-        let names = PortraitRetouchNames.self
-        let marks = [names.frequencyMark, names.skinMark, names.lightMark, names.inspectionMark, names.smoothingMark, names.grayMark,
-                     names.lightenMark, names.darkenMark, names.looksMark, names.personLookMark, names.backgroundLookMark]
+        let marks = PortraitRetouchNames.allMarks
         let layers = document?.layers ?? []
         /// Made by a retouch: marked, or in a marked folder (the frequency pair's layers aren't marked themselves).
         func isRetouch(_ layer: ImageLayer) -> Bool {
