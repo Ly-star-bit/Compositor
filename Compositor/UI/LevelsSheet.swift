@@ -4,6 +4,7 @@ struct LevelsSheet: View {
     @Bindable var session: EditorSession
     @Environment(\.colorScheme) private var colorScheme
     private var light: Bool { colorScheme == .light }
+    private var palette: ToneGraph.Palette { ToneGraph.Palette(light: light) }
     private var edit: LevelsEdit? { session.levels }
     private var settings: LevelsSettings { edit?.settings ?? LevelsSettings() }
     private var current: LevelRange { settings.current }
@@ -26,12 +27,12 @@ struct LevelsSheet: View {
                 Spacer()
                 Button("Reset") { edit?.sampleMode = nil; update { $0 = LevelsSettings() } }
             }
-            VStack(spacing: 0) {
-                histogram.frame(height: 150).background(.black.opacity(light ? 0.06 : 0.25))
+            VStack(spacing: 2) {
+                histogram.frame(height: 150).toneGraphWell(palette)
                     .overlay(alignment: .topLeading) {
-                        if edit?.histogramReady != true { Text("Loading histogram…").font(.caption).padding(8) }
+                        if edit?.histogramReady != true { Text("Loading histogram…").font(.caption).foregroundStyle(.secondary).padding(8) }
                     }
-                handles(output: false).frame(height: 20)
+                handles(output: false).frame(height: 14)
             }
             HStack {
                 field("Input black", value(\.black), decimals: 0)
@@ -40,10 +41,9 @@ struct LevelsSheet: View {
                 Spacer()
                 field("Input white", value(\.white), decimals: 0)
             }
-            VStack(spacing: 0) {
-                LinearGradient(colors: [.black, .white], startPoint: .leading, endPoint: .trailing).frame(height: 14)
-                    .overlay { if light { Rectangle().strokeBorder(.black.opacity(0.14), lineWidth: 0.5) } }
-                handles(output: true).frame(height: 20)
+            VStack(spacing: 2) {
+                ToneGraph.ramp(.black, .white, vertical: false).frame(height: 12)
+                handles(output: true).frame(height: 14)
             }
             HStack {
                 field("Output black", value(\.outputBlack), decimals: 0)
@@ -117,17 +117,26 @@ struct LevelsSheet: View {
     }
     private var histogram: some View {
         Canvas { context, size in
+            let plot = CGRect(origin: .zero, size: size)
+            ToneGraph.grid(context, in: plot, columns: 4, rows: 1, color: palette.grid)
             let bins = edit?.histogram[settings.channel.index] ?? Array(repeating: 0, count: 256)
             let peak = LevelsHistogramDisplay.scale(for: bins)
-            guard peak > 0 else { return }
-            var path = Path()
-            for index in 0..<256 {
-                let height = size.height * min(1, max(0, bins[index] / peak))
-                path.addRect(CGRect(x: CGFloat(index) * size.width / 256, y: size.height - height,
-                                    width: size.width / 256 + 0.1, height: height))
+            let color = settings.channel == .rgb ? palette.histogram : palette.channel(settings.channel.index)
+            ToneGraph.histogram(context, bins, peak: peak, in: plot, color: color, fill: 0.62, edge: 0.95)
+            // The tones past the input black and white points, which come out as black and white, dimmed, with a line
+            // at each point and a dashed one at the midtone.
+            let black = current.black / 255 * size.width, white = current.white / 255 * size.width
+            let gamma = (current.black + (current.white - current.black) * pow(0.5, current.gamma)) / 255 * size.width
+            context.fill(Path(CGRect(x: 0, y: 0, width: black, height: size.height)), with: .color(palette.clipped))
+            context.fill(Path(CGRect(x: white, y: 0, width: size.width - white, height: size.height)), with: .color(palette.clipped))
+            var marks = Path()
+            for x in [black, white] where x > 0.5 && x < size.width - 0.5 {
+                marks.move(to: CGPoint(x: x, y: 0)); marks.addLine(to: CGPoint(x: x, y: size.height))
             }
-            let color: Color = switch settings.channel { case .rgb: light ? Color(white: 0.4) : .gray; case .red: .red; case .green: .green; case .blue: .blue }
-            context.fill(path, with: .color(color))
+            context.stroke(marks, with: .color(palette.ink.opacity(0.35)), lineWidth: 1)
+            var middle = Path()
+            middle.move(to: CGPoint(x: gamma, y: 0)); middle.addLine(to: CGPoint(x: gamma, y: size.height))
+            context.stroke(middle, with: .color(palette.ink.opacity(0.22)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
         }.accessibilityLabel("Original \(settings.channel.title) histogram")
         .help("Linear histogram with automatic vertical scaling. Tall spikes may extend beyond the graph; all tones from 0 to 255 remain included.")
     }
@@ -137,17 +146,13 @@ struct LevelsSheet: View {
             let positions = output ? [current.outputBlack, current.outputWhite] : [current.black, gammaPosition, current.white]
             ForEach(positions.indices, id: \.self) { index in
                 let names = output ? ["Output black", "Output white"] : ["Input black", "Gamma", "Input white"]
-                Image(systemName: "triangle.fill").font(.system(size: 12))
-                    .foregroundStyle(index == 0 ? Color.black : index == positions.count - 1 ? .white : .gray)
-                    .shadow(color: .gray, radius: 0.5)
-                    // In Light, the white one outlined, as it would otherwise be lost against the panel.
-                    .overlay {
-                        if light, index == positions.count - 1 {
-                            Image(systemName: "triangle").font(.system(size: 12)).foregroundStyle(Color(white: 0.55))
-                        }
-                    }
-                    .frame(width: 22, height: 20).contentShape(Rectangle())
-                    .position(x: positions[index] / 255 * geometry.size.width, y: 9)
+                let fill = index == 0 ? Color(white: 0.04) : index == positions.count - 1 ? Color(white: 0.99) : Color(white: 0.5)
+                LevelsHandle().fill(fill)
+                    // Outlined in the panel's opposite, so black shows in Dark and white in Light.
+                    .overlay { LevelsHandle().stroke(light ? Color.black.opacity(0.45) : Color.white.opacity(0.55), lineWidth: 1) }
+                    .frame(width: 11, height: 10)
+                    .frame(width: 22, height: 14).contentShape(Rectangle())
+                    .position(x: positions[index] / 255 * geometry.size.width, y: 7)
                     .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(output ? "levelsOutput" : "levelsInput"))
                         .onChanged { drag in
                             let x = min(255, max(0, drag.location.x / geometry.size.width * 255))
@@ -167,5 +172,20 @@ struct LevelsSheet: View {
                     .accessibilityLabel(names[index].localized)
             }
         }.coordinateSpace(name: output ? "levelsOutput" : "levelsInput")
+    }
+}
+
+/// A Levels slider's handle: a triangle pointing up at its level, its corners eased.
+private struct LevelsHandle: Shape {
+    func path(in rect: CGRect) -> Path {
+        let top = CGPoint(x: rect.midX, y: rect.minY + 0.5)
+        let left = CGPoint(x: rect.minX + 0.5, y: rect.maxY - 0.5), right = CGPoint(x: rect.maxX - 0.5, y: rect.maxY - 0.5)
+        var path = Path()
+        path.move(to: CGPoint(x: (left.x + right.x) / 2, y: left.y))
+        path.addArc(tangent1End: right, tangent2End: top, radius: 1.5)
+        path.addArc(tangent1End: top, tangent2End: left, radius: 1.5)
+        path.addArc(tangent1End: left, tangent2End: right, radius: 1.5)
+        path.closeSubpath()
+        return path
     }
 }

@@ -526,7 +526,8 @@ extension EditorSession {
         }
     }
 
-    /// The Smear tool in Liquify, with `mode` its tool: from the Retouch menu and panel, as the tool's key picks it.
+    /// The Smear tool in Liquify, with `mode` its tool: from Filter › Liquify and the Portrait Retouch panel, as the tool's
+    /// key picks it.
     func selectLiquify(_ mode: LiquifyMode) {
         selectTool(.blur)
         guard tool == .blur else { return }

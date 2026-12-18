@@ -667,6 +667,9 @@ final class FilterEdit {
     /// Histogram, or the vectorscope chosen from its context menu.
     var cameraRawScopeMode: CameraRawScopeMode = .histogram
     var cameraRawScope: CameraRawScope?
+    /// Curves' histogram, to show behind the curve: what the layer holds inside the selection, measured as Levels does,
+    /// per channel (RGB, red, green, blue); nil until measured, and for every other filter.
+    var histogram: [[Double]]?
     /// RGB of the pixel under the pointer, in the adjusted preview.
     var cameraRawReadout: (red: Int, green: Int, blue: Int)?
     /// Vignette on an empty layer: the canvas it frames and fills.
@@ -940,6 +943,7 @@ extension EditorSession {
             edit.startedEmpty = startedEmpty
             edit.repeating = repeating
             filterEdit = edit
+            measureCurvesHistogram(edit)
             // Volumetric Light's depth model, downloaded the first time: the first preview waits for it, so the fog
             // doesn't draw from its own guess and then jump to the depth. Fetching and compiling it takes about 3 seconds;
             // a slow connection holds it only 5: then the fog guesses until the model is here, and redraws.
@@ -1143,6 +1147,18 @@ extension EditorSession {
         }
         filterEdit = nil
         brushRevision += 1
+    }
+
+    /// Measures Curves' histogram in the background, from the pixels its preview is made from: the layer, or under an
+    /// adjustment layer what lies beneath it.
+    func measureCurvesHistogram(_ edit: FilterEdit) {
+        guard edit.kind == .curves else { return }
+        let job = LevelsJob(image: edit.previewSource, settings: LevelsSettings(), selection: edit.selection, mapping: edit.previewMapping)
+        Task { @MainActor [weak self, weak edit] in
+            let bins = await Task.detached(priority: .userInitiated) { try? LevelsFilter.histogram(job) }.value
+            guard let self, let edit, self.filterEdit === edit, !Task.isCancelled else { return }
+            edit.histogram = bins
+        }
     }
 
     func commitFilter() async {

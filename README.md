@@ -69,7 +69,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 ### Portrait retouching
 - The Portrait Retouch panel (Retouch menu) sets up a retouch in one click, as ordinary layers to go on working on: frequency separation (Linear Light, rebuilding the photo to within a level, 16-bit for a 16-bit photo), skin smoothing behind a black mask to brush in, a neutral gray layer for dodge and burn, dual curves, and hidden black-and-white and color inspection views tuned to the face. Everyday and Studio presets; radii sized from the face Vision finds
 - One-click brush set-ups for dodge and burn, skin smoothing and the dual curves, and Liquify's tools
-- Face-Aware Liquify (Filter or Retouch menu): Vision finds each face, and sixteen sliders, Photoshop's, reshape its eyes, nose, mouth and face shape without a brush. Sized from the face's own landmarks, so they fit a face of any size turned any way; each face has its own settings; 16-bit and HDR layers are reshaped at their own depth; with a selection, what's outside it holds still
+- Face-Aware Liquify (Filter menu, beside Liquify): Vision finds each face, and sixteen sliders, Photoshop's, reshape its eyes, nose, mouth and face shape without a brush. Sized from the face's own landmarks, so they fit a face of any size turned any way; each face has its own settings; 16-bit and HDR layers are reshaped at their own depth; with a selection, what's outside it holds still
 - Layers are named as the compositor-retouch skill names its own, by the emoji they begin with, so each recognizes what the other made
 
 ### AI
@@ -79,6 +79,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 ### Adjustments and filters
 - Camera Raw filter: light, color, curves, color mixer, color grading, detail, optics and geometry, in a panel beside the canvas; each section resets to its defaults from its header
 - Levels (with Auto), Curves, Hue/Saturation, Exposure, Gradient Map, Grain, Black & White, Color Balance and Invert
+- Curves shows the layer's histogram behind the curve, between input and output ramps; Levels dims the tones its black and white points clip; Camera Raw's histogram shows where red, green and blue overlap in their mixes, as Lightroom's does
 - Gaussian Blur and Motion Blur that spread past a layer's edges
 - Sharpen, Reduce Noise, Add Noise, Vignette, Bloom / Glow, Dither, Scanlines, Pixelate, RGB Split, Lens Effects (anamorphic flare, starburst, mist, prism and bokeh in round, hexagon, oval or cat's-eye shapes), Tonal Contrast, Volumetric Light (fog that thickens with distance around the subject, lit by a light you place, with the photo's own lights glowing into it and optional beams), Rim Light (up to three colored lights behind the subject, with glow that wraps it into the light), Lens Correction and Remove Background
 - Live previews, limited to the selection when there is one

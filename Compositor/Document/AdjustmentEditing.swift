@@ -55,7 +55,9 @@ extension EditorSession {
                 settings.amount = original.resolvedNoiseAmount
                 settings.gaussian = original.resolvedNoiseGaussian
                 settings.monochromatic = original.resolvedNoiseMonochromatic
-                filterEdit = try FilterEdit(kind: original.kind.filterKind ?? .curves, layer: layer, selection: nil, settings: settings)
+                let edit = try FilterEdit(kind: original.kind.filterKind ?? .curves, layer: layer, selection: nil, settings: settings)
+                filterEdit = edit
+                measureCurvesHistogram(edit)
             }
             adjustmentOriginal = original
             beginEdit("Edit \(original.kind.rawValue) Adjustment")

@@ -23,7 +23,8 @@ struct FilterSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             switch edit?.kind ?? .gaussianBlur {
             case .curves:
-                CurvesControls(settings: Binding(get: { settings.curves }, set: { new in update { $0.curves = new } }))
+                CurvesControls(settings: Binding(get: { settings.curves }, set: { new in update { $0.curves = new } }),
+                               histogram: edit?.histogram)
             case .exposure:
                 control("Exposure", \.exposure.exposure, range: ExposureSettings.exposureRange, unit: "", decimals: 2, logarithmic: false)
                 control("Offset", \.exposure.offset, range: ExposureSettings.offsetRange, unit: "", decimals: 4, logarithmic: false)

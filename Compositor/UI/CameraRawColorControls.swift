@@ -9,6 +9,10 @@ struct CameraRawCurveControls: View {
     private enum Drag { case point(Int), divider(Int), region(WritableKeyPath<CameraRawCurveSettings, Double>, Double) }
     @State private var drag: Drag?
     @State private var selected: Int?
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
+    /// Under the parametric curve's plot, the strip its dividers sit in.
+    private static let dividerStrip: CGFloat = 14
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -26,7 +30,7 @@ struct CameraRawCurveControls: View {
                 .onChange(of: edit?.cameraRawPointChannel) { _, _ in selected = nil; drag = nil }
             }
             curveGraph
-                .frame(height: 150)
+                .aspectRatio(4 / 3, contentMode: .fit)
                 .help(edit?.cameraRawCurvePage == .parametric
                       ? "Drag up or down to lift or lower those tones. Drag a divider along the bottom to change which tones each region covers."
                       : "Drag a point. Click to add one. Double-click a point to remove it.")
@@ -64,24 +68,57 @@ struct CameraRawCurveControls: View {
         GeometryReader { geometry in
             let size = geometry.size
             Canvas { context, canvasSize in
-                var axis = Path()
-                axis.move(to: CGPoint(x: 0, y: canvasSize.height))
-                axis.addLine(to: CGPoint(x: canvasSize.width, y: 0))
-                context.stroke(axis, with: .color(CompositorAppearance.ink.opacity(0.25)), lineWidth: 1)
-                if edit?.cameraRawCurvePage == .parametric {
-                    stroke(samples: (0..<64).map { raw.curve.parametric(Double($0) / 63) }, in: context, size: canvasSize)
-                    for split in [raw.curve.shadowSplit, raw.curve.darkSplit, raw.curve.lightSplit] {
-                        let x = split / 100 * canvasSize.width
-                        var line = Path()
-                        line.move(to: CGPoint(x: x, y: canvasSize.height - 8))
-                        line.addLine(to: CGPoint(x: x, y: canvasSize.height))
-                        context.stroke(line, with: .color(CompositorAppearance.ink), lineWidth: 3)
+                let parametric = edit?.cameraRawCurvePage != .point
+                let plot = plot(in: canvasSize)
+                // Behind the curve, the tones the histogram above counts: the picture as graded, curve and all.
+                if let scope = edit?.cameraRawScope {
+                    let count = min(scope.red.count, scope.green.count, scope.blue.count)
+                    var tones = [Double](repeating: 0, count: count)
+                    for index in 0..<count {
+                        let sum: Double = scope.red[index] + scope.green[index] + scope.blue[index]
+                        tones[index] = sum / 3
                     }
+                    ToneGraph.histogram(context, ToneGraph.smoothed(tones), peak: LevelsHistogramDisplay.scale(for: tones), in: plot,
+                                        color: palette.histogram, fill: 0.3, edge: 0.35)
+                }
+                ToneGraph.grid(context, in: plot, color: palette.grid)
+                ToneGraph.baseline(context, in: plot, color: palette.baseline)
+                if parametric {
+                    let splits = [raw.curve.shadowSplit, raw.curve.darkSplit, raw.curve.lightSplit]
+                    func x(_ split: Double) -> CGFloat { plot.minX + split / 100 * plot.width }
+                    // The region being dragged, shaded across the plot.
+                    if case .region(let key, _) = drag {
+                        let bounds: (Double, Double) = key == \.shadows ? (0, splits[0]) : key == \.darks ? (splits[0], splits[1])
+                            : key == \.lights ? (splits[1], splits[2]) : (splits[2], 100)
+                        context.fill(Path(CGRect(x: x(bounds.0), y: plot.minY, width: x(bounds.1) - x(bounds.0), height: plot.height)),
+                                     with: .color(palette.ink.opacity(0.07)))
+                    }
+                    // Each divider: a faint line up through the plot, and a handle in the strip under it.
+                    var lines = Path()
+                    for split in splits {
+                        lines.move(to: CGPoint(x: x(split), y: plot.minY)); lines.addLine(to: CGPoint(x: x(split), y: plot.maxY))
+                    }
+                    context.stroke(lines, with: .color(palette.ink.opacity(0.13)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    for (index, split) in splits.enumerated() {
+                        let tip = CGPoint(x: x(split), y: plot.maxY + 3), foot = plot.maxY + Self.dividerStrip - 2
+                        var handle = Path()
+                        handle.move(to: tip)
+                        handle.addLine(to: CGPoint(x: tip.x + 5, y: foot)); handle.addLine(to: CGPoint(x: tip.x - 5, y: foot))
+                        handle.closeSubpath()
+                        var active = false
+                        if case .divider(index) = drag { active = true }
+                        context.fill(handle, with: .color(active ? Color.accentColor : palette.ink.opacity(0.7)))
+                    }
+                    ToneGraph.strokeCurve(context, ToneGraph.curve((0..<128).map { raw.curve.parametric(Double($0) / 127) }, in: plot),
+                                          color: palette.ink)
                 } else {
-                    stroke(samples: raw.curve.channelTable(currentPoints).map(Double.init), in: context, size: canvasSize)
+                    let channel = CameraRawPointChannel.allCases.firstIndex(of: edit?.cameraRawPointChannel ?? .rgb) ?? 0
+                    let color = palette.channel(channel)
+                    ToneGraph.strokeCurve(context, ToneGraph.curve(raw.curve.channelTable(currentPoints).map(Double.init), in: plot),
+                                          color: color)
                     for (index, point) in currentPoints.enumerated() {
-                        let rect = CGRect(x: CGFloat(point.x) * canvasSize.width - 4, y: CGFloat(1 - point.y) * canvasSize.height - 4, width: 8, height: 8)
-                        context.fill(Path(ellipseIn: rect), with: .color(selected == index ? .accentColor : CompositorAppearance.ink))
+                        ToneGraph.point(context, at: ToneGraph.location(of: CGPoint(x: point.x, y: point.y), in: plot), color: color,
+                                        selected: selected == index, palette: palette)
                     }
                 }
             }
@@ -100,8 +137,13 @@ struct CameraRawCurveControls: View {
                 removePoint(at: value.location, in: size)
             })
         }
-        .background(CompositorAppearance.graphBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .toneGraphWell(palette)
+    }
+
+    /// Where the curve is drawn in a graph `size` across, which every drag measures against: on the parametric page,
+    /// clear of the dividers' strip along the foot.
+    private func plot(in size: CGSize) -> CGRect {
+        ToneGraph.plot(in: size, bottom: edit?.cameraRawCurvePage == .point ? 0 : Self.dividerStrip)
     }
 
     private var currentPoints: [CurvePoint] {
@@ -137,21 +179,14 @@ struct CameraRawCurveControls: View {
         }
     }
 
-    private func stroke(samples: [Double], in context: GraphicsContext, size: CGSize) {
-        var path = Path()
-        for (index, sample) in samples.enumerated() {
-            let point = CGPoint(x: CGFloat(index) / CGFloat(max(1, samples.count - 1)) * size.width, y: (1 - sample) * size.height)
-            if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-        }
-        context.stroke(path, with: .color(CompositorAppearance.ink), lineWidth: 1.5)
-    }
-
     /// Parametric: pressing along the bottom takes the nearest divider; anywhere else, the tonal region under the pointer,
     /// raised or lowered as the pointer moves up or down, as Camera Raw's does.
     private func parametricDrag(at start: CGPoint, in size: CGSize) -> Drag {
-        let tone = Double(start.x / max(size.width, 1)) * 100
+        let plot = plot(in: size)
+        let tone = Double(ToneGraph.level(at: start, in: plot).x) * 100
         let splits = [raw.curve.shadowSplit, raw.curve.darkSplit, raw.curve.lightSplit]
-        if start.y > size.height - 18 {
+        // The dividers' strip, and the foot of the plot just above it.
+        if start.y > plot.maxY - 6 {
             return .divider(splits.indices.min { abs(splits[$0] - tone) < abs(splits[$1] - tone) } ?? 0)
         }
         let key: WritableKeyPath<CameraRawCurveSettings, Double> = tone < splits[0] ? \.shadows : tone < splits[1] ? \.darks
@@ -161,7 +196,8 @@ struct CameraRawCurveControls: View {
 
     /// Point: pressing on a point takes it; anywhere else adds one there and takes that.
     private func pointDrag(at start: CGPoint, in size: CGSize) -> Drag? {
-        let x = Double(start.x / max(size.width, 1)), y = 1 - Double(start.y / max(size.height, 1))
+        let level = ToneGraph.level(at: start, in: plot(in: size))
+        let x = Double(level.x), y = Double(level.y)
         var points = currentPoints
         let near = points.indices.min { hypot(points[$0].x - x, points[$0].y - y) < hypot(points[$1].x - x, points[$1].y - y) }
         if let near, hypot(points[near].x - x, points[near].y - y) < 0.055 { selected = near; return .point(near) }
@@ -176,7 +212,9 @@ struct CameraRawCurveControls: View {
     }
 
     private func continueDrag(_ value: DragGesture.Value, in size: CGSize) {
-        let x = Double(value.location.x / max(size.width, 1)), y = 1 - Double(value.location.y / max(size.height, 1))
+        let plot = plot(in: size)
+        let level = ToneGraph.level(at: value.location, in: plot)
+        let x = Double(level.x), y = Double(level.y)
         switch drag {
         case .point(let index):
             var points = currentPoints
@@ -196,7 +234,7 @@ struct CameraRawCurveControls: View {
                 }
             }
         case .region(let key, let start):
-            let amount = min(100, max(-100, start - Double(value.translation.height / max(size.height, 1)) * 200))
+            let amount = min(100, max(-100, start - Double(value.translation.height / plot.height) * 200))
             update { $0.curve[keyPath: key] = amount.rounded() }
         case nil: break
         }
@@ -204,7 +242,7 @@ struct CameraRawCurveControls: View {
 
     private func removePoint(at location: CGPoint, in size: CGSize) {
         var points = currentPoints
-        let x = location.x / size.width
+        let x = ToneGraph.level(at: location, in: plot(in: size)).x
         guard let index = points.indices.dropFirst().dropLast().min(by: { abs(points[$0].x - x) < abs(points[$1].x - x) }),
               abs(points[index].x - x) < 0.04 else { return }
         points.remove(at: index)

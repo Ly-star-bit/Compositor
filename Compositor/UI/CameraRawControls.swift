@@ -7,6 +7,8 @@ struct CameraRawControls: View {
     @Bindable var session: EditorSession
     @State private var expanded: Set<Section> = [.light, .color, .colorGrading]
     @State private var optionMonitor: Any?
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
 
     private var settings: FilterSettings { session.filterEdit?.settings ?? FilterSettings() }
     private var raw: CameraRawSettings { settings.cameraRaw }
@@ -35,18 +37,17 @@ struct CameraRawControls: View {
         let scope = session.filterEdit?.cameraRawScope
         let mode = session.filterEdit?.cameraRawScopeMode ?? .histogram
         return VStack(alignment: .leading, spacing: 4) {
-            ZStack {
-                graph(scope, mode: mode)
-                    .frame(height: 110)
-                    .background(CompositorAppearance.graphBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                HStack {
-                    clipButton(shadows: true)
-                    Spacer()
-                    clipButton(shadows: false)
+            graph(scope, mode: mode)
+                .frame(height: 110)
+                .toneGraphWell(palette)
+                .overlay(alignment: .top) {
+                    HStack {
+                        clipButton(shadows: true)
+                        Spacer()
+                        clipButton(shadows: false)
+                    }
+                    .padding(5)
                 }
-                .padding(4)
-            }
             .contextMenu {
                 Button("Histogram") { session.filterEdit?.cameraRawScopeMode = .histogram }
                 Button("Vectorscope") { session.filterEdit?.cameraRawScopeMode = .vectorscope }
@@ -73,9 +74,14 @@ struct CameraRawControls: View {
             else { session.filterEdit?.showsHighlightClipping.toggle() }
             if let edit = session.filterEdit { session.updateFilter(edit.settings, preview: edit.preview) }
         } label: {
+            // A small key in its corner: lit in the color it paints the clipped pixels when on.
+            let tint = shadows ? Color(red: 0.24, green: 0.48, blue: 1) : Color(red: 1, green: 0.28, blue: 0.26)
             Image(systemName: "triangle.fill")
-                .font(.caption2)
-                .foregroundStyle(on ? (shadows ? Color.blue : Color.red) : CompositorAppearance.ink.opacity(0.55))
+                .font(.system(size: 7, weight: .bold))
+                .foregroundStyle(on ? Color.white : palette.ink.opacity(0.6))
+                .frame(width: 18, height: 14)
+                .background(on ? tint : palette.ink.opacity(0.1), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(shadows ? "Show clipped shadows in blue on the preview." : "Show clipped highlights in red on the preview.")
@@ -84,41 +90,53 @@ struct CameraRawControls: View {
 
     private func graph(_ scope: CameraRawScope?, mode: CameraRawScopeMode) -> some View {
         Canvas { context, size in
-            guard let scope else { return }
             switch mode {
             case .histogram:
+                // Five zones, as Camera Raw's: blacks, shadows, exposure, highlights, whites.
+                ToneGraph.grid(context, in: CGRect(origin: .zero, size: size), columns: 5, rows: 1, color: palette.grid)
+                guard let scope else { return }
                 let peak = scope.peak
                 guard peak > 0 else { return }
-                ribbon(scope.red, color: .red, peak: peak, in: context, size: size)
-                ribbon(scope.green, color: .green, peak: peak, in: context, size: size)
-                ribbon(scope.blue, color: .blue, peak: peak, in: context, size: size)
+                // Clear of the top edge and the clipping keys, peaks included.
+                let plot = CGRect(x: 0, y: 8, width: size.width, height: size.height - 8)
+                ToneGraph.rgbHistogram(context, red: ToneGraph.smoothed(scope.red), green: ToneGraph.smoothed(scope.green),
+                                       blue: ToneGraph.smoothed(scope.blue), peak: peak, in: plot, light: palette.light)
             case .vectorscope:
+                // The scope square in the middle of the strip, saturation 1 on its ring, each hue in its own color.
+                let side = min(size.width, size.height) - 8
+                let origin = CGPoint(x: (size.width - side) / 2, y: (size.height - side) / 2)
+                let center = CGPoint(x: size.width / 2, y: size.height / 2), radius = side * 0.48
+                var guides = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+                guides.move(to: CGPoint(x: center.x - radius, y: center.y)); guides.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+                guides.move(to: CGPoint(x: center.x, y: center.y - radius)); guides.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+                context.stroke(guides, with: .color(palette.ink.opacity(0.14)), lineWidth: 1)
+                for sixth in 0..<6 {
+                    let angle = Double(sixth) / 6 * 2 * .pi
+                    let mark = CGPoint(x: center.x + cos(angle) * radius, y: center.y - sin(angle) * radius)
+                    context.fill(Path(ellipseIn: CGRect(x: mark.x - 2.5, y: mark.y - 2.5, width: 5, height: 5)),
+                                 with: .color(Color(hue: Double(sixth) / 6, saturation: 0.85, brightness: palette.light ? 0.8 : 0.95)))
+                }
+                guard let scope else { return }
                 let peak = scope.vectorscope.max() ?? 0
                 guard peak > 0 else { return }
-                let cell = size.width / CGFloat(CameraRawScope.scopeSide)
+                let count = CameraRawScope.scopeSide
+                let cell = side / CGFloat(count)
                 for index in scope.vectorscope.indices where scope.vectorscope[index] > 0 {
-                    let column = index % CameraRawScope.scopeSide
-                    let row = index / CameraRawScope.scopeSide
+                    let column = index % count
+                    let row = index / count
                     let amount = min(1, scope.vectorscope[index] / peak)
-                    let rect = CGRect(x: CGFloat(column) * cell, y: size.height - CGFloat(row + 1) * cell, width: cell + 0.2, height: cell + 0.2)
-                    context.fill(Path(rect), with: .color(CompositorAppearance.ink.opacity(0.15 + 0.85 * amount)))
+                    let dx = (Double(column) + 0.5) / Double(count) - 0.5, dy = (Double(row) + 0.5) / Double(count) - 0.5
+                    var hue = atan2(dy, dx) / (2 * .pi)
+                    if hue < 0 { hue += 1 }
+                    let saturation = min(1, hypot(dx, dy) / 0.48)
+                    let color = Color(hue: hue, saturation: 0.2 + 0.7 * saturation, brightness: palette.light ? 0.7 : 1)
+                    let rect = CGRect(x: origin.x + CGFloat(column) * cell, y: origin.y + side - CGFloat(row + 1) * cell,
+                                      width: cell + 0.2, height: cell + 0.2)
+                    context.fill(Path(rect), with: .color(color.opacity(0.3 + 0.7 * sqrt(amount))))
                 }
             }
         }
         .accessibilityLabel(mode == .histogram ? "RGB histogram" : "Vectorscope")
-    }
-
-    private func ribbon(_ bins: [Double], color: Color, peak: Double, in context: GraphicsContext, size: CGSize) {
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: size.height))
-        for index in bins.indices {
-            let x = CGFloat(index) * size.width / CGFloat(bins.count)
-            let height = size.height * min(1, max(0, bins[index] / peak))
-            path.addLine(to: CGPoint(x: x, y: size.height - height))
-        }
-        path.addLine(to: CGPoint(x: size.width, y: size.height))
-        path.closeSubpath()
-        context.fill(path, with: .color(color.opacity(0.55)))
     }
 
     @ViewBuilder private func disclosure(_ section: Section) -> some View {
