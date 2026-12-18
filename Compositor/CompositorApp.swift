@@ -11,6 +11,19 @@ struct CompositorApp: App {
         Button(kind.title + "…") { session.beginFilter(kind) }
             .disabled(!(kind == .vignette ? session.canVignette : session.canAdjustColors) || session.hueSaturation != nil)
     }
+    /// Filter › Liquify: the Liquify tool in each of its modes, and the commands that act on what it has done.
+    private var liquifyMenu: some View {
+        Menu("Liquify") {
+            ForEach(LiquifyMode.allCases, id: \.self) { mode in
+                Button(mode.title) { session.selectLiquify(mode) }
+            }
+            Divider()
+            Button("Restore All") { session.restoreLiquify() }.disabled(!session.canRestoreLiquify)
+            Button("Thaw All") { session.thawLiquify() }.disabled(!session.canThawLiquify)
+            Toggle("Show Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
+        }
+            .disabled(session.document == nil)
+    }
     var body: some Scene {
         Window("Compositor", id: "editor") {
             ProjectWorkspaceView(applicationDelegate: applicationDelegate).roundedControls()
@@ -386,7 +399,11 @@ struct CompositorApp: App {
                     let others = FilterKind.allCases.filter { $0 != .contentAwareFill && !$0.isImageAdjustment && !layered.contains($0) }
                     ForEach(layered, id: \.self) { filterMenuItem($0) }
                     Divider()
-                    ForEach(others, id: \.self) { filterMenuItem($0) }
+                    ForEach(others, id: \.self) { kind in
+                        filterMenuItem(kind)
+                        // Liquify beside Face-Aware Liquify, where Photoshop's Filter menu keeps it.
+                        if kind == .faceLiquify { liquifyMenu }
+                    }
                 }
                 Group {
                 CommandMenu("Layer") {
@@ -481,18 +498,6 @@ struct CompositorApp: App {
                         .disabled(!session.canBuildPortraitRetouch)
                     Button("Inspection Layers") { buildRetouch { $0.inspection = true } }
                         .disabled(!session.canBuildPortraitRetouch)
-                    Divider()
-                    filterMenuItem(.faceLiquify)
-                    Menu("Liquify") {
-                        ForEach(LiquifyMode.allCases, id: \.self) { mode in
-                            Button(mode.title) { session.selectLiquify(mode) }
-                        }
-                        Divider()
-                        Button("Restore All") { session.restoreLiquify() }.disabled(!session.canRestoreLiquify)
-                        Button("Thaw All") { session.thawLiquify() }.disabled(!session.canThawLiquify)
-                        Toggle("Show Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
-                    }
-                        .disabled(session.document == nil)
                 }
                 }
             }
