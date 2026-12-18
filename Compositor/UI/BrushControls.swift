@@ -29,26 +29,7 @@ struct BrushControls: View {
                         }.fixedSize()
                         .help("Liquify pushes pixels · Blur softens · Smudge drags color along")
                         if session.blurMode == .liquify {
-                            // Six tools: a menu, where segments would crowd the bar.
-                            Picker("Liquify", selection: $session.brushSettings.liquify) {
-                                ForEach(LiquifyMode.allCases, id: \.self) { mode in
-                                    Label(mode.title, systemImage: mode.symbol).tag(mode)
-                                }
-                            }
-                            .labelsHidden().pickerStyle(.menu).fixedSize()
-                            .help("Push moves pixels along with the brush, Push Left to the side of its way · Reconstruct puts them back, Smooth evens out kinks · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · Freeze Mask holds still what it paints red; so does a selection, everything outside it")
-                            // Its three commands, in a menu of their own: as buttons they ran the bar past the window.
-                            Menu {
-                                Button("Restore All") { session.restoreLiquify() }
-                                    .disabled(!session.canRestoreLiquify)
-                                Button("Thaw All") { session.thawLiquify() }
-                                    .disabled(!session.canThawLiquify)
-                                Divider()
-                                Toggle("Show Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
-                            } label: { Image(systemName: "ellipsis.circle") }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                            .help("Restore All puts back everything Liquify has moved on this layer · Thaw All clears the freeze mask · Show Mesh draws a grid bent as the pixels moved")
-                            .accessibilityLabel("Liquify Options")
+                            LiquifyBarTools(session: session)
                         }
                     }
                     if session.tool == .spotHealing {
@@ -212,3 +193,48 @@ struct CloneStampToolIcon: View {
         .accessibilityHidden(true)
     }
 }
+
+/// Liquify's tools in the options bar, each a click away as in Photoshop's Liquify, then what acts on what it has done:
+/// Show Mesh, Restore All, Thaw All, and Face-Aware Liquify.
+struct LiquifyBarTools: View {
+    @Bindable var session: EditorSession
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 1) {
+                ForEach(LiquifyMode.allCases, id: \.self) { mode in
+                    let on = session.brushSettings.liquify == mode
+                    Button { session.brushSettings.liquify = mode } label: {
+                        Image(systemName: mode.symbol).font(.system(size: 12, weight: .medium))
+                            .frame(width: 25, height: 22)
+                            .foregroundStyle(on ? Color.accentColor : .primary)
+                            .background(on ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.title).accessibilityLabel(mode.title)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(CompositorAppearance.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .help("Push moves pixels along with the brush, Push Left to the side of its way · Reconstruct puts them back, Smooth evens out kinks · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · Freeze Mask holds still what it paints red; so does a selection, everything outside it")
+            Toggle(isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) })) {
+                Label("Show Mesh", systemImage: "squareshape.split.3x3")
+            }
+            .toggleStyle(.button).fixedSize()
+            .help("Draw a grid bent as the pixels moved")
+            Button { session.restoreLiquify() } label: { Image(systemName: "arrow.uturn.backward.circle") }
+                .disabled(!session.canRestoreLiquify)
+                .help("Restore All".localized).accessibilityLabel("Restore All".localized)
+            Button { session.thawLiquify() } label: { Image(systemName: "sun.max.circle") }
+                .disabled(!session.canThawLiquify)
+                .help("Thaw All".localized).accessibilityLabel("Thaw All".localized)
+            Button { session.beginFilter(.faceLiquify) } label: { Label("Face-Aware Liquify…", systemImage: "face.smiling") }
+                .fixedSize()
+                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
+                .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
+        }
+    }
+}
+

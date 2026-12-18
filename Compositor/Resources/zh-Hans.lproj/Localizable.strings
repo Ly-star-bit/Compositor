@@ -1961,3 +1961,10 @@
 "Skin Tone" = "肤色";
 "Create the retouch layers on the Set Up page first; the brushes for them are here." = "先在「一键创建」页创建修图图层，这里的画笔才能用。";
 "Results show here: click one to use it." = "生成的结果会显示在这里，点一下即可使用。";
+"Fujifilm" = "富士";
+"Sony" = "索尼";
+"Panasonic" = "松下";
+"After %@ %@, by eye; not the maker's own" = "参照%@ %@ 调出，非官方";
+"Show Face Overlay" = "显示人脸轮廓";
+"Outline each face found on the picture, following the sliders; click a face there to choose it" = "在照片上描出找到的每张脸，跟着滑块变化；在照片上点一张脸即可选中它";
+"Draw a grid bent as the pixels moved" = "画出随像素移动而弯曲的网格";

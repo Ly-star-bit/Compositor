@@ -672,6 +672,8 @@ final class FilterEdit {
     /// Histogram, or the vectorscope chosen from its context menu.
     var cameraRawScopeMode: CameraRawScopeMode = .histogram
     var cameraRawScope: CameraRawScope?
+    /// Face-Aware Liquify: the faces' outlines drawn over the picture, as Photoshop's Show Face Overlay.
+    var showsFaceOverlay = true
     /// Curves' histogram, to show behind the curve: what the layer holds inside the selection, measured as Levels does,
     /// per channel (RGB, red, green, blue); nil until measured, and for every other filter.
     var histogram: [[Double]]?
@@ -1005,6 +1007,17 @@ extension EditorSession {
         var settings = edit.settings
         settings.rgbSplitCenter = point
         updateFilter(settings, preview: edit.preview)
+    }
+
+    /// Face-Aware Liquify: the face clicked on the canvas (document coordinates) becomes the one the sliders change.
+    func selectFace(at point: CGPoint) {
+        guard let edit = filterEdit, edit.kind == .faceLiquify, !edit.committing,
+              let index = FaceLiquify.face(at: point.applying(edit.mapping.inverted()), in: edit.faces),
+              index != edit.settings.faceLiquify.selected else { return }
+        var settings = edit.settings
+        settings.faceLiquify.selected = index
+        updateFilter(settings, preview: edit.preview)
+        brushRevision += 1
     }
 
     /// Volumetric Light's light, clicked or dragged on the canvas (document coordinates).

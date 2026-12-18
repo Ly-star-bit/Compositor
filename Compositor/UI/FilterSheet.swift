@@ -584,6 +584,9 @@ struct FilterSheet: View {
                 }
                 .help("The faces are numbered from the picture’s left; each has its own settings")
             }
+            Toggle("Show Face Overlay", isOn: Binding(get: { edit?.showsFaceOverlay ?? true },
+                                                      set: { edit?.showsFaceOverlay = $0; session.brushRevision += 1 }))
+                .help("Outline each face found on the picture, following the sliders; click a face there to choose it")
             CompositorSegmentedPicker("Group", selection: $faceGroup, options: FaceLiquifyGroup.allCases) { Text($0.title) }
             ZStack(alignment: .topLeading) {
                 ForEach(FaceLiquifyGroup.allCases, id: \.self) { group in

@@ -367,3 +367,44 @@ nonisolated enum FaceLiquify {
         return Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: width * height))
     }
 }
+
+extension FaceLiquify {
+    /// A line on the canvas tracing one feature: the jaw, a brow or the nose as an open line, an eye or the lips closed.
+    struct Outline: Equatable, Sendable {
+        var points: [CGPoint]
+        var closed: Bool
+    }
+
+    /// Each face's features, as Photoshop's Face-Aware Liquify outlines them over the picture, where the sliders have
+    /// moved them: the warp fills `p` from `p - displacement(p)` (`warp_field`), so what was at `q` now shows at the `p`
+    /// with `p - displacement(p) = q`, found by stepping toward it. In the faces' own pixels.
+    static func outlines(_ settings: FaceLiquifySettings, faces: [FaceLandmarks]) -> [[Outline]] {
+        let primitives = primitives(settings, faces: faces)
+        func moved(_ q: CGPoint) -> CGPoint {
+            guard !primitives.isEmpty else { return q }
+            var p = q
+            for _ in 0..<8 {
+                var dx: Float = 0, dy: Float = 0
+                primitives.withUnsafeBufferPointer {
+                    warp_field_displacement($0.baseAddress, Int32($0.count), Float(p.x), Float(p.y), &dx, &dy)
+                }
+                p = CGPoint(x: q.x + CGFloat(dx), y: q.y + CGFloat(dy))
+            }
+            return p
+        }
+        return faces.map { face in
+            [(face.contour, false), (face.leftBrow, false), (face.rightBrow, false), (face.leftEye, true), (face.rightEye, true),
+             (face.nose, false), (face.outerLips, true)]
+                .filter { $0.0.count > 1 }
+                .map { Outline(points: $0.0.map(moved), closed: $0.1) }
+        }
+    }
+
+    /// The face under `point` (in the faces' pixels): the nearest whose box, a little enlarged, holds it.
+    static func face(at point: CGPoint, in faces: [FaceLandmarks]) -> Int? {
+        faces.indices.filter { faces[$0].bounds.insetBy(dx: -faces[$0].bounds.width * 0.15, dy: -faces[$0].bounds.height * 0.15).contains(point) }
+            .min { hypot(faces[$0].bounds.midX - point.x, faces[$0].bounds.midY - point.y)
+                < hypot(faces[$1].bounds.midX - point.x, faces[$1].bounds.midY - point.y) }
+    }
+}
+

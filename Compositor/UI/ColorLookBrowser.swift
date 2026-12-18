@@ -89,6 +89,20 @@ struct ColorLookBrowser: View {
                         }
                     }
                     importTile
+                } else if category == .camera {
+                    // By maker, each look naming the built-in style it follows.
+                    ForEach(CameraBrand.allCases, id: \.self) { brand in
+                        Section {
+                            ForEach(ColorLook.recipes.filter { $0.category == .camera && $0.brand == brand }, id: \.id) { recipe in
+                                tile(key: recipe.id, title: recipe.id.localized, note: recipe.reference,
+                                     selected: !settings.isImported && settings.look == recipe.id) { pick(recipe) }
+                                    .help(String(localized: "After \(brand.title) \(recipe.reference ?? ""), by eye; not the maker's own"))
+                            }
+                        } header: {
+                            Text(brand.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, brand == .fujifilm ? 0 : 4)
+                        }
+                    }
                 } else {
                     ForEach(ColorLook.recipes.filter { $0.category == category }, id: \.id) { recipe in
                         tile(key: recipe.id, title: recipe.id.localized, selected: !settings.isImported && settings.look == recipe.id) {
@@ -109,7 +123,7 @@ struct ColorLookBrowser: View {
 
     nonisolated private static func key(_ entry: ColorLookLibrary.Entry) -> String { "file:" + entry.url.path }
 
-    private func tile(key: String, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func tile(key: String, title: String, note: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
                 ZStack {
@@ -126,6 +140,9 @@ struct ColorLookBrowser: View {
                 }
                 Text(title).font(.caption).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(selected ? Color.primary : Color.secondary)
+                if let note {
+                    Text(note).font(.caption2).lineLimit(1).truncationMode(.tail).foregroundStyle(.tertiary)
+                }
             }
             .contentShape(Rectangle())
         }

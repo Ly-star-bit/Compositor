@@ -1578,11 +1578,82 @@ final class CanvasView: NSView {
             if !visible.isNull, !visible.isEmpty { drawPixelGrid(in: visible, document: document, context: context) }
         }
         drawLiquifyOverlays(document: document, context: context)
+        drawFaceOverlay(document: document, context: context)
         drawTextBoxDraft()
     }
 
     /// While Liquify is the tool: its freeze mask in red, and with Show Mesh, its mesh, bent as the session has moved the
     /// pixels (a straight grid before anything has).
+    /// Face-Aware Liquify's faces, outlined over the picture where the sliders have moved them.
+    private func drawFaceOverlay(document: CanvasDocument, context: CGContext) {
+        guard let edit = session.filterEdit, edit.kind == .faceLiquify, edit.showsFaceOverlay, !edit.faces.isEmpty else { return }
+        let viewport = session.viewport
+        let origin = viewport.viewPoint(from: .zero, documentSize: document.size)
+        let across = viewport.viewPoint(from: CGPoint(x: 1, y: 0), documentSize: document.size)
+        let down = viewport.viewPoint(from: CGPoint(x: 0, y: 1), documentSize: document.size)
+        let toView = CGAffineTransform(a: across.x - origin.x, b: across.y - origin.y, c: down.x - origin.x, d: down.y - origin.y,
+                                       tx: origin.x, ty: origin.y)
+        Self.drawFaceOverlay(in: context, toView: edit.mapping.concatenating(toView), faces: edit.faces,
+                             outlines: FaceLiquify.outlines(edit.settings.faceLiquify, faces: edit.faces),
+                             selected: edit.settings.faceLiquify.selected)
+    }
+
+    /// The faces' features as smooth lines, `toView` taking the faces' pixels into this view: the selected face bright,
+    /// within corner marks, the others fainter. Each line is drawn over a dark one, so it shows on light skin and dark.
+    static func drawFaceOverlay(in context: CGContext, toView: CGAffineTransform, faces: [FaceLandmarks],
+                                outlines: [[FaceLiquify.Outline]], selected: Int) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        func smooth(_ points: [CGPoint], closed: Bool) -> CGPath {
+            let path = CGMutablePath()
+            guard points.count > 2 else { path.addLines(between: points); return path }
+            // Through the midpoints, each point a control: a gentle curve, as the features are.
+            func middle(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
+            if closed {
+                path.move(to: middle(points[points.count - 1], points[0]))
+                for i in points.indices { path.addQuadCurve(to: middle(points[i], points[(i + 1) % points.count]), control: points[i]) }
+                path.closeSubpath()
+            } else {
+                path.move(to: points[0])
+                for i in 1..<(points.count - 1) { path.addQuadCurve(to: middle(points[i], points[i + 1]), control: points[i]) }
+                path.addLine(to: points[points.count - 1])
+            }
+            return path
+        }
+        func stroke(_ path: CGPath, width: CGFloat, alpha: CGFloat) {
+            context.addPath(path)
+            context.setStrokeColor(CGColor(gray: 0, alpha: 0.45 * alpha))
+            context.setLineWidth(width + 2)
+            context.strokePath()
+            context.addPath(path)
+            context.setStrokeColor(CGColor(gray: 1, alpha: alpha))
+            context.setLineWidth(width)
+            context.strokePath()
+        }
+        for (index, face) in outlines.enumerated() {
+            let chosen = index == selected
+            for outline in face {
+                stroke(smooth(outline.points.map { $0.applying(toView) }, closed: outline.closed),
+                       width: chosen ? 1.5 : 1, alpha: chosen ? 0.95 : 0.5)
+            }
+            guard chosen, faces.indices.contains(index) else { continue }
+            // Corner marks around the chosen face.
+            let box = faces[index].bounds.insetBy(dx: -faces[index].bounds.width * 0.12, dy: -faces[index].bounds.height * 0.12)
+                .applying(toView)
+            let arm = min(18, min(box.width, box.height) / 4)
+            let marks = CGMutablePath()
+            for (corner, dx, dy) in [(CGPoint(x: box.minX, y: box.minY), arm, arm), (CGPoint(x: box.maxX, y: box.minY), -arm, arm),
+                                     (CGPoint(x: box.minX, y: box.maxY), arm, -arm), (CGPoint(x: box.maxX, y: box.maxY), -arm, -arm)] {
+                marks.move(to: CGPoint(x: corner.x + dx, y: corner.y))
+                marks.addLine(to: corner)
+                marks.addLine(to: CGPoint(x: corner.x, y: corner.y + dy))
+            }
+            stroke(marks, width: 2, alpha: 0.95)
+        }
+    }
+
     private func drawLiquifyOverlays(document: CanvasDocument, context: CGContext) {
         guard session.tool == .blur, session.blurMode == .liquify else { return }
         // The red shows whenever the mask belongs to this layer; the mesh bends only while the session goes on.
@@ -2063,6 +2134,12 @@ final class CanvasView: NSView {
         }
         if session.filterEdit?.kind == .progressiveBlur, !spaceHeld {
             beginProgressiveDrag(at: point)
+            return
+        }
+        // Face-Aware Liquify: a click on a face picks it, as the panel's Face menu does.
+        if session.filterEdit?.kind == .faceLiquify, !spaceHeld, let document = session.document {
+            session.selectFace(at: session.viewport.documentPoint(from: point, documentSize: document.size))
+            synchronizeDisplay()
             return
         }
         if session.filterEdit?.kind == .rgbSplit, session.filterEdit?.settings.rgbSplitRadial == true, !spaceHeld,
