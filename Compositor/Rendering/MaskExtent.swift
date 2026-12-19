@@ -9,8 +9,8 @@ nonisolated enum MaskExtent {
     /// were measured: for the tests that check the two come out alike.
     nonisolated(unsafe) static var isEnabled = true
 
-    /// How far past its last pixel that isn't black a mask can reach once resampled: this many of its own pixels, or of
-    /// the pixels it is drawn into, whichever is more.
+    /// How far past its last pixel that isn't black a mask can reach once resampled: this many of its own pixels and as
+    /// many of the pixels it is drawn into.
     static let margin: CGFloat = 4
 
     private final class Entry {
@@ -54,7 +54,7 @@ nonisolated enum MaskExtent {
     }
 
     /// Where `mask` lets anything through when Core Graphics draws it, or clips with it, into `rect`, its first row at
-    /// `rect.maxY` as images go: `extent(of:)` there, grown by `margin` and kept within `rect`. `unitsPerPixel`: the
+    /// `rect.maxY` as images go: `extent(of:)` there, grown by `margin`. `unitsPerPixel`: the
     /// drawing's units to a pixel of what it is drawn into. Empty when the mask lets nothing through.
     static func area(of mask: CGImage, drawnIn rect: CGRect, unitsPerPixel: CGFloat = 1) -> CGRect {
         let extent = extent(of: mask)
@@ -62,8 +62,8 @@ nonisolated enum MaskExtent {
         let across = rect.width / CGFloat(mask.width), down = rect.height / CGFloat(mask.height)
         let placed = CGRect(x: rect.minX + extent.minX * across, y: rect.maxY - extent.maxY * down,
                             width: extent.width * across, height: extent.height * down)
-        let reach = margin * max(abs(across), abs(down), unitsPerPixel)
-        let area = placed.insetBy(dx: -reach, dy: -reach).intersection(rect.standardized)
-        return area.isNull ? .zero : area
+        // Not kept within `rect`: a clip's edge at the mask's own, between pixels, would soften that edge a second time.
+        let reach = margin * (max(abs(across), abs(down)) + unitsPerPixel)
+        return placed.insetBy(dx: -reach, dy: -reach)
     }
 }

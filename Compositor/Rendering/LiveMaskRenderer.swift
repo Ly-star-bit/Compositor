@@ -48,9 +48,12 @@ nonisolated final class LiveMaskRenderer {
         // row at its top, as the whole of them is drawn back below.
         var target = bounds, part: CGImage?, origin = (x: 0, y: 0)
         if MaskExtent.isEnabled, settings.kind.isPerPixel, let area = adjustmentArea(id) {
-            let wanted = area.intersection(bounds)
-            guard !wanted.isNull, !wanted.isEmpty else { return }
             let across = CGFloat(context.width) / bounds.width, down = CGFloat(context.height) / bounds.height
+            // Drawn smaller than the document, the mask's edge reaches `margin` of these pixels past its own: as far as
+            // `adjustmentClip` lets it.
+            let wanted = area.insetBy(dx: -MaskExtent.margin / max(across, 0.0001), dy: -MaskExtent.margin / max(down, 0.0001))
+                .intersection(bounds)
+            guard !wanted.isNull, !wanted.isEmpty else { return }
             let left = floor((wanted.minX - bounds.minX) * across), top = floor((wanted.minY - bounds.minY) * down)
             let pixels = CGRect(x: left, y: top, width: ceil((wanted.maxX - bounds.minX) * across) - left,
                                 height: ceil((wanted.maxY - bounds.minY) * down) - top)

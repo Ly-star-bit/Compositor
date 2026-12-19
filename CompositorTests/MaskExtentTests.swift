@@ -69,16 +69,16 @@ struct MaskExtentTests {
     }
 
     /// Placed as Core Graphics draws an image into a rect, its first row at the top of it (`maxY`), and grown by the
-    /// margin a resampled edge can reach, inside the rect.
+    /// margin a resampled edge can reach: four of the mask's pixels and four of those it is drawn into.
     @Test func theAreaIsWhereTheMaskIsDrawn() throws {
         let lit = try mask(40, 30, lit: [CGRect(x: 10, y: 0, width: 4, height: 3)])
-        // Ten units to a mask pixel: the margin is four of them.
+        // Ten units to a mask pixel and one to a pixel drawn: 44 units round the lit columns 200–240 and rows 470–500.
         #expect(near(MaskExtent.area(of: lit, drawnIn: CGRect(x: 100, y: 200, width: 400, height: 300)),
-                     CGRect(x: 160, y: 430, width: 120, height: 70)))
-        // Drawn smaller than its pixels (a tenth of a unit to a mask pixel), the margin is four of the pixels it is drawn
-        // into, half a unit each: the lit rows 2.7–3, grown by two, kept within the rect.
+                     CGRect(x: 156, y: 426, width: 128, height: 118)))
+        // Drawn smaller than its pixels: a tenth of a unit to a mask pixel, half a unit to a pixel drawn, 2.4 units round
+        // the lit columns 1–1.4 and rows 2.7–3. Past the rect too: a clip's edge at the mask's own would soften it twice.
         #expect(near(MaskExtent.area(of: lit, drawnIn: CGRect(x: 0, y: 0, width: 4, height: 3), unitsPerPixel: 0.5),
-                     CGRect(x: 0, y: 0.7, width: 3.4, height: 2.3)))
+                     CGRect(x: -1.4, y: 0.3, width: 5.2, height: 5.1)))
         #expect(MaskExtent.area(of: try mask(40, 30, lit: []), drawnIn: CGRect(x: 0, y: 0, width: 400, height: 300)) == .zero)
     }
 
@@ -156,10 +156,13 @@ struct MaskExtentTests {
         return session
     }
 
-    private func composite(_ session: EditorSession, sixteenBit: Bool) throws -> CGImage {
+    /// `scale`: drawn at that many pixels to a document pixel, as the canvas is zoomed.
+    private func composite(_ session: EditorSession, sixteenBit: Bool, scale: CGFloat = 1) throws -> CGImage {
         let document = try #require(session.document)
-        let context = sixteenBit ? try DeepLayer.context(width: document.width, height: document.height, hdr: false)
-                                 : try BrushRaster.context(width: document.width, height: document.height, mask: false)
+        let width = Int((CGFloat(document.width) * scale).rounded()), height = Int((CGFloat(document.height) * scale).rounded())
+        let context = sixteenBit ? try DeepLayer.context(width: width, height: height, hdr: false)
+                                 : try BrushRaster.context(width: width, height: height, mask: false)
+        context.scaleBy(x: scale, y: scale)
         session.drawLiveComposite(document, in: context, sixteenBit: sixteenBit)
         return try #require(context.makeImage())
     }
@@ -172,11 +175,15 @@ struct MaskExtentTests {
         MaskExtent.isEnabled = false
         let whole = try composite(session, sixteenBit: sixteenBit)
         let exportedWhole = try await ImageExporter.shared.render(try #require(session.projectSnapshot()), sixteenBit: sixteenBit).image
+        let zoomed = try [0.1, 0.35, 2].map { try composite(session, sixteenBit: sixteenBit, scale: $0) }
         MaskExtent.isEnabled = true
         let within = try composite(session, sixteenBit: sixteenBit)
         let exportedWithin = try await ImageExporter.shared.render(try #require(session.projectSnapshot()), sixteenBit: sixteenBit).image
         #expect(try bytes(within) == bytes(whole), "the composite, as Stamp Visible and Merge draw it")
         #expect(try bytes(exportedWithin) == bytes(exportedWhole), "the export")
+        for (scale, before) in zip([0.1, 0.35, 2], zoomed) {
+            #expect(try bytes(try composite(session, sixteenBit: sixteenBit, scale: scale)) == bytes(before), "drawn at \(scale)")
+        }
         // And the retouch did something, so the comparison means something.
         let photo = try #require(session.document?.layers.first?.asset?.image)
         #expect(try bytes(exportedWithin) != bytes(photo))
