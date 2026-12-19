@@ -672,6 +672,8 @@
 "Frame delay" = "帧延迟";
 "Frames" = "帧";
 "Free" = "自由";
+"Free Transform" = "自由变换";
+"Free Transform Selection" = "自由变换选区内容";
 "Freehand" = "自由";
 "Frequency Separation" = "高低频（分频）";
 "Frequency separation and skin smoothing work from a layer with pixels. Select the photo’s layer and try again." = "高低频和磨皮需要基于含有像素的图层。请选择照片所在的图层后重试。";
@@ -1560,6 +1562,8 @@
 "Square" = "方形";
 "Stability AI's content filter blocked the result." = "结果被 Stability AI 的内容过滤器拦截。";
 "Stability AI's image editing: Erase to remove, Inpaint to fill and replace backgrounds, Outpaint to expand. Get a key at platform.stability.ai." = "Stability AI 的图像编辑：Erase 用于去除，Inpaint 用于填充和替换背景，Outpaint 用于扩图。可在 platform.stability.ai 获取密钥。";
+"Stamp" = "盖印";
+"Stamp Visible" = "盖印可见图层";
 "Starburst" = "星芒";
 "Start of the hue range, in degrees." = "色相范围的起点，单位为度。";
 "Start see-through, or with a white or black Background layer. Click to switch." = "从透明开始，或从白色或黑色背景图层开始。点按可切换。";
@@ -1701,7 +1705,7 @@
 "Tracking" = "字距";
 "Transform" = "变换";
 "Transform Layer" = "变换图层";
-"Transform Layer / Selection" = "变换图层 / 选区";
+"Transform Layer / Selection" = "自由变换图层 / 选区内容";
 "Transform Layer Mask" = "变换图层蒙版";
 "Transform Layers" = "变换图层";
 "Transform Mask" = "变换蒙版";

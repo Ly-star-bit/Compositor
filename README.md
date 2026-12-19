@@ -34,6 +34,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Adjustment layers: Hue/Saturation, Levels, Curves, Exposure, Gradient Map, Grain, Black & White, Color Balance, Invert, and filter layers: Gaussian Blur, Motion Blur, Progressive Blur, Sharpen, Reduce Noise, Noise, Vignette, Bloom / Glow, RGB Split, Lens Effects and Tonal Contrast
 - Layer effects: Stroke, Drop Shadow, Color Overlay, Inner Shadow, Outer Glow, Inner Glow and Fill (fades the layer's pixels and keeps its effects, so a layer can be just its stroke), rendered on the GPU and editable at any time
 - Merge Down, Merge Layers and Merge Group (⌘E)
+- Stamp Visible (Layer menu, ⌥⇧⌘E), Photoshop's: everything that shows as one new layer on top, the layers it came from all kept — one layer of the whole picture to liquify or transform after a stack of retouching. Hidden layers stay out of it. The stamp is named 📸 Stamp, and the portrait retouch takes it for a photo of its own: a retouch run on it is laid above it, the one underneath left as it was, and Hold to Compare leaves the stamp out too
 - Duplicate, rename inline, reorder and nest by drag and drop; Option-drag to duplicate; a right-click menu in the Layers panel
 - Copy and paste whole layers and folders (⌘C/⌘V with no selection), within a project or between projects, or drag them between projects
 
@@ -42,6 +43,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Free distort (⌘-drag a handle), with Shift to lock to an axis
 - Warp a single image layer, or the selected pixels (⌘T with a selection, or Layer › Warp Selection), with the curved grid icon immediately to the right of Align in the Move tool’s bar. Drag squares to reshape the grid, drag round handles to bend edges, and Option-click a square to pin or release it. Apply resamples the layer and its linked mask.
 - Puppet Warp (Layer › Puppet Warp, or the pin button in the warp's bar): click to place pins on the layer or the selected pixels and drag one; the picture round it follows, turning rather than stretching, while the other pins hold their places. Option-click a pin to remove it.
+- With pixels selected the Move tool works on them, as Photoshop's does: its box goes round the selection, a drag (or an arrow key) moves the selected pixels, Option-drag a copy of them, and a drag of a handle lifts them to scale, rotate or distort as ⌘T does. Deselect (⌘D) to move the whole layer; live text, shapes, movies and animations always move whole
 - Transform several layers, or a whole folder, together
 - Snapping to canvas and layer edges and centers, with guides
 - Distances (View › Show › Distances): pixel gaps to the canvas edges and nearby layers while moving a layer, and to the layer under the pointer with ⌘ held
@@ -62,7 +64,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Pen pressure for the Brush's size and opacity, on a graphics tablet; the Pen and Pencil follow it on their own
 - Spot Healing Brush (content-aware)
 - Clone Stamp, aligned or not, sampling one layer or all of them
-- Blur tool, on pixels or masks, with Smudge and Liquify, Photoshop's tools: Push, Reconstruct, Smooth, Twirl Clockwise and Counterclockwise, Pucker, Bloat, Push Left, and Freeze and Thaw Mask, painted in red. Liquify keeps what it has moved on a layer across strokes, so Reconstruct and Restore All put any of it back and Show Mesh draws it; a selection freezes everything outside it, and a pen's pressure can set the strength
+- Blur tool, on pixels or masks, with Smudge and Liquify, Photoshop's tools: Push, Reconstruct, Smooth, Twirl Clockwise and Counterclockwise, Pucker, Bloat, Push Left, and Freeze and Thaw Mask, painted in red. Liquify keeps what it has moved on a layer across strokes, so Reconstruct and Restore All put any of it back and Show Mesh draws it, out to the canvas's edges; a selection freezes everything outside it, and a pen's pressure can set the strength
 - Gradient tool and Shape tool (rectangles, rounded rectangles, ellipses and lines), which stay editable rather than being rasterized
 - Type tool (T): inline multiline editing in draggable, resizable paragraph boxes; font, size, color, alignment and spacing in the tool header; transform text and use it as a clipping mask
 - Eyedropper and a full color picker

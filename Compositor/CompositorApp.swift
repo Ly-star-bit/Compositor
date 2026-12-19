@@ -424,7 +424,7 @@ struct CompositorApp: App {
                         session.adjustmentEditingID = session.activeLayerID
                     }.disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
                     Divider()
-                    Button(session.canTransformSelection ? "Transform Selection" : "Transform Layer") { session.transformCommand() }
+                    Button(session.canTransformSelection ? "Free Transform Selection" : "Free Transform") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)
                     // Photoshop's Edit › Transform › Warp: the mesh over the selected pixels, or the layer.
                     Button(session.transformEdit?.floating != nil || session.canTransformSelection ? "Warp Selection" : "Warp Layer") {
@@ -462,6 +462,9 @@ struct CompositorApp: App {
                     Group {
                         Button(session.mergeTitle) { session.mergeLayers() }
                             .configuredKeyboardShortcut("e").disabled(!session.canMergeLayers)
+                        // Photoshop's ⌥⇧⌘E: everything showing as a new layer on top, the others kept.
+                        Button("Stamp Visible") { session.stampVisible() }
+                            .configuredKeyboardShortcut("e", modifiers: [.command, .option, .shift]).disabled(!session.canStampVisible)
                         // As in the Layers panel's menu: whichever would change a selected layer, both for a mix.
                         if session.canConvertToSixteenBit || !session.canConvertToEightBit {
                             Button("Convert to 16-Bit") { session.convertLayers(toSixteenBit: true) }

@@ -182,7 +182,7 @@ nonisolated enum MakeupLook: String, CaseIterable, Sendable {
 }
 
 extension EditorSession {
-    var makeupFolder: ImageLayer? { document?.layers.last { $0.isGroup && $0.name.hasPrefix(PortraitRetouchNames.makeupMark) } }
+    var makeupFolder: ImageLayer? { retouchLayer(marked: PortraitRetouchNames.makeupMark) { $0.isGroup } }
     var hasMakeup: Bool { makeupFolder != nil }
     var isMakeupShown: Bool { makeupFolder?.isVisible ?? false }
 
@@ -250,8 +250,11 @@ extension EditorSession {
                 RetouchMaskMemory.shared.remember(layers.filter { layer in parts.contains { $0.mask?.asset.image === layer.mask?.asset.image } })
                 return true
             }
-            let old = layers.filter { $0.isGroup && $0.name.hasPrefix(names.makeupMark) }.map(\.id)
-            layers.removeAll { layer in old.contains(layer.id) || old.contains { isInside(layer, $0) } }
+            // The photo's last makeup goes; one on the other side of a stamp is another photo's, and stays.
+            let old = layers.filter { $0.isGroup && $0.name.hasPrefix(names.makeupMark) && Self.retouch($0, isOf: photo, in: layers) }.map(\.id)
+            // Found first: `isInside` reads the layers, which can't go on while they are being taken out.
+            let gone = Set(layers.filter { layer in old.contains(layer.id) || old.contains { isInside(layer, $0) } }.map(\.id))
+            layers.removeAll { gone.contains($0.id) }
             var folder = ImageLayer(name: names.makeupFolder, blankSize: current.size)
             folder.isGroup = true
             folder.parentID = photo.parentID
@@ -385,7 +388,9 @@ extension EditorSession {
             }
             return false
         }
-        layers.removeAll { $0.id == folder.id || isInside($0) }
+        // Found first: `isInside` reads the layers, which can't go on while they are being taken out.
+        let gone = Set(layers.filter { $0.id == folder.id || isInside($0) }.map(\.id))
+        layers.removeAll { gone.contains($0.id) }
         beginEdit(String(localized: "Remove Makeup"))
         self.document?.layers = layers
         endEdit()

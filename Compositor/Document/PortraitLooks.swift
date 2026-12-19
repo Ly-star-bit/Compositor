@@ -108,7 +108,7 @@ extension EditorSession {
             }
             /// Sets the layer marked `mark` to `look`, adds it (behind `mask`) if there isn't one, or takes it away.
             func place(_ look: ColorLookSettings?, mark: String, name: (String) -> String, mask: LayerMask?) -> ImageLayer? {
-                let existing = layers.lastIndex { $0.name.hasPrefix(mark) && $0.adjustment != nil }
+                let existing = layers.lastIndex { $0.name.hasPrefix(mark) && $0.adjustment != nil && Self.retouch($0, isOf: photo, in: layers) }
                 guard let look else {
                     if let existing { layers.remove(at: existing) }
                     return nil
@@ -132,7 +132,7 @@ extension EditorSession {
             let added = [place(background, mark: names.backgroundLookMark, name: names.backgroundLook, mask: backgroundMask),
                          place(person, mark: names.personLookMark, name: names.personLook, mask: personMask)].compactMap { $0 }
             if !added.isEmpty {
-                if let folder = layers.last(where: { $0.isGroup && $0.name.hasPrefix(names.looksMark) }) {
+                if let folder = layers.last(where: { $0.isGroup && $0.name.hasPrefix(names.looksMark) && Self.retouch($0, isOf: photo, in: layers) }) {
                     let inside = layers.lastIndex { $0.parentID == folder.id } ?? layers.firstIndex { $0.id == folder.id }!
                     layers.insert(contentsOf: added.map { var layer = $0; layer.parentID = folder.id; return layer }, at: inside + 1)
                     collapsedGroupIDs.remove(folder.id)
@@ -154,10 +154,11 @@ extension EditorSession {
                     }
                     let retouch = [names.frequencyMark, names.skinMark, names.lightMark, names.autoMark, names.makeupMark]
                     let under = layers.filter { layer in
-                        layer.id == photo.id || (layer.parentID == photo.parentID && layer.isGroup
-                                                 && retouch.contains { layer.name.hasPrefix($0) })
-                            // The background's blur is a layer by itself, and the looks color it too.
-                            || (layer.parentID == photo.parentID && !layer.isGroup && layer.name.hasPrefix(names.backgroundBlurMark))
+                        // The photo's own retouches: one over a stamp above the photo is the stamp's.
+                        layer.id == photo.id || (layer.parentID == photo.parentID && Self.retouch(layer, isOf: photo, in: layers)
+                            && (layer.isGroup && retouch.contains { layer.name.hasPrefix($0) }
+                                // The background's blur is a layer by itself, and the looks color it too.
+                                || !layer.isGroup && layer.name.hasPrefix(names.backgroundBlurMark)))
                     }
                     let top = under.compactMap { anchor in layers.lastIndex { $0.id == anchor.id || isInside($0, anchor.id) } }.max()
                     let at = (top ?? layers.count - 1) + 1
@@ -185,7 +186,8 @@ extension EditorSession {
         let names = PortraitRetouchNames.self
         let mark = person ? names.personLookMark : names.backgroundLookMark
         guard canEditLayers, look.isValid,
-              let index = document?.layers.lastIndex(where: { $0.name.hasPrefix(mark) && $0.adjustment != nil }),
+              let layer = retouchLayer(marked: mark, where: { $0.adjustment != nil }),
+              let index = document?.layers.firstIndex(where: { $0.id == layer.id }),
               var adjustment = document?.layers[index].adjustment, adjustment.colorLookSettings != look else { return }
         adjustment.kind = .colorLookup
         adjustment.colorLook = look

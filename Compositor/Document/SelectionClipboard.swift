@@ -27,7 +27,10 @@ extension EditorSession {
     /// Whole-pixel bounds of what Copy takes: the selection, or the whole canvas without one.
     /// Path boolean operations leave tiny float noise (59.9999999), so round with a tolerance
     /// rather than letting it add a whole pixel.
-    func selectionCopyRegion() -> CGRect? {
+    func selectionCopyRegion() -> CGRect? { copyRegion(of: selection) }
+
+    /// The same bounds for `selection`, wherever it is shown.
+    func copyRegion(of selection: DocumentSelection?) -> CGRect? {
         guard let document else { return nil }
         let canvas = CGRect(origin: .zero, size: document.size)
         let bounds = selection?.coverageBounds ?? canvas

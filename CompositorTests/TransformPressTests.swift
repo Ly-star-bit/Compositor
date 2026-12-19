@@ -145,4 +145,173 @@ struct TransformPressTests {
         try drag(session, view, in: window, from: CGPoint(x: 210, y: 170), to: CGPoint(x: 210, y: 170), flags: [.command, .shift])
         #expect(session.selectedLayerIDs == [red, blue])
     }
+
+    // MARK: Pixels selected
+
+    private func select(_ session: EditorSession, _ view: CanvasView, _ rect: CGRect) {
+        session.applySelection(CGPath(rect: rect, transform: nil), mode: .replace, name: "Select")
+        view.synchronizeDisplay()
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ session: EditorSession, _ view: CanvasView, in window: NSWindow, at point: CGPoint,
+                       flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        let spot = session.viewport.viewPoint(from: point, documentSize: try #require(session.document?.size))
+        return try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: spot.x, y: view.bounds.height - spot.y),
+            modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    /// Waits for what a press or a release left going: pixels being lifted, or put back.
+    private func settle(_ done: () -> Bool) async throws {
+        for _ in 0..<600 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(done())
+    }
+
+    private func alpha(_ session: EditorSession, x: Int, y: Int) async throws -> Int {
+        let image = try await ImageExporter.shared.render(try #require(session.projectSnapshot())).image
+        let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        return Int(bytes[(y * image.width + x) * 4 + 3])
+    }
+
+    /// With pixels selected the Move tool's box goes round them, not round their layer, as Photoshop's does.
+    @Test func theBoxGoesRoundSelectedPixels() throws {
+        let (session, view, _) = try makeCanvas()
+        #expect(session.selectionTransformBox == nil)
+        select(session, view, CGRect(x: 160, y: 110, width: 40, height: 30))
+        #expect(session.selectionTransformBox == LayerTransform(origin: CGPoint(x: 160, y: 110), size: CGSize(width: 40, height: 30)))
+        session.deselect()
+        #expect(session.selectionTransformBox == nil)
+    }
+
+    /// A drag with pixels selected moves them, from wherever it starts, and leaves their layer where it was.
+    @Test func draggingWithPixelsSelectedMovesThemAndNotTheirLayer() async throws {
+        let (session, view, window) = try makeCanvas()
+        select(session, view, CGRect(x: 160, y: 110, width: 40, height: 30))
+        let layer = try #require(session.activeLayer?.transform)
+        try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 25))
+        try await settle { session.pixelMove == nil }
+        #expect(session.transformEdit == nil && session.activeLayer?.transform == layer)
+        #expect(session.selection?.path.boundingBoxOfPath == CGRect(x: 180, y: 115, width: 40, height: 30))
+        #expect(session.history.undoName == "Move Pixels")
+        #expect(session.selectionTransformBox?.origin == CGPoint(x: 180, y: 115), "the box goes with them")
+        // A hole where they were, and the layer's red where they are now.
+        #expect(try await alpha(session, x: 165, y: 112) == 0)
+        #expect(try await alpha(session, x: 200, y: 130) == 255)
+    }
+
+    /// A drag of one of the box's handles lifts the selected pixels as Cmd-T does and scales them: the layer stays.
+    @Test func draggingAHandleOfTheBoxTransformsTheSelectedPixels() async throws {
+        let (session, view, window) = try makeCanvas()
+        select(session, view, CGRect(x: 160, y: 110, width: 40, height: 30))
+        let layer = try #require(session.activeLayer?.transform), count = session.history.undoCount
+        // The middle of the box's right side.
+        let handle = CGPoint(x: 200, y: 125)
+        view.mouseDown(with: try mouse(.leftMouseDown, session, view, in: window, at: handle, flags: .control))
+        try await settle { session.transformEdit?.floating != nil }
+        view.mouseDragged(with: try mouse(.leftMouseDragged, session, view, in: window, at: CGPoint(x: 220, y: 125), flags: .control))
+        view.mouseUp(with: try mouse(.leftMouseUp, session, view, in: window, at: CGPoint(x: 220, y: 125), flags: .control))
+        let edit = try #require(session.transformEdit)
+        #expect(edit.floating != nil && edit.persistent, "it waits for Return, as Cmd-T's does")
+        #expect(abs(edit.draft.size.width - 60) < 1, "\(edit.draft)")
+        #expect(session.document?.layers.count == 2)
+        session.commitTransform()
+        #expect(session.document?.layers.count == 1 && session.activeLayer?.transform == layer)
+        #expect(session.history.undoCount == count + 1 && session.history.undoName == "Transform Selection")
+        #expect(abs((session.selectionTransformBox?.size.width ?? 0) - 60) < 1, "the box is round what was transformed")
+    }
+
+    /// The button up again before the pixels are lifted: the box waits, and the next drag of a handle scales them.
+    @Test func aClickOnAHandleLiftsTheSelectedPixelsForTheNextDrag() async throws {
+        let (session, view, window) = try makeCanvas()
+        select(session, view, CGRect(x: 160, y: 110, width: 40, height: 30))
+        let handle = CGPoint(x: 200, y: 125)
+        view.mouseDown(with: try mouse(.leftMouseDown, session, view, in: window, at: handle))
+        view.mouseUp(with: try mouse(.leftMouseUp, session, view, in: window, at: handle))
+        try await settle { session.transformEdit?.floating != nil }
+        #expect(session.transformEdit?.draft.size == CGSize(width: 40, height: 30))
+        try drag(session, view, in: window, from: handle, to: CGPoint(x: 220, y: 125), flags: .control)
+        #expect(abs((session.transformEdit?.draft.size.width ?? 0) - 60) < 1)
+        session.cancelTransform()
+        #expect(session.document?.layers.count == 1 && session.transformEdit == nil)
+    }
+
+    /// A second press while the pixels are still being lifted — on the handle again, or inside the box — starts
+    /// nothing of its own: one floating layer, and Escape puts everything back.
+    @Test(arguments: [200.0, 180.0])
+    func aPressWhileTheSelectedPixelsAreLiftedWaits(x: Double) async throws {
+        let (session, view, window) = try makeCanvas()
+        select(session, view, CGRect(x: 160, y: 110, width: 40, height: 30))
+        let before = session.document, count = session.history.undoCount
+        let handle = CGPoint(x: 200, y: 125), second = CGPoint(x: x, y: 125)
+        view.mouseDown(with: try mouse(.leftMouseDown, session, view, in: window, at: handle))
+        view.mouseUp(with: try mouse(.leftMouseUp, session, view, in: window, at: handle))
+        view.mouseDown(with: try mouse(.leftMouseDown, session, view, in: window, at: second))
+        view.mouseUp(with: try mouse(.leftMouseUp, session, view, in: window, at: second))
+        try await settle { session.transformEdit?.floating != nil }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(session.pixelMove == nil && session.document?.layers.count == 2)
+        #expect(session.transformEdit?.draft.size == CGSize(width: 40, height: 30))
+        session.cancelTransform()
+        #expect(session.document == before && session.history.undoCount == count)
+    }
+
+    /// The mask the target, not the pixels: the selection isn't of them, and the box and the drag are the layer's.
+    @Test func aSelectionWithTheMaskTargetedLeavesTheMoveToolOnTheLayer() throws {
+        let (session, view, window) = try makeCanvas()
+        session.addLayerMask()
+        #expect(session.isMaskSelected)
+        select(session, view, CGRect(x: 160, y: 110, width: 40, height: 30))
+        #expect(session.selectionTransformBox == nil && !session.canTransformSelection)
+        try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 30), flags: .control)
+        let origin = try #require(session.activeLayer?.transform.origin)
+        #expect(near(origin, CGPoint(x: 170, y: 110)), "layer origin \(origin)")
+    }
+
+    /// A live shape with a selection left over it still moves whole: cutting pixels out of it would make plain pixels
+    /// of it.
+    @Test func aLiveShapeMovesWholeWhateverIsSelected() throws {
+        let (session, view, window) = try makeCanvas()
+        session.selectTool(.shape)
+        session.beginShape(at: CGPoint(x: 40, y: 40))
+        session.dragShape(to: CGPoint(x: 120, y: 100), square: false, fromCenter: false)
+        session.finishShape()
+        session.selectTool(.move)
+        let shape = try #require(session.activeLayer)
+        #expect(shape.liveShape != nil)
+        select(session, view, CGRect(x: 50, y: 50, width: 30, height: 20))
+        #expect(session.canTransformSelection && session.selectionTransformBox == nil && !session.canMoveSelectedPixels)
+        try drag(session, view, in: window, from: CGPoint(x: 300, y: 250), to: CGPoint(x: 320, y: 260), flags: .control)
+        let moved = try #require(session.activeLayer)
+        #expect(moved.id == shape.id && moved.liveShape != nil, "still the shape")
+        #expect(near(moved.transform.origin, CGPoint(x: shape.transform.origin.x + 20, y: shape.transform.origin.y + 10)),
+                "\(moved.transform.origin)")
+    }
+
+    // MARK: Puppet pins
+
+    /// A click on the picture places a pin, a drag from one moves it while the others hold, Option-click takes one out.
+    @Test func puppetPinsArePlacedDraggedAndTakenOut() throws {
+        let (session, view, window) = try makeCanvas()
+        session.beginPuppetWarp()
+        let transform = try #require(session.transformEdit?.draft)
+        let first = CGPoint(x: 160, y: 110)
+        try drag(session, view, in: window, from: first, to: first)
+        #expect(session.transformEdit?.mesh?.puppet.count == 1 && session.transformEdit?.mesh?.changed == false)
+        try drag(session, view, in: window, from: CGPoint(x: 240, y: 190), to: CGPoint(x: 250, y: 195))
+        let mesh = try #require(session.transformEdit?.mesh)
+        let pins = mesh.puppetPoints(transform)
+        #expect(pins.count == 2 && mesh.changed && session.transformEdit?.persistent == true)
+        #expect(near(pins[0], first) && near(pins[1], CGPoint(x: 250, y: 195)), "\(pins)")
+        // A drag from a pin already there moves that one, and places no other.
+        try drag(session, view, in: window, from: pins[1], to: CGPoint(x: 245, y: 185))
+        let moved = try #require(session.transformEdit?.mesh).puppetPoints(transform)
+        #expect(moved.count == 2 && near(moved[1], CGPoint(x: 245, y: 185)) && near(moved[0], first), "\(moved)")
+        try drag(session, view, in: window, from: moved[1], to: moved[1], flags: .option)
+        #expect(session.transformEdit?.mesh?.puppet.count == 1)
+        #expect(session.document?.layers.count == 1)
+    }
 }

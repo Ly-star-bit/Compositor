@@ -236,6 +236,20 @@ struct DeepLayerTests {
         #expect(Set(try row(whole)[64..<192]).count > 100, "the moved pixels kept their fine steps")
     }
 
+    /// Moving the selected pixels — the Move tool's drag with a selection — leaves a 16-bit layer 16-bit.
+    @Test func movingSelectedPixelsKeepsSixteenBits() async throws {
+        let (session, url) = try await importedSession()
+        defer { try? FileManager.default.removeItem(at: url) }
+        session.setSelection(DocumentSelection(path: CGPath(rect: CGRect(x: 64, y: 0, width: 64, height: Self.height), transform: nil),
+                                               antialiased: false, feather: 0), name: "Strip")
+        #expect(session.beginPixelMove())
+        session.movePixels(by: CGSize(width: 32, height: 0))
+        await session.finishPixelMove()
+        #expect(session.history.undoName == "Move Pixels")
+        let whole = try #require(try session.activeLayer?.asset.flatMap { try DeepLayer.flattened($0) }, "still a 16-bit layer")
+        #expect(Set(try row(whole)).count > 150, "the pixels kept their fine steps")
+    }
+
     @Test func mergingKeepsSixteenBits() async throws {
         let (session, url) = try await importedSession()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -249,6 +263,18 @@ struct DeepLayerTests {
         #expect(session.document?.layers.count == 1)
         let deep = try #require(session.activeLayer?.asset?.deep, "the merged layer is 16-bit")
         #expect(Set(try row(deep)[64...]).count > 150, "and keeps the 16-bit layer's fine steps")
+    }
+
+    /// Stamp Visible of a 16-bit layer is a 16-bit layer, and the layer it came from is kept.
+    @Test func stampingKeepsSixteenBits() async throws {
+        let (session, url) = try await importedSession()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try #require(session.activeLayerID)
+        session.stampVisible()
+        #expect(session.document?.layers.count == 2 && session.activeLayerID != source)
+        let deep = try #require(session.activeLayer?.asset?.deep, "the stamp is 16-bit")
+        #expect(Set(try row(deep)).count > 200, "with the layer's fine steps")
+        #expect(session.document?.layers.first?.id == source && session.document?.layers.first?.asset?.deep != nil)
     }
 
     @Test func distortKeepsSixteenBits() async throws {

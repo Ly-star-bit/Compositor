@@ -263,11 +263,11 @@ private nonisolated struct Built: @unchecked Sendable {
 }
 
 extension EditorSession {
-    /// The layers a retouch made, by their marks: folders and the layers that stand by themselves. What the compare view
-    /// leaves out.
+    /// The layers a retouch made, by their marks: folders and the layers that stand by themselves — and the stamps
+    /// (Stamp Visible) that hold them baked in, which would cover the comparison. What the compare view leaves out.
     var retouchLayerIDs: Set<UUID> {
         let marks = PortraitRetouchNames.allMarks
-        return Set((document?.layers ?? []).filter { layer in marks.contains { layer.name.hasPrefix($0) } }.map(\.id))
+        return Set((document?.layers ?? []).filter { layer in marks.contains { layer.name.hasPrefix($0) } || Self.isStamp(layer) }.map(\.id))
     }
 
     /// Whether there is a retouch to compare the photo with.
@@ -291,33 +291,81 @@ extension EditorSession {
         document?.compareHidden = []
     }
 
-    /// The layer a portrait retouch works from: the active layer when it holds pixels, otherwise the lowest one that does.
+    /// The layer a portrait retouch works from: the active layer when it holds pixels; with one of a retouch's own layers
+    /// active, the photo that retouch lies on; otherwise the lowest layer that holds pixels.
     var retouchPhotoLayer: ImageLayer? {
         let marks = PortraitRetouchNames.allMarks
         let layers = document?.layers ?? []
-        /// Made by a retouch: marked, or in a marked folder (the frequency pair's layers aren't marked themselves).
-        func isRetouch(_ layer: ImageLayer) -> Bool {
-            var current: ImageLayer? = layer, depth = 0
+        if let active = activeLayer, Self.isPhoto(active, in: layers) { return active }
+        // A retouch's layer: the stamp (Stamp Visible) that retouch lies on, if one lies under it beside its outermost
+        // marked folder. A stamp is a photo of its own, with the retouch made for it above it.
+        if let active = activeLayer, Self.isRetouch(active, in: layers) {
+            var outer = active, current: ImageLayer? = active, depth = 0
             while let next = current, depth < 64 {
-                if marks.contains(where: { next.name.hasPrefix($0) }) { return true }
+                if marks.contains(where: { next.name.hasPrefix($0) }) { outer = next }
                 current = next.parentID.flatMap { id in layers.first { $0.id == id } }
                 depth += 1
             }
-            return false
+            if let at = layers.firstIndex(where: { $0.id == outer.id }),
+               let stamp = layers[..<at].last(where: { $0.parentID == outer.parentID && Self.isStamp($0) && Self.isPhoto($0, in: layers) }) {
+                return stamp
+            }
         }
-        func isPhoto(_ layer: ImageLayer) -> Bool {
-            layer.asset != nil && !layer.isGroup && layer.adjustment == nil && layer.text == nil && layer.shape == nil
-                && layer.gifAnimation == nil && !isRetouch(layer)
+        return layers.first { Self.isPhoto($0, in: layers) }
+    }
+
+    /// Made by a retouch: marked, or in a marked folder (the frequency pair's layers aren't marked themselves).
+    static func isRetouch(_ layer: ImageLayer, in layers: [ImageLayer]) -> Bool {
+        let marks = PortraitRetouchNames.allMarks
+        var current: ImageLayer? = layer, depth = 0
+        while let next = current, depth < 64 {
+            if marks.contains(where: { next.name.hasPrefix($0) }) { return true }
+            current = next.parentID.flatMap { id in layers.first { $0.id == id } }
+            depth += 1
         }
-        if let active = activeLayer, isPhoto(active) { return active }
-        return document?.layers.first(where: isPhoto)
+        return false
+    }
+
+    /// A layer of a photo's pixels, which a retouch can work from: an image layer that no retouch made.
+    static func isPhoto(_ layer: ImageLayer, in layers: [ImageLayer]) -> Bool {
+        layer.asset != nil && !layer.isGroup && layer.adjustment == nil && layer.text == nil && layer.shape == nil
+            && layer.gifAnimation == nil && !isRetouch(layer, in: layers)
+    }
+
+    /// A layer Stamp Visible made, while its name still says so: the picture as it was, with the retouches under it baked in.
+    static func isStamp(_ layer: ImageLayer) -> Bool {
+        layer.asset != nil && !layer.isGroup && layer.name.hasPrefix(PortraitRetouchNames.stampMark)
+    }
+
+    /// Whether `layer`, a retouch's, is `photo`'s own. Stamps divide the retouches beside them: what lies under a stamp
+    /// was made for the layer it was stamped from, and what lies over it, up to the next stamp, for the stamp. So the
+    /// photo's own are those between the stamp under it (itself, when it is one) and the next stamp above it. Without a
+    /// stamp every retouch is the photo's.
+    static func retouch(_ layer: ImageLayer, isOf photo: ImageLayer, in layers: [ImageLayer]) -> Bool {
+        // The layer or folder beside the photo that `layer` is, or lies in.
+        var beside = layer, depth = 0
+        while beside.parentID != photo.parentID {
+            guard depth < 64, let parent = beside.parentID.flatMap({ id in layers.first { $0.id == id } }) else { return true }
+            beside = parent
+            depth += 1
+        }
+        guard let at = layers.firstIndex(where: { $0.id == beside.id }), let own = layers.firstIndex(where: { $0.id == photo.id }) else { return true }
+        func divides(_ index: Int) -> Bool { layers[index].parentID == photo.parentID && isStamp(layers[index]) }
+        if let under = (0...own).last(where: divides), at < under { return false }
+        if let over = ((own + 1)..<layers.count).first(where: divides), at > over { return false }
+        return true
     }
 
     var canBuildPortraitRetouch: Bool { canEditLayers && !isProjectBusy && document != nil }
 
-    /// The topmost layer or folder whose name begins with `mark`.
-    func retouchLayer(marked mark: String) -> ImageLayer? {
-        document?.layers.last { $0.name.hasPrefix(mark) }
+    /// The topmost layer or folder whose name begins with `mark` (and that `fits`) among the photo's own
+    /// (`retouch(_:isOf:in:)`).
+    func retouchLayer(marked mark: String, where fits: (ImageLayer) -> Bool = { _ in true }) -> ImageLayer? {
+        guard let layers = document?.layers else { return nil }
+        let photo = retouchPhotoLayer
+        return layers.last { layer in
+            layer.name.hasPrefix(mark) && fits(layer) && (photo.map { Self.retouch(layer, isOf: $0, in: layers) } ?? true)
+        }
     }
 
     /// Builds the parts `options` asks for, as one undo step, then sets the brush up for the first one to paint on.
@@ -459,9 +507,11 @@ extension EditorSession {
             }
             return false
         }
-        /// Into the topmost folder already marked `mark`, at its top; otherwise a new folder `name` above `anchor`.
+        /// Into the photo's topmost folder already marked `mark`, at its top; otherwise a new folder `name` above `anchor`.
         func place(_ new: [ImageLayer], mark: String, name: String, above anchor: inout UUID?, parent: UUID?) {
-            if let existing = layers.last(where: { $0.isGroup && $0.name.hasPrefix(mark) }) {
+            if let existing = layers.last(where: { layer in
+                layer.isGroup && layer.name.hasPrefix(mark) && (photo.map { Self.retouch(layer, isOf: $0, in: layers) } ?? true)
+            }) {
                 let children = new.map { layer -> ImageLayer in var layer = layer; layer.parentID = existing.id; return layer }
                 let index = (layers.lastIndex { isInside($0, existing.id) } ?? layers.firstIndex { $0.id == existing.id }!) + 1
                 layers.insert(contentsOf: children, at: index)

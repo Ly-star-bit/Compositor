@@ -199,6 +199,10 @@ extension PortraitRetouchNames {
          deShineToneMark, poresMark, wrinklesMark, skinToneMark, backgroundBlurMark] + MakeupPart.allCases.map(\.mark)
     }
     static let wrinklesMark = "〰️", skinToneMark = "🥛", backgroundBlurMark = "🌫️"
+    /// At the front of the name of a layer Stamp Visible made. Not among `allMarks`: a stamp is a photo of its own, for a
+    /// retouch to work from, with the retouches under it baked in.
+    static let stampMark = "📸"
+    static var stamp: String { "📸 " + String(localized: "Stamp") }
     static var backgroundBlur: String { "🌫️ " + String(localized: "Background Blur") }
     static var skinTone: String { "🥛 " + String(localized: "Skin Tone · fair and warm") }
     static var wrinkles: String { "〰️ " + String(localized: "Wrinkles · fine lines") }
@@ -266,7 +270,7 @@ nonisolated enum AutoPortraitCurves {
 
 extension EditorSession {
     /// The top folder the one-click retouch made, if the project has one.
-    var autoPortraitFolder: ImageLayer? { document?.layers.last { $0.isGroup && $0.name.hasPrefix(PortraitRetouchNames.autoMark) } }
+    var autoPortraitFolder: ImageLayer? { retouchLayer(marked: PortraitRetouchNames.autoMark) { $0.isGroup } }
 
     var hasAutoPortrait: Bool { autoPortraitFolder != nil }
 
@@ -353,8 +357,9 @@ extension EditorSession {
                 RetouchMaskMemory.shared.remember(layers.filter { layer in parts.contains { $0.mask?.asset.image === layer.mask?.asset.image } })
                 return true
             }
-            // What an earlier run made goes; the new parts take its place.
-            let old = layers.filter { $0.isGroup && $0.name.hasPrefix(names.autoMark) }.map(\.id)
+            // What an earlier run made for the photo goes; the new parts take its place. One on the other side of a stamp
+            // is another photo's, and stays.
+            let old = layers.filter { $0.isGroup && $0.name.hasPrefix(names.autoMark) && Self.retouch($0, isOf: photo, in: layers) }.map(\.id)
             if !old.isEmpty {
                 func isInside(_ layer: ImageLayer, _ folder: UUID) -> Bool {
                     var parent = layer.parentID, depth = 0
@@ -365,7 +370,9 @@ extension EditorSession {
                     }
                     return false
                 }
-                layers.removeAll { layer in old.contains(layer.id) || old.contains { isInside(layer, $0) } }
+                // Found first: `isInside` reads the layers, which can't go on while they are being taken out.
+                let gone = Set(layers.filter { layer in old.contains(layer.id) || old.contains { isInside(layer, $0) } }.map(\.id))
+                layers.removeAll { gone.contains($0.id) }
             }
             let parent = photo.parentID
             var folder = ImageLayer(name: names.autoFolder, blankSize: current.size)
@@ -403,9 +410,10 @@ extension EditorSession {
         func end(of id: UUID) -> Int { layers.lastIndex { $0.id == id || isInside($0, id) }.map { $0 + 1 } ?? layers.count }
         var index = end(of: photo.id)
         for mark in marks {
-            // A retouch is a folder, but for the background's blur, a layer by itself.
+            // A retouch is a folder, but for the background's blur, a layer by itself. The photo's own: one over a stamp
+            // above the photo is the stamp's.
             if let folder = layers.last(where: { ($0.isGroup || mark == PortraitRetouchNames.backgroundBlurMark) && $0.name.hasPrefix(mark)
-                && $0.parentID == photo.parentID }) {
+                && $0.parentID == photo.parentID && retouch($0, isOf: photo, in: layers) }) {
                 index = max(index, end(of: folder.id))
             }
         }
@@ -565,7 +573,9 @@ extension EditorSession {
             }
             return false
         }
-        layers.removeAll { $0.id == folder.id || isInside($0) }
+        // Found first: `isInside` reads the layers, which can't go on while they are being taken out.
+        let gone = Set(layers.filter { $0.id == folder.id || isInside($0) }.map(\.id))
+        layers.removeAll { gone.contains($0.id) }
         beginEdit(String(localized: "Remove Auto Portrait"))
         self.document?.layers = layers
         endEdit()

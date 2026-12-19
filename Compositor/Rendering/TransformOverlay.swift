@@ -83,6 +83,10 @@ final class TransformOverlay: NSView {
     var geometry: TransformOverlayGeometry? {
         guard session.transformEdit?.mesh == nil, session.tool == .move, session.showsTransformControls || session.transformEdit?.persistent == true,
               let document = session.document else { return nil }
+        // Pixels selected: the box goes round them, not their layer — they are what the Move tool and Cmd-T work on.
+        if let box = session.selectionTransformBox {
+            return TransformOverlayGeometry(transform: box, viewport: session.viewport, documentSize: document.size)
+        }
         // Several layers selected, or a folder: one box around them all.
         if session.transformEdit?.group != nil || (session.transformEdit == nil && session.transformsAsGroup) {
             if let corners = session.transformEdit?.corners {

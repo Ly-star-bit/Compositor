@@ -18,6 +18,27 @@ extension EditorSession {
         return true
     }
 
+    /// A selection over one plain image layer, its pixels the target: the Move tool then works on the selected pixels,
+    /// not on the layer, as Photoshop's does. Live text and shapes, movies and animations still move whole — cutting
+    /// pixels out of one would make plain pixels of it.
+    var selectionIsOfPlainPixels: Bool {
+        guard transformEdit == nil, !isMaskSelected, selectedLayerIDs.count == 1, let layer = activeLayer, layer.asset != nil,
+              !layer.isGroup, layer.adjustment == nil, layer.liveText == nil, layer.liveShape == nil, layer.movie == nil,
+              layer.gifAnimation == nil, document?.effectiveVisibleIDs.contains(layer.id) == true else { return false }
+        return displayedSelection?.isEmpty == false
+    }
+
+    /// Whether a drag or an arrow key with the Move tool would move the selected pixels now.
+    var canMoveSelectedPixels: Bool { canTransformSelection && selectionIsOfPlainPixels }
+
+    /// The box the Move tool draws round such a selection: round the selected pixels — what Cmd-T would lift — not round
+    /// their layer, as Photoshop's transform controls go round a selection. While a drag moves them, round where they
+    /// are now.
+    var selectionTransformBox: LayerTransform? {
+        guard selectionIsOfPlainPixels, let region = copyRegion(of: displayedSelection) else { return nil }
+        return LayerTransform(origin: region.origin, size: region.size)
+    }
+
     /// Cmd-T: transforms the selected pixels when there is a selection, else the layer.
     func transformCommand() {
         if canTransformSelection { Task { await beginSelectionTransform() } }

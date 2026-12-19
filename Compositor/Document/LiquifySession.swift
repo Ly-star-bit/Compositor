@@ -82,12 +82,19 @@ import AppKit
         mesh = showsMesh ? meshPoints() : nil
     }
 
-    /// A grid about 48 cells across the canvas's longer side, each point moved as the pixels there were: a pixel at p
-    /// draws from p + its offset, so what was at a point now lies about that far back from it.
-    private func meshPoints() -> (columns: Int, rows: Int, points: [CGPoint]) {
+    /// The mesh's grid over a canvas: lines `step` pixels apart, about 48 cells across its longer side, the last row and
+    /// column on its far edges however the cells come out.
+    static func meshGrid(_ canvas: CGSize) -> (step: Int, columns: Int, rows: Int) {
         let width = Int(canvas.width), height = Int(canvas.height)
         let step = max(4, Int((Double(max(width, height)) / 48).rounded()))
-        let columns = (width - 1) / step + 1, rows = (height - 1) / step + 1
+        return (step, MetalWarp.meshCount(width, step: step), MetalWarp.meshCount(height, step: step))
+    }
+
+    /// The grid's points, each moved as the pixels there were: a pixel at p draws from p + its offset, so what was at a
+    /// point now lies about that far back from it.
+    private func meshPoints() -> (columns: Int, rows: Int, points: [CGPoint]) {
+        let width = Int(canvas.width), height = Int(canvas.height)
+        let (step, columns, rows) = Self.meshGrid(canvas)
         let offsets: [SIMD2<Float>] = warp?.meshOffsets(step: step).offsets ?? []
         var points: [CGPoint] = []
         points.reserveCapacity(columns * rows)

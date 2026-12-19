@@ -151,6 +151,9 @@ final class CanvasView: NSView {
     private var selectionDragStart: CGPoint?
     /// Document point where a Cmd-drag of the selected pixels began.
     private var pixelDragStart: CGPoint?
+    /// A handle of the box round selected pixels was pressed: `lifting` until they are lifted for the drag to transform,
+    /// when no other press starts anything; `held` while the button that pressed it is still down.
+    private var selectionLift = (lifting: false, held: false)
     private var duplicatesTransformOnDrag = false
     /// Snapping for the crop drag in progress, built when it starts (the zoom can't change mid-drag).
     private var cropSnap: CropSnap?
@@ -1711,11 +1714,10 @@ final class CanvasView: NSView {
         context.strokePath()
     }
 
-    /// The mesh before Liquify has moved anything: a grid about 48 cells across the canvas's longer side.
-    private static func straightMesh(_ size: CGSize) -> (columns: Int, rows: Int, points: [CGPoint]) {
+    /// The mesh before Liquify has moved anything: the session's grid (`LiquifySession.meshGrid`), straight.
+    static func straightMesh(_ size: CGSize) -> (columns: Int, rows: Int, points: [CGPoint]) {
         let width = Int(size.width), height = Int(size.height)
-        let step = max(4, Int((Double(max(width, height)) / 48).rounded()))
-        let columns = (width - 1) / step + 1, rows = (height - 1) / step + 1
+        let (step, columns, rows) = LiquifySession.meshGrid(size)
         var points: [CGPoint] = []
         for row in 0..<rows { for column in 0..<columns {
             points.append(CGPoint(x: min(column * step, width - 1), y: min(row * step, height - 1)))
@@ -2023,6 +2025,8 @@ final class CanvasView: NSView {
         if let guide = session.hitGuide(at: point) {
             return guide.axis == .vertical ? .resizeLeftRight : .resizeUpDown
         }
+        // Pixels selected: a drag moves them, not their layer.
+        if session.canMoveSelectedPixels, !flags.contains(.command) { return pixelDragCursor(duplicate: duplicate) }
         guard pressMovesLayer(at: point, flags: flags) else { return .arrow }
         return duplicate ? Self.duplicateCursor : Self.moveCursor
     }
@@ -2248,6 +2252,7 @@ final class CanvasView: NSView {
             // Double-click live text to edit it, without switching to the Type tool first.
             if event.clickCount >= 2, beginLiveTextEdit(at: point) { return }
             if beginGuideDrag(at: point) { return }
+            if beginSelectedPixelsDrag(at: point, modifiers: event.modifierFlags) { return }
             beginTransformDrag(at: point, modifiers: event.modifierFlags)
         } else if session.tool == .zoom {
             zoomDrag = (point, session.viewport.zoom, false, point.x, !optionHeld)
@@ -2520,6 +2525,7 @@ final class CanvasView: NSView {
         return horizontal ? CGPoint(x: pixel.x, y: anchor.y) : CGPoint(x: anchor.x, y: pixel.y)
     }
     override func mouseUp(with event: NSEvent) {
+        selectionLift.held = false
         if rgbSplitDrag || volumetricDrag {
             rgbSplitDrag = false
             volumetricDrag = false
@@ -2732,7 +2738,10 @@ final class CanvasView: NSView {
             let dx: CGFloat = event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0
             let dy: CGFloat = event.keyCode == 126 ? -step : event.keyCode == 125 ? step : 0
             if event.modifierFlags.contains(.option) { session.duplicateAndNudgeLayer(dx: dx, dy: dy) }
-            else { session.nudgeLayer(dx: dx, dy: dy) }
+            else if session.canMoveSelectedPixels {
+                // Pixels selected: the arrows move them, not their layer, as the tool's drag does.
+                Task { await session.nudgePixels(dx: dx, dy: dy); synchronizeDisplay() }
+            } else { session.nudgeLayer(dx: dx, dy: dy) }
         } else if (event.keyCode == 51 || event.keyCode == 117),
            event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             session.deleteKeyPressed()
@@ -3104,6 +3113,34 @@ final class CanvasView: NSView {
         guard let document = session.document else { return nil }
         let pixel = session.viewport.documentPoint(from: point, documentSize: document.size)
         return Double(axis == .vertical ? pixel.x : pixel.y)
+    }
+
+    /// The Move tool with pixels selected works on them, not on their layer, as Photoshop's does: a drag moves them
+    /// (Option, a copy of them), and a drag of the box's handles lifts them as Cmd-T does, to scale, turn or distort.
+    /// Command still picks a layer.
+    private func beginSelectedPixelsDrag(at point: CGPoint, modifiers: NSEvent.ModifierFlags) -> Bool {
+        // Pixels still being lifted for an earlier press: this one would work on what they are leaving.
+        if selectionLift.lifting { return true }
+        guard session.canMoveSelectedPixels, let document = session.document else { return false }
+        if transformOverlay.geometry?.hit(point) != nil {
+            selectionLift = (true, true)
+            Task {
+                await session.beginSelectionTransform()
+                let held = selectionLift.held
+                selectionLift = (false, false)
+                synchronizeDisplay()
+                // The button may have come up while the pixels were lifted: the box then waits for the next drag.
+                guard held, session.transformEdit?.floating != nil else { return }
+                beginTransformDrag(at: point, modifiers: modifiers)
+            }
+            return true
+        }
+        guard !modifiers.contains(.command) else { return false }
+        if session.beginPixelMove(duplicate: modifiers.contains(.option)) {
+            pixelDragStart = session.viewport.documentPoint(from: point, documentSize: document.size)
+            pixelDragCursor(duplicate: modifiers.contains(.option)).set()
+        } else { NSSound.beep() }
+        return true
     }
 
     private func beginTransformDrag(at point: CGPoint, modifiers: NSEvent.ModifierFlags) {

@@ -161,6 +161,30 @@ import Testing
         #expect(straight > 50, "points far from it stayed: \(straight)")
     }
 
+    /// The mesh reaches the canvas's far edges whatever its size: its last row and column lie on them, though the steps
+    /// between the others stop short.
+    @Test func theMeshReachesTheFarEdges() throws {
+        // 6000 / 48 = 125 to a cell: 32 cells across 4000 leave off at 3875, 124 pixels short.
+        let grid = LiquifySession.meshGrid(CGSize(width: 4000, height: 6000))
+        #expect(grid.step == 125 && grid.columns == 33 && grid.rows == 49)
+        let straight = CanvasView.straightMesh(CGSize(width: 4000, height: 6000))
+        #expect(straight.columns == 33 && straight.rows == 49 && straight.points.count == 33 * 49)
+        #expect(straight.points.first == .zero && straight.points.last == CGPoint(x: 3999, y: 5999))
+        #expect(straight.points[32] == CGPoint(x: 3999, y: 0) && straight.points[31] == CGPoint(x: 3875, y: 0))
+        // Cells that come out even end on the edge as they did.
+        let even = LiquifySession.meshGrid(CGSize(width: 193, height: 97))
+        #expect(even.step == 4 && even.columns == 49 && even.rows == 25)
+        guard MetalWarp.pipelines != nil else { return }
+        // The session's own, read back from the GPU: 300 × 200 in steps of 6.
+        let session = editor(try photo())
+        stroke(session, .push, across)
+        session.setLiquifyMesh(true)
+        let mesh = try #require(session.currentLiquifySession?.mesh)
+        #expect(mesh.columns == 51 && mesh.rows == 35 && mesh.points.count == 51 * 35)
+        let corner = try #require(mesh.points.last)
+        #expect(abs(corner.x - 299) < 0.01 && abs(corner.y - 199) < 0.01, "\(corner)")
+    }
+
     /// Smooth evens out a zigzag the pushes left: the mesh's kinks get smaller.
     @Test func smoothEvensOutKinks() throws {
         guard MetalWarp.pipelines != nil else { return }

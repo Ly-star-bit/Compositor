@@ -91,9 +91,9 @@ nonisolated enum BackgroundBlur {
 }
 
 extension EditorSession {
-    /// The layer Background Blur made, if the project has one beside the photo.
+    /// The layer Background Blur made for the photo, if the project has one.
     var backgroundBlurLayer: ImageLayer? {
-        document?.layers.last { !$0.isGroup && $0.name.hasPrefix(PortraitRetouchNames.backgroundBlurMark) }
+        retouchLayer(marked: PortraitRetouchNames.backgroundBlurMark) { !$0.isGroup }
     }
 
     var hasBackgroundBlur: Bool { backgroundBlurLayer != nil }
@@ -157,7 +157,10 @@ extension EditorSession {
                 layers[index].asset = asset
                 layers[index].transform = photo.transform
             } else {
-                layers.removeAll { !$0.isGroup && $0.name.hasPrefix(names.backgroundBlurMark) && $0.parentID == photo.parentID }
+                // The photo's last blur goes; one on the other side of a stamp is another photo's, and stays.
+                let old = layers.filter { !$0.isGroup && $0.name.hasPrefix(names.backgroundBlurMark) && $0.parentID == photo.parentID
+                    && Self.retouch($0, isOf: photo, in: layers) }.map(\.id)
+                layers.removeAll { old.contains($0.id) }
                 let maskImage = try result.mask.image(width: result.mask.width, height: result.mask.height)
                 var layer = ImageLayer(id: UUID(), asset: asset, name: names.backgroundBlur, isVisible: true, transform: photo.transform,
                                        opacity: 1, blendMode: .normal,

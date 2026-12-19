@@ -246,10 +246,14 @@ import Metal
         commit()
     }
 
-    /// The moves at every `step`th pixel across and down, row by row (`columns` to a row): where each pixel draws from,
-    /// less where it is. All zero before anything has moved.
+    /// How many mesh points lie along `length` pixels, one every `step`: the last pixel has one too where the steps stop
+    /// short of it, so the mesh reaches the far edge.
+    static func meshCount(_ length: Int, step: Int) -> Int { (length + step - 2) / step + 1 }
+
+    /// The moves at every `step`th pixel across and down, and at the last of each, row by row (`columns` to a row):
+    /// where each pixel draws from, less where it is. All zero before anything has moved.
     func meshOffsets(step: Int) -> (columns: Int, rows: Int, offsets: [SIMD2<Float>]) {
-        let columns = (width - 1) / step + 1, rows = (height - 1) / step + 1
+        let columns = Self.meshCount(width, step: step), rows = Self.meshCount(height, step: step)
         guard let offsets else { return (columns, rows, Array(repeating: .zero, count: columns * rows)) }
         return (columns, rows, sample(offsets, kernel: "warp_sample", step: step, columns: columns, rows: rows,
                                       format: .rg32Float, as: SIMD2<Float>.self))

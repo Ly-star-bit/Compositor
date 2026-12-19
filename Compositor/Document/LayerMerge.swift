@@ -43,23 +43,8 @@ extension EditorSession {
             if let source = copy.maskSourceID, !kept.contains(source) { copy.maskSourceID = nil }
             return copy
         }
-        let canvas = LayerTransform(origin: .zero, size: CGSize(width: document.width, height: document.height))
-        let asset: ImportedImage, placed: LayerTransform
-        if subset.contains(where: { $0.asset?.deep != nil }) {
-            // With a 16-bit layer in it, the merge is drawn at 16 bits from each 16-bit layer's own pixels, and the
-            // result is a 16-bit layer (`DeepLayer`).
-            guard let made = try? mergedSixteenBit(subset, document: document, canvas: canvas, name: plan.name) else { NSSound.beep(); return }
-            (asset, placed) = made
-        } else {
-            let flat = CanvasDocument(id: document.id, width: document.width, height: document.height,
-                                      layers: subset, resolution: document.resolution)
-            guard let context = try? BrushRaster.context(width: document.width, height: document.height, mask: false) else { return }
-            drawLiveComposite(flat, in: context)
-            guard let full = context.makeImage(),
-                  let trimmed = try? PixelFilter.trimmed(full, placed: canvas),
-                  let thumbnail = try? PixelAdjust.thumbnail(of: trimmed.image) else { NSSound.beep(); return }
-            (asset, placed) = (ImportedImage(image: trimmed.image, thumbnail: thumbnail, name: plan.name), trimmed.transform)
-        }
+        guard let (asset, placed) = composited(subset, of: document, name: plan.name,
+                                               sixteenBit: subset.contains { $0.asset?.deep != nil }) else { NSSound.beep(); return }
         var merged = ImageLayer(asset: asset, origin: placed.origin)
         merged.transform = placed
         merged.name = plan.name
@@ -75,6 +60,68 @@ extension EditorSession {
         beginEdit(plan.action)
         self.document?.layers = next
         activeLayerID = merged.id
+        endEdit()
+    }
+
+    /// `subset` composited as the canvas shows it and trimmed to what is there: a pixel layer's asset and where it goes.
+    /// `sixteenBit` (a 16-bit layer among them) draws it at 16 bits from each 16-bit layer's own pixels, and the asset
+    /// is a 16-bit layer's (`DeepLayer`).
+    private func composited(_ subset: [ImageLayer], of document: CanvasDocument, name: String,
+                            sixteenBit: Bool) -> (ImportedImage, LayerTransform)? {
+        let canvas = LayerTransform(origin: .zero, size: CGSize(width: document.width, height: document.height))
+        if sixteenBit { return try? mergedSixteenBit(subset, document: document, canvas: canvas, name: name) }
+        let flat = CanvasDocument(id: document.id, width: document.width, height: document.height,
+                                  layers: subset, resolution: document.resolution)
+        guard let context = try? BrushRaster.context(width: document.width, height: document.height, mask: false) else { return nil }
+        drawLiveComposite(flat, in: context)
+        guard let full = context.makeImage(),
+              let trimmed = try? PixelFilter.trimmed(full, placed: canvas),
+              let thumbnail = try? PixelAdjust.thumbnail(of: trimmed.image) else { return nil }
+        return (ImportedImage(image: trimmed.image, thumbnail: thumbnail, name: name), trimmed.transform)
+    }
+
+    /// Whether anything shows to stamp: a layer with pixels, visible.
+    var canStampVisible: Bool {
+        guard canEditLayers, let document, document.layers.count < 10_000 else { return false }
+        let visible = document.effectiveVisibleIDs
+        return document.layers.contains { $0.asset != nil && !$0.isGroup && visible.contains($0.id) }
+    }
+
+    /// Photoshop's Stamp Visible (⌥⇧⌘E): everything that shows, composited as the canvas shows it, as a new pixel layer,
+    /// and the layers it came from all left as they were — the whole picture as one layer, to liquify or transform when
+    /// it is a stack of retouching. It goes above the active layer, as Photoshop's does, and above anything showing
+    /// higher up, outside any folder: under a layer that went into it, that layer would count twice. Its name begins with
+    /// a mark of its own, by which the portrait retouch knows it for a photo of its own (`retouch(_:isOf:in:)`).
+    func stampVisible() {
+        commitTransform()
+        endCompare()
+        guard canStampVisible, let document else { return }
+        let layers = document.layers, visible = document.effectiveVisibleIDs
+        guard let (asset, placed) = composited(layers, of: document, name: PortraitRetouchNames.stamp,
+                                               sixteenBit: layers.contains { $0.asset?.deep != nil && visible.contains($0.id) })
+        else { NSSound.beep(); return }
+        var stamp = ImageLayer(asset: asset, origin: placed.origin)
+        stamp.transform = placed
+        // The outermost layer or folder each layer lies in.
+        let parents = Dictionary(uniqueKeysWithValues: layers.map { ($0.id, $0.parentID) })
+        func outermost(_ id: UUID) -> UUID {
+            var current = id, steps = 0
+            while let parent = parents[current] ?? nil, steps < 64 { current = parent; steps += 1 }
+            return current
+        }
+        var under = Set(layers.filter { !$0.isGroup && visible.contains($0.id) }.map { outermost($0.id) })
+        if let active = activeLayerID { under.insert(outermost(active)) }
+        // Above the topmost of those, and above what is clipped to it: a layer put between would break the stack up.
+        let outer = layers.filter { $0.parentID == nil }
+        var above = (outer.lastIndex { under.contains($0.id) } ?? outer.count - 1) + 1
+        while above < outer.count, outer[above].maskSourceID != nil { above += 1 }
+        var next = layers
+        next.insert(stamp, at: above < outer.count ? layers.firstIndex { $0.id == outer[above].id } ?? layers.count : layers.count)
+        guard (try? LayerHierarchy.validate(next.map(\.hierarchyRecord))) != nil else { NSSound.beep(); return }
+        finishOpacityEdit()
+        beginEdit("Stamp Visible")
+        self.document?.layers = next
+        activeLayerID = stamp.id
         endEdit()
     }
 
