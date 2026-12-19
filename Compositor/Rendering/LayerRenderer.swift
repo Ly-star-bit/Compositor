@@ -21,7 +21,12 @@ nonisolated enum LayerRenderer {
         context.rotate(by: transform.radians)
         context.scaleBy(x: transform.flipX ? -1 : 1, y: transform.flipY ? 1 : -1)
         let bounds = CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
-        if let clip { context.clip(to: coverage(of: clip, in: bounds), mask: clip.image) }
+        if let clip {
+            let rect = coverage(of: clip, in: bounds)
+            // Only where the mask lets anything through: behind a lip's or an eye's, a small part of the layer.
+            if MaskExtent.isEnabled { context.clip(to: MaskExtent.area(of: clip.image, drawnIn: rect, unitsPerPixel: 1 / max(device, 0.0001))) }
+            context.clip(to: rect, mask: clip.image)
+        }
         context.draw(source.image, in: coverage(of: source, in: bounds))
         context.restoreGState()
     }

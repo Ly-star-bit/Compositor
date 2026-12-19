@@ -179,14 +179,32 @@ nonisolated struct FolderMaskClip {
     /// Intersects the context's clip with this mask, placed exactly as `LayerRenderer.draw`
     /// places a layer's own mask, and leaves the context's transform as it found it.
     func apply(scale: CGFloat = 1, center: CGPoint, in context: CGContext) {
+        let (placement, rect) = placed(scale: scale, center: center)
+        context.interpolationQuality = transform.sampling.quality
+        context.concatenate(placement)
+        // Only where the mask lets anything through.
+        if MaskExtent.isEnabled {
+            let units = 1 / max(LayerRenderer.deviceScale(of: context), 0.0001)
+            context.clip(to: MaskExtent.area(of: image, drawnIn: rect, unitsPerPixel: units))
+        }
+        context.clip(to: rect, mask: image)
+        context.concatenate(placement.inverted())
+    }
+
+    /// Where `apply` lets anything through, in the space `center` is in: round what isn't black in the mask. `unitsPerPixel`:
+    /// that space's units to a pixel of what it will be drawn into.
+    func area(scale: CGFloat = 1, center: CGPoint, unitsPerPixel: CGFloat = 1) -> CGRect {
+        let (placement, rect) = placed(scale: scale, center: center)
+        return MaskExtent.area(of: image, drawnIn: rect, unitsPerPixel: unitsPerPixel).applying(placement)
+    }
+
+    /// How `apply` places the mask: about `center`, turned and flipped as the transform is, over `rect`.
+    private func placed(scale: CGFloat, center: CGPoint) -> (placement: CGAffineTransform, rect: CGRect) {
         let width = transform.size.width * scale, height = transform.size.height * scale
         let placement = CGAffineTransform(translationX: center.x, y: center.y)
             .rotated(by: transform.radians)
             .scaledBy(x: transform.flipX ? -1 : 1, y: transform.flipY ? 1 : -1)
-        context.interpolationQuality = transform.sampling.quality
-        context.concatenate(placement)
-        context.clip(to: CGRect(x: -width / 2, y: -height / 2, width: width, height: height), mask: image)
-        context.concatenate(placement.inverted())
+        return (placement, CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
     }
 
     /// Draws `ids` in order, each clipped by every folder containing it. `clip` says how to

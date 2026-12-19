@@ -17,6 +17,9 @@ nonisolated final class LiveMaskRenderer {
     var adjustment: (UUID) -> LayerAdjustment? = { _ in nil }
     var adjustmentOpacity: (UUID) -> Double = { _ in 1 }
     var adjustmentClip: (UUID, CGContext) -> Void = { _, _ in }
+    /// Where `adjustmentClip` lets an adjustment through, in `bounds`' space, when that's known: a color adjustment is
+    /// then worked out only there. Nil, it is worked out everywhere.
+    var adjustmentArea: (UUID) -> CGRect? = { _ in nil }
     var adjustmentScale: CGFloat = 1
     /// Compositing at 16 bits a channel (a 16-bit export or merge): clipping stacks get 16-bit surfaces, and
     /// adjustment layers work on the 16-bit pixels below them through `DeepLayer.run`, so a 16-bit layer under an
@@ -39,10 +42,33 @@ nonisolated final class LiveMaskRenderer {
         return (w, h)
     }
     private func adjust(_ id: UUID, in context: CGContext) {
-        guard let settings = adjustment(id), let original = context.makeImage() else { return }
+        guard let settings = adjustment(id) else { return }
+        // A color adjustment behind a mask is worked out only where the mask lets it through: the pixels there come out
+        // as they would from the whole, and elsewhere nothing of it shows. The context's pixels span `bounds`, the first
+        // row at its top, as the whole of them is drawn back below.
+        var target = bounds, part: CGImage?, origin = (x: 0, y: 0)
+        if MaskExtent.isEnabled, settings.kind.isPerPixel, let area = adjustmentArea(id) {
+            let wanted = area.intersection(bounds)
+            guard !wanted.isNull, !wanted.isEmpty else { return }
+            let across = CGFloat(context.width) / bounds.width, down = CGFloat(context.height) / bounds.height
+            let left = floor((wanted.minX - bounds.minX) * across), top = floor((wanted.minY - bounds.minY) * down)
+            let pixels = CGRect(x: left, y: top, width: ceil((wanted.maxX - bounds.minX) * across) - left,
+                                height: ceil((wanted.maxY - bounds.minY) * down) - top)
+                .intersection(CGRect(x: 0, y: 0, width: CGFloat(context.width), height: CGFloat(context.height)))
+            guard !pixels.isNull, pixels.width >= 1, pixels.height >= 1 else { return }
+            if pixels.width < CGFloat(context.width) || pixels.height < CGFloat(context.height),
+               let copied = Self.pixels(of: context, in: pixels) {
+                part = copied
+                origin = (Int(pixels.minX), Int(pixels.minY))
+                target = CGRect(x: bounds.minX + pixels.minX / across, y: bounds.minY + pixels.minY / down,
+                                width: pixels.width / across, height: pixels.height / down)
+            }
+        }
+        guard let original = part ?? context.makeImage() else { return }
         let region = adjustmentRegion?(bounds) ?? bounds, scale = adjustmentScale
         let deep = sixteenBit && original.bitsPerComponent == 16
-        guard var adjusted = try? deep ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument)
+        guard var adjusted = try? deep ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument,
+                                                                  origin: origin)
                                        : settings.apply(original, region: region, scale: scale, document: adjustmentDocument) else { return }
         // In a blend mode the adjustment blends at 8 bits.
         if blendMode(id) != .normal {
@@ -84,8 +110,23 @@ nonisolated final class LiveMaskRenderer {
         } else { image = adjusted }
         context.saveGState()
         adjustmentClip(id, context)
-        BrushRaster.draw(image, in: bounds, mask: false, context: context)
+        BrushRaster.draw(image, in: target, mask: false, context: context)
         context.restoreGState()
+    }
+    /// The pixels `rect` covers in `context` (in its pixels, the first row at the top), copied out as an image of their
+    /// own: one cut from the context's whole image would still hand its whole buffer to anything reading its bytes.
+    private static func pixels(of context: CGContext, in rect: CGRect) -> CGImage? {
+        guard let data = context.data, let space = context.colorSpace else { return nil }
+        let x = Int(rect.minX), y = Int(rect.minY), width = Int(rect.width), height = Int(rect.height)
+        let bytesPerPixel = context.bitsPerPixel / 8
+        guard bytesPerPixel > 0, x >= 0, y >= 0, x + width <= context.width, y + height <= context.height,
+              let copy = CGContext(data: nil, width: width, height: height, bitsPerComponent: context.bitsPerComponent,
+                                   bytesPerRow: width * bytesPerPixel, space: space, bitmapInfo: context.bitmapInfo.rawValue),
+              let into = copy.data else { return nil }
+        for row in 0..<height {
+            memcpy(into + row * copy.bytesPerRow, data + (y + row) * context.bytesPerRow + x * bytesPerPixel, width * bytesPerPixel)
+        }
+        return copy.makeImage()
     }
     /// Clipping stacks share the base's alpha instead of painting that
     /// alpha over itself. Other dependency links retain independent-mask behavior.

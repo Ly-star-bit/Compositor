@@ -77,6 +77,10 @@ actor ImageExporter {
                     FolderMaskClip(image: image, transform: layer.transform).apply(center: layer.transform.center, in: ctx)
                 }
             }
+            live.adjustmentArea = { id in
+                guard let layer = records[id], let image = snapshot.mask(for: layer)?.enabledImage else { return nil }
+                return FolderMaskClip(image: image, transform: layer.transform).area(center: layer.transform.center)
+            }
             live.prepareStacks(LayerHierarchy.visibleLayers(snapshot.manifest.layers).map(\.id), parent: { records[$0]?.parentID }, blend: { records[$0]?.blendMode ?? .normal })
             FolderMaskClip.draw(LayerHierarchy.visibleLayers(snapshot.manifest.layers).map(\.id), parent: { records[$0]?.parentID }, clip: { id in
                 guard let folder = records[id], let image = snapshot.mask(for: folder)?.enabledImage else { return nil }

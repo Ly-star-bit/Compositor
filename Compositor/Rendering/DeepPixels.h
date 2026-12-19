@@ -19,16 +19,17 @@
 // pixel. Strides are in bytes. Alpha is carried at 8 bits (it's coverage), so all inputs share it.
 
 // The 8-bit image `step` steps above a 16-bit one's `low` (0 for `low` itself), kept within alpha: in every
-// color channel, or with `channel` 0–2 only in that one (-1 for all).
+// color channel, or with `channel` 0–2 only in that one (-1 for all). `originX` and `originY` place the image's first
+// pixel in a larger picture it was cut from, so its rounding's dither is that picture's there.
 void deep_split(const uint16_t *deep, size_t deepStride, uint8_t *out, size_t stride, size_t width, size_t height,
-                int step, int channel);
+                int step, int channel, size_t originX, size_t originY);
 
 // The 16-bit result from an operation's results on `low` and one, two and four steps up (`deep_split` with steps 0, 1,
 // 2 and 4). Without `mixes`, only the first of each three is read, stepped in every channel; with it, the three are
-// red, green and blue stepped alone.
+// red, green and blue stepped alone. `originX` and `originY` as `deep_split` was given them.
 void deep_merge(const uint16_t *deep, size_t deepStride, const uint8_t *lowResult, const uint8_t *const nearResults[3],
                 const uint8_t *const midResults[3], const uint8_t *const farResults[3], size_t stride, uint16_t *out,
-                size_t outStride, size_t width, size_t height, int mixes);
+                size_t outStride, size_t width, size_t height, int mixes, size_t originX, size_t originY);
 
 // A painted 16-bit layer made whole: where its 8-bit pixels (`painted`, the base with the strokes over it) differ from
 // its 8-bit base alone (`base`), paint went there and its value is taken; elsewhere the 16-bit pixels in `deep` stay.

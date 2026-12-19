@@ -63,7 +63,7 @@ static inline DeepChange deep_change(float l, float s1, float s2, float s4, floa
     return fit;
 }
 void deep_split(const uint16_t *deep, size_t deepStride, uint8_t *out, size_t stride, size_t width, size_t height,
-                int step, int channel) {
+                int step, int channel, size_t originX, size_t originY) {
     deep_rows(height, ^(size_t first, size_t last) {
         for (size_t y = first; y < last; ++y) {
             const uint16_t *in = (const uint16_t *)((const uint8_t *)deep + y * deepStride);
@@ -72,7 +72,7 @@ void deep_split(const uint16_t *deep, size_t deepStride, uint8_t *out, size_t st
                 const uint16_t *p = in + x * 4;
                 long alpha = deep_alpha8(p[3]);
                 for (int c = 0; c < 3; ++c) {
-                    long value = deep_low(p[c], alpha, x, y, c) + (channel < 0 || channel == c ? step : 0);
+                    long value = deep_low(p[c], alpha, originX + x, originY + y, c) + (channel < 0 || channel == c ? step : 0);
                     o[x * 4 + c] = (uint8_t)(value > alpha ? alpha : value);
                 }
                 o[x * 4 + 3] = (uint8_t)alpha;
@@ -83,7 +83,7 @@ void deep_split(const uint16_t *deep, size_t deepStride, uint8_t *out, size_t st
 
 void deep_merge(const uint16_t *deep, size_t deepStride, const uint8_t *lowResult, const uint8_t *const nearResults[3],
                 const uint8_t *const midResults[3], const uint8_t *const farResults[3], size_t stride, uint16_t *out,
-                size_t outStride, size_t width, size_t height, int mixes) {
+                size_t outStride, size_t width, size_t height, int mixes, size_t originX, size_t originY) {
     deep_rows(height, ^(size_t first, size_t last) {
         for (size_t y = first; y < last; ++y) {
             const uint16_t *in = (const uint16_t *)((const uint8_t *)deep + y * deepStride);
@@ -96,7 +96,7 @@ void deep_merge(const uint16_t *deep, size_t deepStride, const uint8_t *lowResul
                 float past[3];
                 long room[3];
                 for (int k = 0; k < 3; ++k) {
-                    long low = deep_low(p[k], alpha, x, y, k);
+                    long low = deep_low(p[k], alpha, originX + x, originY + y, k);
                     past[k] = deep_past(p[k], low);
                     room[k] = alpha - low;
                 }

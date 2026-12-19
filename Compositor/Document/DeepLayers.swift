@@ -221,9 +221,11 @@ nonisolated enum DeepLayer {
     /// result off between them (`deep_merge`). The operation must return an image the size it was given.
     /// `mixesChannels`, for an operation whose output channels each depend on all three inputs (Camera Raw's color
     /// sliders): each input channel is stepped on its own, ten runs, and every output channel adds up how each moves it.
-    /// Read the other way, those came out banded.
-    static func run(_ deep: CGImage, mixesChannels: Bool = false, through operation: (CGImage) throws -> CGImage) throws -> CGImage {
-        if isHDR(deep) { return try normalizing(deep) { try run($0, mixesChannels: mixesChannels, through: operation) } }
+    /// Read the other way, those came out banded. `origin`: where the image's first pixel lies in a larger picture it was
+    /// cut from, so its dither is that picture's and it comes out as it would in the whole.
+    static func run(_ deep: CGImage, mixesChannels: Bool = false, origin: (x: Int, y: Int) = (0, 0),
+                    through operation: (CGImage) throws -> CGImage) throws -> CGImage {
+        if isHDR(deep) { return try normalizing(deep) { try run($0, mixesChannels: mixesChannels, origin: origin, through: operation) } }
         let width = deep.width, height = deep.height
         let source = try canonical(deep)
         guard let input = source.data else { throw ExportError.render }
@@ -236,7 +238,7 @@ nonisolated enum DeepLayer {
             let context = try BrushRaster.context(width: width, height: height, mask: false)
             guard let bytes = context.data else { throw ExportError.render }
             deep_split(input.assumingMemoryBound(to: UInt16.self), source.bytesPerRow, bytes.assumingMemoryBound(to: UInt8.self),
-                       context.bytesPerRow, width, height, step, channel)
+                       context.bytesPerRow, width, height, step, channel, origin.x, origin.y)
             guard let image = context.makeImage() else { throw ExportError.render }
             let result = try operation(image)
             guard result.width == width, result.height == height else { throw ExportError.render }
@@ -253,7 +255,7 @@ nonisolated enum DeepLayer {
         withExtendedLifetime((source, results)) {
             deep_merge(input.assumingMemoryBound(to: UInt16.self), source.bytesPerRow, buffers[0], runs(0), runs(1), runs(2),
                        results[0].bytesPerRow, outData.assumingMemoryBound(to: UInt16.self), out.bytesPerRow, width, height,
-                       mixesChannels ? 1 : 0)
+                       mixesChannels ? 1 : 0, origin.x, origin.y)
         }
         guard let result = out.makeImage() else { throw ExportError.render }
         return result

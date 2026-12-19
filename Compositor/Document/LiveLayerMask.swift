@@ -206,6 +206,10 @@ extension EditorSession {
                 FolderMaskClip(image: image, transform: layer.transform).apply(center: layer.transform.center, in: ctx)
             }
         }
+        live.adjustmentArea = { id in
+            guard let layer = records[id], let image = layer.mask?.enabledImage else { return nil }
+            return FolderMaskClip(image: image, transform: layer.transform).area(center: layer.transform.center)
+        }
         live.prepareStacks(document.renderLayers.map(\.id), parent: { records[$0]?.parentID }, blend: { records[$0].map { self.displayedBlendMode(for: $0) } ?? .normal })
         FolderMaskClip.draw(document.renderLayers.map(\.id), parent: { records[$0]?.parentID }, clip: { id in
             guard let folder = records[id], let image = folder.mask?.enabledImage else { return nil }

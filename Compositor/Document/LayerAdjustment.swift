@@ -12,6 +12,15 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
     case sharpen = "Sharpen", reduceNoise = "Reduce Noise"
     case colorLookup = "Color Lookup"
     var title: String { rawValue.localized }
+    /// Each pixel comes out of its own color alone, wherever it is: worked out on part of a picture, that part comes
+    /// out as it would in the whole. The blurs, sharpening and the rest read their neighbors, and Grain and Add Noise
+    /// their place in the document.
+    var isPerPixel: Bool {
+        switch self {
+        case .hsv, .levels, .curves, .exposure, .gradientMap, .invert, .blackWhite, .colorBalance, .colorLookup: true
+        default: false
+        }
+    }
     /// The menus' two groups, each in the order of the menu it comes from: the Image menu's color adjustments, then
     /// the Filter menu's filters.
     static let imageAdjustments: [Self] = [.curves, .levels, .hsv, .blackWhite, .colorBalance, .exposure, .gradientMap, .colorLookup,
@@ -216,13 +225,16 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     /// `apply` on 16-bit or HDR pixels (`DeepLayer`): the blurs once in Core Image, which keeps them as they are;
     /// Exposure exactly on HDR ones; through its color lookup when its channels mix; otherwise run several times and
     /// read between (`DeepLayer.run`).
-    func applySixteenBit(_ image: CGImage, region: CGRect? = nil, scale: CGFloat = 1, document: CGSize? = nil) throws -> CGImage {
+    /// `origin`: where `image`'s first pixel lies in the picture it was cut from, for part of one worked on alone
+    /// (`AdjustmentKind.isPerPixel`), so its rounding is the whole picture's there.
+    func applySixteenBit(_ image: CGImage, region: CGRect? = nil, scale: CGFloat = 1, document: CGSize? = nil,
+                         origin: (x: Int, y: Int) = (0, 0)) throws -> CGImage {
         if [.gaussianBlur, .motionBlur, .progressiveBlur, .bloomGlow, .lensEffects, .sharpen].contains(kind) {
             return try apply(image, region: region, scale: scale, sixteenBit: true, document: document)
         }
         if kind == .exposure, DeepLayer.isHDR(image) { return try DeepLayer.exposure(image, exposure) }
         if let lookup = sixteenBitLookup { return try DeepLayer.lookup(image, cube: lookup.cube, dimension: lookup.dimension) }
-        return try DeepLayer.run(image) { try apply($0, region: region, scale: scale, document: document) }
+        return try DeepLayer.run(image, origin: origin) { try apply($0, region: region, scale: scale, document: document) }
     }
 
     /// `sixteenBit`: the blurs render at the image's own depth (`FilterJob.sixteenBit`). `document`: the document's size,
