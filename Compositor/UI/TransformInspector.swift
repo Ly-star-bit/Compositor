@@ -57,14 +57,15 @@ struct TransformInspector: View {
                                      set: { session.locksTransformRatio = $0 != held.contains(.shift) })) { Image(systemName: "link") }
                     .toggleStyle(.button).help("Lock aspect ratio. Hold Shift while dragging a handle to turn it the other way.")
                 TransformValueField(label: "Scale", suffix: "%", fieldWidth: Self.scaleField, value: value.scalePercent(pixelSize: pixelSize), range: 0.1...30_000, finish: finish, returned: releaseFocus) { number in
-                    change { value in
+                    change("Scale") { value in
                         guard number > 0 else { return }
                         let factor = number / max(0.0001, value.scalePercent(pixelSize: pixelSize))
                         value = value.scaled(width: factor, height: factor, about: pivot)
                     }
                 }.fixedSize().help("Scale width and height together, about the reference point")
                 TransformValueField(label: "°", fieldWidth: Self.shortField, value: value.rotation, range: -360...360, finish: finish, returned: releaseFocus) { number in
-                    change { $0.rotation = number.truncatingRemainder(dividingBy: 360) }
+                    // About the reference point, as a drag on the box turns it.
+                    change("°") { value in value = value.rotated(by: number.truncatingRemainder(dividingBy: 360) - value.rotation, about: pivot) }
                 }.fixedSize()
 
             // Numbers describe an ordinary transform; while distorted, the corners are the controls.
@@ -86,7 +87,8 @@ struct TransformInspector: View {
                 .popover(isPresented: $showingMore, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
                         Picker("Sampling", selection: Binding(get: { value.sampling }, set: { sampling in
-                            change { $0.sampling = sampling }
+                            // A pick is a step of its own each time.
+                            change(nil) { $0.sampling = sampling }
                         })) {
                             ForEach(LayerSampling.allCases, id: \.self) { Text($0.rawValue.localized).tag($0) }
                         }
@@ -151,19 +153,21 @@ struct TransformInspector: View {
 
     private func field(_ label: String, value: CGFloat, range: ClosedRange<CGFloat> = -30_000...30_000,
                        set: @escaping (inout LayerTransform, CGFloat) -> Void) -> some View {
-        TransformValueField(label: label, fieldWidth: Self.longField, value: value, range: range, finish: finish, returned: releaseFocus) { number in change { set(&$0, number) } }
+        TransformValueField(label: label, fieldWidth: Self.longField, value: value, range: range, finish: finish, returned: releaseFocus) { number in change(label) { set(&$0, number) } }
     }
     /// A value typed, stepped or dragged shows on the canvas as it changes, and is applied without Cancel or Apply —
     /// a transform never resamples the layer's pixels, so there is nothing to confirm — as one undo step once the
     /// field is done with it (see `finish`), as a handle drag is when it's let go. An edit already waiting for Apply —
     /// ⌘T, a distortion, selected pixels being transformed — takes it as part of that edit.
-    private func change(_ update: (inout LayerTransform) -> Void) {
+    /// `field` names the field the value comes from: what it does until it is done with is one step of a transform
+    /// already under way, however many keystrokes or drag steps it takes.
+    private func change(_ field: String?, _ update: (inout LayerTransform) -> Void) {
         if session.transformEdit == nil {
             session.beginTransform(persistent: false)
             session.transformEdit?.fromFields = true
-        } else {
+        } else if session.transformEdit?.fromFields != true {
             // Part of a transform already under way: one Undo takes back what this value did.
-            session.recordTransformStep()
+            session.recordTransformStep(field: field)
         }
         guard var value = session.transformEdit?.draft else { return }
         update(&value)
@@ -177,7 +181,7 @@ struct TransformInspector: View {
     /// A skew typed into the bar: part of the transform in progress, which it starts when there is none.
     private func skew(horizontal: CGFloat? = nil, vertical: CGFloat? = nil) {
         if session.transformEdit == nil { session.beginTransform(persistent: true) }
-        session.skewTransform(horizontal: horizontal, vertical: vertical)
+        session.skewTransform(horizontal: horizontal, vertical: vertical, field: horizontal != nil ? "Skew H" : "Skew V")
     }
     /// A flip from the bar: about the reference point, as part of the transform in progress — or a step of its own,
     /// applied at once, when there is none.
@@ -195,12 +199,13 @@ struct TransformInspector: View {
     /// A field done with its value — a drag on its label let go, or the field left (Return, Tab, a click elsewhere):
     /// what the fields changed is applied, one undo step.
     private func finish() {
+        session.endTransformField()
         if session.transformEdit?.fromFields == true { session.commitTransform() }
     }
     /// W or H typed as a percentage of the pixels the layer places: that side is scaled about the reference point,
     /// and the other side with it while the ratio is locked.
     private func resize(toPercent percent: CGFloat, width: Bool) {
-        change { value in
+        change(width ? "W" : "H") { value in
             guard percent > 0 else { return }
             let side = width ? value.size.width : value.size.height
             let base = width ? pixelSize.width : pixelSize.height

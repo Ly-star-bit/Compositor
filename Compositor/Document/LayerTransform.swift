@@ -157,6 +157,7 @@ struct TransformEdit {
         var corners: [CGPoint]?
         var pivot: CGPoint
         var mesh: WarpMesh?
+        var skew: CGPoint
     }
     let layerID: UUID
     var draft: LayerTransform
@@ -182,6 +183,10 @@ struct TransformEdit {
     var skew = CGPoint.zero
     /// The edit as it stood before each handle adjustment, oldest first — Photoshop's Edit › Undo during a transform.
     var history: [Snapshot] = []
+    /// What a handle drag does with no modifier key held, as the box's menu chose it: each transform starts free.
+    var gesture: TransformGesture = .free
+    /// The Move bar's field whose value is still being typed or dragged: its changes are one step, not one a keystroke.
+    var openField: String? = nil
 }
 
 struct TransformDrag {
@@ -245,8 +250,10 @@ struct TransformDrag {
             let center = original.point(pivot)
             let delta = atan2(point.y - center.y, point.x - center.x)
                 - atan2(start.y - center.y, start.x - center.x)
-            result.rotation += delta * 180 / .pi
-            if shift { result.rotation = (result.rotation / 15).rounded() * 15 }
+            var rotation = original.rotation + delta * 180 / .pi
+            if shift { rotation = (rotation / 15).rounded() * 15 }
+            // Turned about the reference point, which stays where it is, as the angle is measured round it.
+            result = original.rotated(by: rotation - original.rotation, about: pivot)
         case .resize(let index):
             let handle = LayerTransform.handles[index]
             let anchorUnit = option ? CGPoint(x: 0.5, y: 0.5) : CGPoint(x: 1 - handle.x, y: 1 - handle.y)

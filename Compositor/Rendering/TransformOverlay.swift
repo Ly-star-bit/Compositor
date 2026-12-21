@@ -16,14 +16,14 @@ struct TransformOverlayGeometry: Equatable {
     }
 
     /// Handles for a distortion: its four corners (document pixels) and the midpoints of its edges.
-    init(corners: [CGPoint], viewport: CanvasViewport, documentSize: CGSize) {
+    init(corners: [CGPoint], viewport: CanvasViewport, documentSize: CGSize, pivotUnit: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
         let view = corners.map { viewport.viewPoint(from: $0, documentSize: documentSize) }
         func middle(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
         handles = [view[0], middle(view[0], view[1]), view[1], middle(view[1], view[2]),
                    view[2], middle(view[2], view[3]), view[3], middle(view[3], view[0])]
         showsRotation = false
-        // A distortion has no box to place a reference point in: its own middle stands in for one.
-        pivot = CGPoint(x: view.map(\.x).reduce(0, +) / 4, y: view.map(\.y).reduce(0, +) / 4)
+        // The reference point at its place in the shape, where turns and flips of the distortion go about it.
+        pivot = TransformEdit.point(pivotUnit, in: view)
     }
 
     /// Whether a press is on the reference point, to drag it somewhere else.
@@ -105,14 +105,14 @@ final class TransformOverlay: NSView {
         // Several layers selected, or a folder: one box around them all.
         if session.transformEdit?.group != nil || (session.transformEdit == nil && session.transformsAsGroup) {
             if let corners = session.transformEdit?.corners {
-                return TransformOverlayGeometry(corners: corners, viewport: session.viewport, documentSize: document.size)
+                return TransformOverlayGeometry(corners: corners, viewport: session.viewport, documentSize: document.size, pivotUnit: pivotUnit)
             }
             guard let box = session.transformEdit?.draft ?? session.groupTransformBox else { return nil }
             return TransformOverlayGeometry(transform: box, viewport: session.viewport, documentSize: document.size, pivotUnit: pivotUnit)
         }
         guard let layer = session.activeLayer, layer.asset != nil, !layer.isGroup, document.effectiveVisibleIDs.contains(layer.id) else { return nil }
         if let edit = session.transformEdit, edit.layerID == layer.id, let corners = edit.corners {
-            return TransformOverlayGeometry(corners: corners, viewport: session.viewport, documentSize: document.size)
+            return TransformOverlayGeometry(corners: corners, viewport: session.viewport, documentSize: document.size, pivotUnit: pivotUnit)
         }
         return TransformOverlayGeometry(transform: session.editedTransform(for: layer),
                                         viewport: session.viewport, documentSize: document.size, pivotUnit: pivotUnit)

@@ -108,6 +108,57 @@ struct TransformPressTests {
         #expect(near(try #require(session.transformEdit?.draft.point(CGPoint(x: 0, y: 0.5))), before))
     }
 
+    /// With the box up a press outside the canvas applies the transform, but not one on a handle out there: a layer
+    /// the size of the canvas has half of each corner handle past its edge.
+    @Test func aHandleOutsideTheCanvasIsStillDragged() throws {
+        let (session, view, window) = try makeCanvas()
+        let index = try #require(session.document?.layers.firstIndex { $0.id == session.activeLayerID })
+        let whole = LayerTransform(origin: .zero, size: CGSize(width: 400, height: 300))
+        session.document?.layers[index].transform = whole
+        session.beginTransform()
+        view.synchronizeDisplay()
+        let scale = session.viewport.pointsPerPixel
+        // Four points up and to the left of the top-left corner: on its handle, off the canvas.
+        try drag(session, view, in: window, from: CGPoint(x: -4 / scale, y: -4 / scale), to: CGPoint(x: 40, y: 30), flags: .control)
+        let draft = try #require(session.transformEdit?.draft, "still transforming")
+        #expect(draft.origin.x > 20 && draft.size.width < 390, "\(draft)")
+        // Well clear of the box and its handles, left of the canvas: that press applies it.
+        try drag(session, view, in: window, from: CGPoint(x: -60 / scale, y: 150), to: CGPoint(x: -60 / scale, y: 150), flags: .control)
+        #expect(session.transformEdit == nil)
+        #expect(session.activeLayer?.transform == draft)
+    }
+
+    /// A gesture chosen from the box's menu is what a handle dragged with no key held does, and the next transform
+    /// starts free again.
+    @Test func aGestureChosenFromTheBoxMenuIsWhatAPlainHandleDragDoes() throws {
+        let (session, view, window) = try makeCanvas()
+        session.beginTransform()
+        session.transformEdit?.gesture = .skew
+        view.synchronizeDisplay()
+        // The top side's handle, dragged along it: the top edge slides and the bottom one holds.
+        try drag(session, view, in: window, from: CGPoint(x: 200, y: 100), to: CGPoint(x: 230, y: 100), flags: .control)
+        let corners = try #require(session.transformEdit?.corners)
+        #expect(near(corners[0], CGPoint(x: 180, y: 100)) && near(corners[1], CGPoint(x: 280, y: 100)), "\(corners)")
+        #expect(near(corners[3], CGPoint(x: 150, y: 200)) && near(corners[2], CGPoint(x: 250, y: 200)), "\(corners)")
+        #expect(session.transformEdit?.gesture == .skew)
+        session.commitTransform()
+        session.beginTransform()
+        #expect(session.transformEdit?.gesture == .free)
+    }
+
+    /// The reference point of a distorted shape is drawn where turns go about it, and dragged, it follows the pointer.
+    @Test func aDistortedShapesReferencePointFollowsTheDrag() throws {
+        let (session, view, window) = try makeCanvas()
+        session.beginTransform()
+        session.beginDistort()
+        session.previewCorners([CGPoint(x: 150, y: 100), CGPoint(x: 260, y: 110), CGPoint(x: 250, y: 200), CGPoint(x: 150, y: 200)])
+        view.synchronizeDisplay()
+        let middle = try #require(session.transformEdit?.anchor)
+        try drag(session, view, in: window, from: middle, to: CGPoint(x: 170, y: 120), flags: .control)
+        #expect(near(try #require(session.transformEdit?.anchor), CGPoint(x: 170, y: 120)))
+        #expect(session.transformEdit?.corners?.first.map { near($0, CGPoint(x: 150, y: 100)) } == true, "the shape stays")
+    }
+
     @Test func draggingInsideWarpCarriesTheAnchorsRoundItAndLeavesPinnedPoints() throws {
         let (session, view, window) = try makeCanvas()
         session.beginWarp()
@@ -243,6 +294,24 @@ struct TransformPressTests {
         // A hole where they were, and the layer's red where they are now.
         #expect(try await alpha(session, x: 165, y: 112) == 0)
         #expect(try await alpha(session, x: 200, y: 130) == 255)
+    }
+
+    /// The box's menu with pixels selected turns them, lifted as a press on the box lifts them, not their layer: the
+    /// box drawn round them is what it acts on.
+    @Test func theBoxMenuTurnsTheSelectedPixelsNotTheirLayer() async throws {
+        let (session, view, _) = try makeCanvas()
+        select(session, view, CGRect(x: 160, y: 110, width: 40, height: 30))
+        let layer = try #require(session.activeLayer?.transform)
+        #expect(session.canMoveSelectedPixels)
+        let item = NSMenuItem()
+        item.representedObject = NSNumber(value: 90.0)
+        // The menu's own action, as Rotate 90° Clockwise calls it: popping the menu up would show it on screen.
+        view.perform(NSSelectorFromString("turnTransform:"), with: item)
+        try await settle { session.transformEdit?.floating != nil }
+        let draft = try #require(session.transformEdit?.draft)
+        #expect(abs(draft.rotation - 90) < 0.01 && draft.size == CGSize(width: 40, height: 30), "\(draft)")
+        session.commitTransform()
+        #expect(session.activeLayer?.transform == layer, "the layer itself stays")
     }
 
     /// A drag of one of the box's handles lifts the selected pixels as Cmd-T does and scales them: the layer stays.

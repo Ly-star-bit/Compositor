@@ -270,7 +270,8 @@ extension EditorSession {
         guard let edit = transformEdit, edit.mesh == nil, edit.corners == nil, edit.draft.isValid else { return }
         transformEdit = TransformEdit(layerID: edit.layerID, draft: edit.draft, persistent: true, floating: edit.floating,
                                       corners: DistortWarp.corners(of: edit.draft), mask: edit.mask, group: edit.group,
-                                      pivot: edit.pivot, skew: edit.skew, history: edit.history)
+                                      pivot: edit.pivot, skew: edit.skew, history: edit.history, gesture: edit.gesture,
+                                      openField: edit.openField)
     }
 
     /// Moves the distortion's corners; a twisted or collapsed shape is ignored.
