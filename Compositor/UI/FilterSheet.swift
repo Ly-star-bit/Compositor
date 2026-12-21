@@ -302,6 +302,7 @@ struct FilterSheet: View {
             session.previewVignetteColor()
             session.previewRimLightColor()
             session.previewVolumetricLightColor()
+            session.previewRelightColor()
             session.previewDitherColor()
         }
     }
@@ -456,16 +457,66 @@ struct FilterSheet: View {
             Spacer(minLength: 0)
         }
         .help("A look to start from: Natural, Warm Light, Subject Only or Sculpted Portrait, after Camera Raw's lighting masks")
-        if let area = relightArea {
-            relightDirection(around: area)
+        let lamps = settings.relight.lamps
+        let selected = min(max(0, edit?.relightLamp ?? 0), max(0, lamps.count - 1))
+        let lamp = lamps[min(selected, lamps.count - 1)]
+        // Which lamp the sliders below and a drag on the canvas work on; up to three are lit at once.
+        HStack(spacing: 8) {
+            Text("Light Source").fixedSize()
+                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
+                .frame(width: labelWidth, alignment: .leading)
+            Picker("Light Source", selection: Binding<Int>(get: { selected }, set: { edit?.relightLamp = $0 })) {
+                ForEach(Array(lamps.enumerated()), id: \.element.id) { index, _ in
+                    Text("Light \(index + 1)").tag(index)
+                }
+            }
+            .labelsHidden().fixedSize()
+            if lamps.count > 1 {
+                Button {
+                    if case .relightLight = session.colorPicker?.target { session.closeColorPicker(commit: true) }
+                    update { $0.relight.lamps.remove(at: selected) }
+                    edit?.relightLamp = max(0, min(selected, lamps.count - 2))
+                } label: { Image(systemName: "minus.circle") }
+                .buttonStyle(.borderless)
+                .help("Remove this light")
+            }
+            if lamps.count < RelightSettings.maximumLamps {
+                Button {
+                    if case .relightLight = session.colorPicker?.target { session.closeColorPicker(commit: true) }
+                    var fresh = settings.relight.nextLamp
+                    // In the corner of the visible part farthest from the lamps already there, so no two start on
+                    // top of each other; the first goes to the upper right.
+                    if let area = relightArea {
+                        let corners = [CGPoint(x: 0.85, y: 0.15), CGPoint(x: 0.85, y: 0.85),
+                                       CGPoint(x: 0.15, y: 0.85), CGPoint(x: 0.15, y: 0.15)].map {
+                            CGPoint(x: area.minX + area.width * $0.x, y: area.minY + area.height * $0.y)
+                        }
+                        let placed = lamps.compactMap(\.position)
+                        fresh.position = placed.isEmpty ? corners[0] : corners.max { first, second in
+                            let far = { (corner: CGPoint) in
+                                placed.map { hypot($0.x - corner.x, $0.y - corner.y) }.min() ?? 0
+                            }
+                            return far(first) < far(second)
+                        }
+                    }
+                    update { $0.relight.lamps.append(fresh) }
+                    edit?.relightLamp = lamps.count
+                } label: { Image(systemName: "plus.circle") }
+                .buttonStyle(.borderless)
+                .help("Add another light: tap or drag on the canvas to place it")
+            }
+            Spacer(minLength: 0)
         }
-        control("Height", \.relight.height, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+        if let area = relightArea {
+            relightDirection(around: area, lamp: lamp)
+        }
+        control("Height", \.relight[lamp: lamp.id].height, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How far in front of the picture the light stands: close, its rays fan out and it falls off quickly; far, they come nearly parallel")
-        control("Falloff", \.relight.falloff, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+        control("Falloff", \.relight[lamp: lamp.id].falloff, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How fast the light's effect fades with distance: none lights the whole picture alike; strong leaves what is far from it nearly as it was")
-        control("Strength", \.relight.strength, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+        control("Strength", \.relight[lamp: lamp.id].strength, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How much brighter what faces the light becomes")
-        control("Shadows", \.relight.shadows, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+        control("Shadows", \.relight[lamp: lamp.id].shadows, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How much darker what turns away from the light becomes")
         control("Softness", \.relight.softness, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How far the light wraps round before it gives way to shadow")
@@ -483,8 +534,15 @@ struct FilterSheet: View {
         .help(NormalModel.isDownloaded
               ? LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome")
               : LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome. The model, about 190 MB, downloads the first time"))
-        control("Warmth", \.relight.warmth, range: -100...100, unit: "", decimals: 0, logarithmic: false, track: .temperature)
-            .help("The light's color: cool to the left, warm to the right")
+        HStack(spacing: 10) {
+            Text("Color").frame(width: labelWidth, alignment: .leading)
+            Spacer()
+            Button { session.openRelightColorPicker(index: selected) } label: {
+                ColorSwatch(color: Color(.sRGB, red: lamp.color.red, green: lamp.color.green, blue: lamp.color.blue))
+            }
+            .buttonStyle(.plain)
+            .help("Choose this light's color")
+        }
         Toggle("Subject Only", isOn: flag(\.relight.subjectOnly))
             .help("Light only the subject and leave the scene behind it as it was; off, the scene is lit by its depth too")
         control("Edge", \.relight.edge, range: -100...100, unit: "", decimals: 0, logarithmic: false)
@@ -519,13 +577,16 @@ struct FilterSheet: View {
 
     /// Lighting Effects' direction: an angle and field that turn the lamp round the middle of the layer's visible part,
     /// at the radius it stands at, so it can be aimed from the keyboard as well as dragged on the canvas.
-    private func relightDirection(around area: CGRect) -> some View {
+    private func relightDirection(around area: CGRect, lamp: RelightLamp) -> some View {
         let center = CGPoint(x: area.midX, y: area.midY)
-        let here = settings.relight.position ?? center
+        let here = settings.relight[lamp: lamp.id].position ?? center
         let radius = max(hypot(here.x - center.x, here.y - center.y), 0.1 * max(area.width, area.height))
-        let degrees = Binding<Double>(get: { Relighting.degrees(of: settings.relight.position, around: center) },
+        let degrees = Binding<Double>(get: { Relighting.degrees(of: settings.relight[lamp: lamp.id].position, around: center) },
                                       set: { value in
-            update { $0.relight.position = Relighting.light(degrees: value.rounded(), around: center, radius: radius) }
+            // The panel writes its fields back as it opens, rounded; the same whole degree leaves the lamp where it is.
+            let whole = value.rounded()
+            guard whole != Relighting.degrees(of: settings.relight[lamp: lamp.id].position, around: center).rounded() else { return }
+            update { $0.relight[lamp: lamp.id].position = Relighting.light(degrees: whole, around: center, radius: radius) }
         })
         return HStack(spacing: 10) {
             Text("Direction").fixedSize()

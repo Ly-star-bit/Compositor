@@ -433,11 +433,14 @@ nonisolated enum PixelFilter {
         case .rimLight:
             image = try render(RimLighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.rimLight), job: job)
         case .relight:
-            // The light from the document into this image's unit square (across, rows running down).
-            let light = settings.relight.position.map { $0.applying(job.mapping.inverted()) }
-                .map { CGPoint(x: $0.x / CGFloat(width), y: $0.y / CGFloat(height)) }
+            // Each lamp from the document into this image's unit square (across, rows running down).
+            let lights = settings.relight.lamps.map { lamp -> CGPoint in
+                guard let position = lamp.position else { return Relighting.defaultLight }
+                let pixel = position.applying(job.mapping.inverted())
+                return CGPoint(x: pixel.x / CGFloat(width), y: pixel.y / CGFloat(height))
+            }
             image = try render(Relighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.relight,
-                                                light: light), job: job)
+                                                lights: lights), job: job)
         case .volumetricLight:
             // The light from the document into this image's pixels (rows top-down), then Core Image's (y up).
             let pixel = settings.volumetric.center?.applying(job.mapping.inverted())
@@ -646,6 +649,8 @@ final class FilterEdit {
     var preparing = false
     /// Add Noise's grain, fixed while the panel is open so changing Amount doesn't reshuffle it.
     let seed = UInt32.random(in: .min ... .max)
+    /// Lighting Effects: which of its lamps the panel shows and the canvas drags.
+    var relightLamp = 0
     /// Face-Aware Liquify: the faces found as the panel opened, in the layer's pixels, which the preview and OK both
     /// reshape, so OK makes what the preview showed.
     var faces: [FaceLandmarks] = []
@@ -1004,6 +1009,27 @@ extension EditorSession {
             edit.repeating = repeating
             filterEdit = edit
             measureCurvesHistogram(edit)
+            // Lighting Effects' lamp starts above and to the left of the layer's visible part, and moves above and to
+            // the left of the subject once the preview has found one, so the light falls across it rather than beside
+            // it. The first place stands until then, and without a subject.
+            if kind == .relight, !repeating, let fallback = settings.relight.position {
+                let source = edit.previewSource, mapping = edit.previewMapping
+                let width = source.width, height = source.height
+                Task { [weak self, weak edit] in
+                    let mask = await Task.detached(priority: .userInitiated) { try? RimLighting.subject(source) }.value
+                    guard let self, let edit, self.filterEdit === edit, !edit.committing, !edit.repeating,
+                          let mask, let bounds = Relighting.subjectBounds(of: mask) else { return }
+                    let unit = Relighting.startingLight(subject: bounds, width: width, height: height)
+                    let point = CGPoint(x: unit.x * CGFloat(width), y: unit.y * CGFloat(height)).applying(mapping)
+                    // Only while the lamp still stands where the panel put it: a drag, or a chosen place, keeps its own.
+                    guard edit.settings.relight.position == fallback else { return }
+                    var updated = edit.settings
+                    updated.relight.position = point
+                    edit.restoringSettings = true
+                    self.updateFilter(updated, preview: edit.preview)
+                    edit.restoringSettings = false
+                }
+            }
             // Volumetric Light's and Lighting Effects' depth model, downloaded the first time: the first preview waits for it,
             // so the fog doesn't draw from its own guess and then jump to the depth. Fetching and compiling it takes about
             // 3 seconds; a slow connection holds it only 5: then the fog guesses (Lighting Effects goes by the subject's outline
@@ -1097,11 +1123,20 @@ extension EditorSession {
         updateFilter(edit.settings, preview: edit.preview)
     }
 
-    func moveRelightLight(to point: CGPoint) {
-        guard let edit = filterEdit, edit.kind == .relight, !edit.committing else { return }
+    func moveRelightLight(to point: CGPoint, lamp index: Int = 0) {
+        guard let edit = filterEdit, edit.kind == .relight, !edit.committing,
+              edit.settings.relight.lamps.indices.contains(index) else { return }
         var settings = edit.settings
-        settings.relight.position = point
+        settings.relight.lamps[index].position = point
         updateFilter(settings, preview: edit.preview)
+    }
+
+    /// Lighting Effects: makes `index` the lamp the panel shows and a click or drag on the canvas moves, as a click on
+    /// its marker does.
+    func selectRelightLight(_ index: Int) {
+        guard let edit = filterEdit, edit.kind == .relight,
+              edit.settings.relight.lamps.indices.contains(index) else { return }
+        edit.relightLamp = index
     }
 
     /// Progressive Blur's line, dragged on the canvas: either end moved (document coordinates).
@@ -1232,6 +1267,7 @@ extension EditorSession {
         if case .vignette = colorPicker?.target { closeColorPicker(commit: false) }
         if case .rimLight = colorPicker?.target { closeColorPicker(commit: false) }
         if case .volumetricLight = colorPicker?.target { closeColorPicker(commit: false) }
+        if case .relightLight = colorPicker?.target { closeColorPicker(commit: false) }  // any lamp
         if case .dither = colorPicker?.target { closeColorPicker(commit: false) }
         if finishAdjustmentEditing(commit: false) { return }
         guard let edit = filterEdit, !edit.committing else { return }
@@ -1259,6 +1295,8 @@ extension EditorSession {
         if case .gradientMap = colorPicker?.target { closeColorPicker(commit: true) }
         if case .vignette = colorPicker?.target { closeColorPicker(commit: true) }
         if case .rimLight = colorPicker?.target { closeColorPicker(commit: true) }
+        if case .volumetricLight = colorPicker?.target { closeColorPicker(commit: true) }
+        if case .relightLight = colorPicker?.target { closeColorPicker(commit: true) }
         if case .dither = colorPicker?.target { closeColorPicker(commit: true) }
         if finishAdjustmentEditing(commit: true) { return }
         guard let edit = filterEdit, !edit.committing else { return }

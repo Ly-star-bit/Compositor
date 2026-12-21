@@ -183,10 +183,11 @@ struct RelightTests {
         settings.height = 400
         settings.falloff = -5
         settings.strength = -5
-        settings.warmth = .nan
+        settings.color = AdjustmentColor(red: 2, green: -1, blue: .nan)
         settings.edge = 400
         let normal = settings.normalized
-        #expect(normal.height == 100 && normal.falloff == 0 && normal.strength == 0 && normal.warmth == 0 && normal.edge == 100)
+        #expect(normal.height == 100 && normal.falloff == 0 && normal.strength == 0 && normal.edge == 100)
+        #expect(normal.color == AdjustmentColor(red: 1, green: 0, blue: 0))
         settings = RelightSettings()
         settings.strength = 0
         settings.shadows = 0
@@ -221,6 +222,79 @@ struct RelightTests {
         #expect(abs(mean(litFromLeft, x: 0.02, y: 0.02, size: 0.05) - mean(try levels(gray()), x: 0.02, y: 0.02, size: 0.05)) < 1)
     }
 
+    /// Two lamps, a warm one on the left and a cool one on the right, each tint the side facing it; the middle sees both.
+    @Test func eachLampLightsAndTintsTheSideFacingIt() throws {
+        let shape = dome()
+        var both = settings()
+        both.lamps = [RelightLamp(height: 0, falloff: 0, strength: 65, shadows: 65, color: AdjustmentColor(red: 1, green: 0.45, blue: 0.12)),
+                      RelightLamp(height: 0, falloff: 0, strength: 65, shadows: 65, color: AdjustmentColor(red: 0.2, green: 0.5, blue: 1))]
+        let lit = try Relighting.lit(gray(), coverage: nil, shape: shape, settings: both, lights: [fromLeft, fromRight])
+        let image = try PixelAdjust.render(lit, width: side, height: side, isMask: false)
+        let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        func channel(_ index: Int, _ x: Double) -> Float {
+            let x0 = Int(x * Double(side)), y0 = Int(0.45 * Double(side)), span = max(1, Int(10.0))
+            var sum: Float = 0
+            for row in y0..<(y0 + span) { for column in x0..<(x0 + span) { sum += Float(bytes[(row * side + column) * 4 + index]) } }
+            return sum / Float(span * span)
+        }
+        #expect(channel(0, 0.22) > channel(2, 0.22) + 3, "left flank, facing the warm lamp: red \(channel(0, 0.22)), blue \(channel(2, 0.22))")
+        #expect(channel(2, 0.68) > channel(0, 0.68) + 3, "right flank, facing the cool lamp: red \(channel(0, 0.68)), blue \(channel(2, 0.68))")
+    }
+
+    /// Up to three lamps light at once; a fourth is dropped, and a new one starts across from the last in a cool color
+    /// with no place yet.
+    @Test func settingsKeepUpToThreeLampsAndAddThemCool() {
+        var limited = RelightSettings()
+        limited.lamps = [RelightLamp(), RelightLamp(), RelightLamp(), RelightLamp()]
+        #expect(limited.normalized.lamps.count == 3)
+        var one = RelightSettings()
+        one.lamps[0].position = CGPoint(x: 10, y: 20)
+        let fresh = one.nextLamp
+        #expect(fresh.position == nil && fresh.id != one.lamps[0].id)
+        #expect(fresh.color.blue > fresh.color.red, "a cool light: \(fresh.color)")
+        #expect(fresh.strength == one.lamps[0].strength)
+        one.lamps.append(fresh)
+        let warm = one.applying(.warm)
+        #expect(warm.lamps.count == 2 && warm.lamps.allSatisfy { $0.color.red > $0.color.blue }, "every lamp takes the preset")
+        #expect(warm.lamps[0].position == CGPoint(x: 10, y: 20), "the lamps keep their places")
+    }
+
+    /// The light's color is the light's own: a warm one leaves what faces it, and the top of the dome that faces the
+    /// camera, redder than blue; a white one leaves the gray as it was.
+    @Test func theLightsColorTintsWhatItLights() throws {
+        let shape = dome()
+        func rendered(_ settings: RelightSettings) throws -> (Int, Double, Double) -> Float {
+            let lit = try Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings, light: fromLeft)
+            let image = try PixelAdjust.render(lit, width: side, height: side, isMask: false)
+            let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            let pixels = Array(UnsafeBufferPointer(start: bytes, count: self.side * self.side * 4))
+            return { index, x, y in
+                let x0 = Int(x * Double(self.side)), y0 = Int(y * Double(self.side)), span = max(1, Int(10.0))
+                var sum: Float = 0
+                for row in y0..<(y0 + span) { for column in x0..<(x0 + span) { sum += Float(pixels[(row * self.side + column) * 4 + index]) } }
+                return sum / Float(span * span)
+            }
+        }
+        var warm = settings()
+        warm.color = AdjustmentColor(red: 1, green: 0.45, blue: 0.12)
+        let tinted = try rendered(warm)
+        let white = try rendered(settings())
+        let litRed = tinted(0, 0.22, 0.45), litBlue = tinted(2, 0.22, 0.45)
+        #expect(litRed > litBlue + 6, "warm light on the lit flank: red \(litRed), blue \(litBlue)")
+        let topRed = tinted(0, 0.45, 0.45), topBlue = tinted(2, 0.45, 0.45)
+        #expect(topRed > topBlue + 6, "warm light on the camera-facing top: red \(topRed), blue \(topBlue)")
+        let whiteRed = white(0, 0.45, 0.45), whiteBlue = white(2, 0.45, 0.45)
+        #expect(abs(whiteRed - whiteBlue) < 1.5, "a white light leaves it gray: red \(whiteRed), blue \(whiteBlue)")
+    }
+
     /// The lamp's rays fan out from where it stands: a lamp close to the picture (Height 0) throws them wide, so the
     /// far side of the dome turns away from it, while one far off (Height 100) lights almost evenly.
     @Test func aLampCloseToThePictureFansItsRaysWiderThanOneFarOff() throws {
@@ -250,6 +324,43 @@ struct RelightTests {
         #expect(abs(mean(falling, x: 0.9, y: 0.9, size: 0.05) - mean(plain, x: 0.9, y: 0.9, size: 0.05)) < 1)
     }
 
+    /// The lamp starts above and to the left of the subject, `startReach` longer sides from its middle (further for a
+    /// subject bigger than that), inside the picture; without a subject it stands at `defaultLight`.
+    @Test func theLampStartsAboveAndToTheLeftOfTheSubject() {
+        let bounds = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.3)
+        let light = Relighting.startingLight(subject: bounds, width: 600, height: 400)
+        #expect(light.x < bounds.midX && light.y < bounds.midY, "up and to the left: \(light)")
+        let across = bounds.midX - light.x, along = (bounds.midY - light.y) * (400.0 / 600)
+        #expect(abs(hypot(across, along) - Relighting.startReach) < 0.01, "reach \(hypot(across, along))")
+        #expect(light.x >= 0.03 && light.x <= 0.97 && light.y >= 0.03 && light.y <= 0.97)
+        let big = Relighting.startingLight(subject: CGRect(x: 0.1, y: 0.1, width: 0.9, height: 0.9), width: 600, height: 400)
+        #expect(big.x < 0.55 && big.y < 0.55, "a big subject: still up and to the left: \(big)")
+        #expect(hypot(0.55 - big.x, (0.55 - big.y) * (400.0 / 600)) > Relighting.startReach + 0.1, "pushed further out: \(big)")
+        #expect(Relighting.startingLight(subject: nil, width: 600, height: 400) == Relighting.defaultLight)
+    }
+
+    /// The subject's bounds are read from its mask as a unit rect, rows running down; a mask with nothing lit has none.
+    @Test func theSubjectBoundsAreReadFromItsMask() throws {
+        let width = 100, height = 80
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(gray: 1, alpha: 1)
+        // Drawn from the bottom: rows 50..69 of 80, which are rows 10..29 running down.
+        context.fill(CGRect(x: 20, y: 50, width: 30, height: 20))
+        let mask = try #require(context.makeImage())
+        let bounds = try #require(Relighting.subjectBounds(of: mask))
+        #expect(abs(bounds.minX - 0.20) < 0.011 && abs(bounds.maxX - 0.50) < 0.011, "across: \(bounds)")
+        #expect(abs(bounds.minY - 0.125) < 0.013 && abs(bounds.maxY - 0.375) < 0.013, "down: \(bounds)")
+        let empty = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 8,
+                                           space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        empty.setFillColor(gray: 0, alpha: 1)
+        empty.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let emptyMask = try #require(empty.makeImage())
+        #expect(Relighting.subjectBounds(of: emptyMask) == nil)
+    }
+
     /// The presets are looks the sliders start from: each is already normalized, keeps the lamp where it stands, and reads
     /// back as that preset until something else is changed; Warm Light is warm, and Sculpted Portrait darkens more than
     /// the plain light.
@@ -264,7 +375,7 @@ struct RelightTests {
             #expect(applied.preset == preset, "\(preset) read back as \(String(describing: applied.preset))")
         }
         #expect(settings.applying(.natural) == settings.normalized, "the plain look is the defaults")
-        #expect(settings.applying(.warm).warmth > 20)
+        #expect(settings.applying(.warm).color.red > settings.applying(.warm).color.blue, "warm light is warm")
         #expect(settings.applying(.sculpted).shadows > settings.applying(.natural).shadows)
         #expect(settings.applying(.subjectOnly).subjectOnly && settings.applying(.subjectOnly).falloff > settings.applying(.natural).falloff)
         var changed = settings.applying(.sculpted)
@@ -456,5 +567,20 @@ struct RelightTests {
         let left = try #require(inside.first), right = try #require(inside.last)
         #expect(change(left + 12, row) > 4 && change(right - 12, row) < -4, "left \(change(left + 12, row)), right \(change(right - 12, row))")
         #expect(change(20, 20) == 0, "the backdrop")
+    }
+
+    /// Lighting Effects on the canvas: a click picks the nearest lamp marker within reach, so clicking a lamp switches
+    /// the panel to it; nothing else is picked, and a lamp without a place yet can't be hit.
+    @Test func aClickOnTheCanvasPicksTheLampUnderIt() {
+        let lamps: [CGPoint?] = [CGPoint(x: 40, y: 60), nil, CGPoint(x: 300, y: 60), CGPoint(x: 52, y: 60)]
+        #expect(CanvasView.relightLamp(at: CGPoint(x: 44, y: 63), lamps: lamps) == 0)
+        #expect(CanvasView.relightLamp(at: CGPoint(x: 298, y: 52), lamps: lamps) == 2)
+        // Where two markers overlap, the nearer one is picked.
+        #expect(CanvasView.relightLamp(at: CGPoint(x: 47, y: 60), lamps: lamps) == 3)
+        #expect(CanvasView.relightLamp(at: CGPoint(x: 42, y: 60), lamps: lamps) == 0)
+        // The edge of the reach picks, a point beyond it doesn't.
+        #expect(CanvasView.relightLamp(at: CGPoint(x: 40, y: 75), lamps: lamps) == 0)
+        #expect(CanvasView.relightLamp(at: CGPoint(x: 40, y: 77), lamps: lamps) == nil)
+        #expect(CanvasView.relightLamp(at: CGPoint(x: 200, y: 60), lamps: lamps) == nil)
     }
 }

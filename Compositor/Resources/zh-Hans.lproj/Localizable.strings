@@ -967,6 +967,8 @@
 "Light Gray" = "浅灰色";
 "Light only the subject and leave the scene behind it as it was; off, the scene is lit by its depth too" = "只照亮主体，身后的场景保持原样；关闭后，场景也按深度一起受光";
 "Light Red" = "浅红色";
+"Light Source" = "光源";
+"Add another light: tap or drag on the canvas to place it" = "再加一盏灯：在画布上点按或拖移放置它";
 "Light blooming around the lines, like a CRT's phosphors" = "光线在线条周围泛开，如同 CRT 显示器的荧光粉";
 "Light gathered at each disc's rim, as some lenses draw it" = "光线聚集在每个圆盘的边缘，如同某些镜头的成像";
 "Light on Dark" = "暗底亮字";
@@ -1646,7 +1648,6 @@
 "System" = "系统";
 "Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome" = "用一个估算表面朝向的模型来确定受光的形状：鼻子、眉骨、嘴唇和下颌都有自己的起伏，不再只是一个圆顶";
 "Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome. The model, about 190 MB, downloads the first time" = "用一个估算表面朝向的模型来确定受光的形状：鼻子、眉骨、嘴唇和下颌都有自己的起伏，不再只是一个圆顶。第一次打开时会下载这个模型，约 190 MB";
-"The light's color: cool to the left, warm to the right" = "光的颜色：向左偏冷，向右偏暖";
 "TIFF" = "TIFF";
 "Tab" = "Tab";
 "Takes effect when Compositor next opens." = "下次打开 Compositor 时生效。";

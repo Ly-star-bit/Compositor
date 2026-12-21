@@ -132,6 +132,8 @@ extension EditorSession {
                 setRimLightColor(commit ? colorPicker.color : colorPicker.original, index: index)
             case .volumetricLight:
                 setVolumetricLightColor(commit ? colorPicker.color : colorPicker.original)
+            case .relightLight(let index):
+                setRelightColor(commit ? colorPicker.color : colorPicker.original, index: index)
             case .dither(let light):
                 setDitherColor(commit ? colorPicker.color : colorPicker.original, light: light)
             case .dialog:
@@ -255,6 +257,26 @@ extension EditorSession {
         guard settings != edit.settings else { return }
         updateFilter(settings, preview: edit.preview)
     }
+    /// Opens the app's color picker on one of Lighting Effects' lamps.
+    func openRelightColorPicker(index: Int) {
+        guard canEditPalette, colorPicker == nil, let edit = filterEdit, edit.kind == .relight, !edit.committing,
+              edit.settings.relight.lamps.indices.contains(index) else { return }
+        let value = edit.settings.relight.lamps[index].color
+        colorPicker = ColorPickerState(target: .relightLight(index: index),
+                                       original: PaletteColor(red: value.red, green: value.green, blue: value.blue))
+    }
+    func previewRelightColor() {
+        guard let colorPicker, case .relightLight(let index) = colorPicker.target else { return }
+        setRelightColor(colorPicker.color, index: index)
+    }
+    private func setRelightColor(_ color: PaletteColor, index: Int) {
+        guard let edit = filterEdit, edit.kind == .relight, !edit.committing,
+              edit.settings.relight.lamps.indices.contains(index) else { return }
+        var settings = edit.settings
+        settings.relight.lamps[index].color = AdjustmentColor(color)
+        guard settings != edit.settings else { return }
+        updateFilter(settings, preview: edit.preview)
+    }
     func previewVignetteColor() {
         guard let colorPicker, case .vignette = colorPicker.target else { return }
         setVignetteColor(colorPicker.color)
@@ -321,6 +343,8 @@ enum ColorPickerTarget: Equatable {
     case rimLight(index: Int)
     /// Volumetric Light's light.
     case volumetricLight
+    /// One of Lighting Effects' lamps.
+    case relightLight(index: Int)
     /// Dither's Two Colors: the dark one or the light one.
     case dither(light: Bool)
     case text(draftID: UUID?)
@@ -342,7 +366,7 @@ enum ColorPickerTarget: Equatable {
             return highlights ? String(localized: "Color Picker (Gradient Map Highlights)") : String(localized: "Color Picker (Gradient Map Shadows)")
         case .vignette: return String(localized: "Color Picker (Vignette Color)")
         case .rimLight(let index): return String(localized: "Color Picker (Light \(index + 1))")
-        case .volumetricLight: return String(localized: "Color Picker (Light Color)")
+        case .volumetricLight, .relightLight: return String(localized: "Color Picker (Light Color)")
         case .dither(let light): return light ? String(localized: "Color Picker (Light Color)") : String(localized: "Color Picker (Dark Color)")
         case .dialog(let title): return String(localized: "Color Picker (\(title.localized))")
         }

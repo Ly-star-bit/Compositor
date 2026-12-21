@@ -147,18 +147,22 @@ final class TransformOverlay: NSView {
         return session.viewport.viewPoint(from: center, documentSize: document.size)
     }
 
-    /// Lighting Effects' lamp in view coordinates while its panel is open.
-    var relightLight: CGPoint? {
-        guard let edit = session.filterEdit, edit.kind == .relight,
-              let position = edit.settings.relight.position, let document = session.document else { return nil }
-        return session.viewport.viewPoint(from: position, documentSize: document.size)
+    /// Lighting Effects' lamps in view coordinates while its panel is open, each marked whether the panel has it
+    /// chosen: the one the first click on the canvas picks up.
+    var relightLights: [(point: CGPoint, selected: Bool)] {
+        guard let edit = session.filterEdit, edit.kind == .relight, let document = session.document else { return [] }
+        let chosen = min(max(0, edit.relightLamp), max(0, edit.settings.relight.lamps.count - 1))
+        return edit.settings.relight.lamps.enumerated().compactMap { index, lamp in
+            lamp.position.map { (point: session.viewport.viewPoint(from: $0, documentSize: document.size), selected: index == chosen) }
+        }
     }
 
-    /// A crosshair in a ring, where the split spreads out from, or where Volumetric Light's light is.
-    private func drawRGBSplitCenter(_ center: CGPoint) {
+    /// A crosshair in a ring, where the split spreads out from, or where Volumetric Light's light is; a Lighting Effects
+    /// lamp the panel has chosen is drawn in the accent color.
+    private func drawRGBSplitCenter(_ center: CGPoint, selected: Bool = false) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
-        for (width, color) in [(3.0, NSColor.black.withAlphaComponent(0.7)), (1.0, NSColor.white)] {
+        for (width, color) in [(3.0, NSColor.black.withAlphaComponent(0.7)), (1.0, selected ? NSColor.controlAccentColor : NSColor.white)] {
             context.setStrokeColor(color.cgColor)
             context.setLineWidth(width)
             context.strokeEllipse(in: CGRect(x: center.x - 7, y: center.y - 7, width: 14, height: 14))
@@ -264,7 +268,10 @@ final class TransformOverlay: NSView {
         drawLayoutGrid()
         drawGuides()
         if let line = progressiveLine { drawProgressiveLine(line) }
-        if let center = rgbSplitCenter ?? volumetricLight ?? relightLight { drawRGBSplitCenter(center) }
+        if let center = rgbSplitCenter ?? volumetricLight { drawRGBSplitCenter(center) }
+        else if !relightLights.isEmpty {
+            for lamp in relightLights { drawRGBSplitCenter(lamp.point, selected: lamp.selected) }
+        }
         else if session.tool == .crop { drawCrop() }
         else if let line = gradientLine { drawGradientLine(line) }
         else { drawTransformHandles() }

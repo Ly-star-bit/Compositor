@@ -140,8 +140,10 @@ final class CanvasView: NSView {
     private var rgbSplitDrag = false
     /// Volumetric Light's light being dragged on the canvas.
     private var volumetricDrag = false
-    /// Lighting Effects' lamp being dragged on the canvas.
+    /// Lighting Effects' lamp being dragged on the canvas, and how far off its marker the drag began, in document
+    /// pixels, so a lamp picked up by its marker doesn't jump under the pointer.
     private var relightDrag = false
+    private var relightDragOffset = CGVector.zero
     private var antsTimer: Timer?
     private var modifierMonitor: Any?
     private var resignObserver: NSObjectProtocol?
@@ -2259,9 +2261,25 @@ final class CanvasView: NSView {
             synchronizeDisplay()
             return
         }
-        // Lighting Effects' lamp moves the same way, to wherever on the picture it is clicked or dragged.
-        if session.filterEdit?.kind == .relight, !spaceHeld, let document = session.document {
-            session.moveRelightLight(to: session.viewport.documentPoint(from: point, documentSize: document.size))
+        // Lighting Effects' lamps: a click on a lamp's marker picks it, as the panel's Light Source menu does, and drags
+        // it from where it stands; a click elsewhere on the picture moves the lamp the panel has chosen to that point.
+        if let edit = session.filterEdit, edit.kind == .relight, !spaceHeld, let document = session.document {
+            let lamps = edit.settings.relight.lamps
+            let centers = lamps.map { lamp in
+                lamp.position.map { session.viewport.viewPoint(from: $0, documentSize: document.size) }
+            }
+            let clicked = session.viewport.documentPoint(from: point, documentSize: document.size)
+            if let index = Self.relightLamp(at: point, lamps: centers) {
+                session.selectRelightLight(index)
+                if let position = lamps[index].position {
+                    relightDragOffset = CGVector(dx: position.x - clicked.x, dy: position.y - clicked.y)
+                }
+            } else {
+                let lamp = min(max(0, edit.relightLamp), max(0, lamps.count - 1))
+                session.selectRelightLight(lamp)
+                relightDragOffset = .zero
+                session.moveRelightLight(to: clicked, lamp: lamp)
+            }
             relightDrag = true
             synchronizeDisplay()
             return
@@ -2387,7 +2405,10 @@ final class CanvasView: NSView {
             return
         }
         if relightDrag, let document = session.document {
-            session.moveRelightLight(to: session.viewport.documentPoint(from: point, documentSize: document.size))
+            let lamp = session.filterEdit.map { min(max(0, $0.relightLamp), max(0, $0.settings.relight.lamps.count - 1)) } ?? 0
+            let clicked = session.viewport.documentPoint(from: point, documentSize: document.size)
+            let target = CGPoint(x: clicked.x + relightDragOffset.dx, y: clicked.y + relightDragOffset.dy)
+            session.moveRelightLight(to: target, lamp: lamp)
             synchronizeDisplay()
             return
         }
@@ -2644,12 +2665,26 @@ final class CanvasView: NSView {
         guard let horizontal else { return anchor }
         return horizontal ? CGPoint(x: pixel.x, y: anchor.y) : CGPoint(x: anchor.x, y: pixel.y)
     }
+    /// Lighting Effects: which of a set of lamps' markers (their places in view coordinates; nil for a lamp not
+    /// placed yet) stands within `reach` points of `point`, the nearest, or nil when none does.
+    static func relightLamp(at point: CGPoint, lamps: [CGPoint?], reach: CGFloat = 16) -> Int? {
+        var best: (index: Int, distance: CGFloat)?
+        for (index, lamp) in lamps.enumerated() {
+            guard let lamp else { continue }
+            let distance = hypot(lamp.x - point.x, lamp.y - point.y)
+            guard distance <= reach else { continue }
+            if best == nil || distance < best!.distance { best = (index, distance) }
+        }
+        return best?.index
+    }
+
     override func mouseUp(with event: NSEvent) {
         selectionLift.held = false
         if rgbSplitDrag || volumetricDrag || relightDrag {
             rgbSplitDrag = false
             volumetricDrag = false
             relightDrag = false
+            relightDragOffset = .zero
             FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
             return
         }

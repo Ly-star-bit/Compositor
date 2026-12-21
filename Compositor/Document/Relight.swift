@@ -3,35 +3,74 @@ import CoreImage
 import Foundation
 import Vision
 
-/// Filter › Lighting Effects: a lamp placed in the picture — where it stands on the canvas, how far in front of the
-/// picture, and how fast it falls off — lighting the surface its depth and its subject's outline and faces make. What
-/// faces the light brightens, what turns away darkens; a surface facing the camera keeps the light it has, so the light
-/// moves rather than the exposure. Its rays fan out from where it stands, so different parts of the picture see it
-/// from different sides.
-nonisolated struct RelightSettings: Equatable, Sendable {
-    /// Where the light stands in the picture, in the document's pixels; nil until the panel places it, then above and
-    /// to the left of the layer's visible part.
+/// One of Lighting Effects' lamps: where it stands in the picture, how far in front, how fast its effect fades, how
+/// strong it is, how dark its shadows, and its color.
+nonisolated struct RelightLamp: Equatable, Sendable, Identifiable {
+    var id = UUID()
+    /// Where the lamp stands in the picture, in the document's pixels; nil until the panel places it, then above and
+    /// to the left of the subject (or of the layer's visible part without one).
     var position: CGPoint? = nil
     /// How far in front of the picture the light stands, 0–100: close, so its rays fan out and it lights a pool, to
     /// far, where they come nearly parallel and it lights evenly.
-    var height: Double = 30
+    var height: Double = 15
     /// How fast the light's effect fades with distance across the picture, 0–100: none, so the whole picture is lit
     /// alike, to strong, so what is far from the lamp brightens and darkens little and keeps nearly the light it has. It
     /// fades from the light's own height, so a lamp held close lights a small pool, and what stands right under it is
     /// lit fully. It never darkens the picture as a whole.
-    var falloff: Double = 40
+    var falloff: Double = 20
     /// How much brighter what faces the light becomes, 0–100.
-    var strength: Double = 50
+    var strength: Double = 65
     /// How much darker what turns away from it becomes, 0–100.
-    var shadows: Double = 50
+    var shadows: Double = 65
+    /// The light's color, each channel 0–1, white as it starts: what the light adds takes its hue, at the brightness
+    /// the Strength asks for.
+    var color = AdjustmentColor(red: 1, green: 1, blue: 1)
+
+    var isIdentity: Bool { strength == 0 && shadows == 0 }
+
+    var normalized: Self {
+        var result = self
+        result.height = ImageAdjustmentPixels.clamp(height, 0...100, 15)
+        result.falloff = ImageAdjustmentPixels.clamp(falloff, 0...100, 20)
+        result.strength = ImageAdjustmentPixels.clamp(strength, 0...100, 65)
+        result.shadows = ImageAdjustmentPixels.clamp(shadows, 0...100, 65)
+        result.color = color.clamped
+        return result
+    }
+}
+
+/// Filter › Lighting Effects: up to `maximumLamps` lamps placed in the picture — where each stands on the canvas, how far
+/// in front of the picture, how fast it falls off, its color — lighting the surface its depth and its subject's outline
+/// and faces make. What faces a lamp brightens, what turns away darkens; a surface facing the camera keeps the light it
+/// has, so the lights move rather than the exposure. Their rays fan out from where they stand, so different parts of
+/// the picture see each from different sides.
+nonisolated struct RelightSettings: Equatable, Sendable {
+    static let maximumLamps = 3
+    /// The lamps, in the order the panel lists them; at least one.
+    var lamps = [RelightLamp()]
+
+    /// The lamp with `id`, for the panel's controls: one just removed reads as a default and takes no changes, so a
+    /// control still drawn for it can't reach past the list.
+    subscript(lamp id: UUID) -> RelightLamp {
+        get { lamps.first { $0.id == id } ?? RelightLamp(id: id) }
+        set { if let index = lamps.firstIndex(where: { $0.id == id }) { lamps[index] = newValue } }
+    }
+
+    /// What the next added lamp starts as: the last lamp's settings, in a cool color so it sets the first off.
+    var nextLamp: RelightLamp {
+        var lamp = lamps.last ?? RelightLamp()
+        lamp.id = UUID()
+        lamp.position = nil
+        lamp.color = AdjustmentColor(red: 0.72, green: 0.82, blue: 1)
+        return lamp
+    }
+
     /// How far round the form the light wraps before it gives way to shadow, 0–100.
     var softness: Double = 40
     /// How much the photo's depth shapes the light, 0–100: noses, brows and folds.
-    var depth: Double = 50
+    var depth: Double = 60
     /// How round the subject and its faces are taken to be, 0–100: what turns away from the camera at their edges.
-    var roundness: Double = 50
-    /// The light's color, −100 (cool) to 100 (warm).
-    var warmth: Double = 0
+    var roundness: Double = 60
     /// On, only the subject is lit and the scene behind it stays as it was; off, the scene is lit by its depth too.
     var subjectOnly = true
     /// Grows or shrinks the subject's mask, −100…100: above 0 reaches past the subject's outline, below pulls it in, and
@@ -39,10 +78,10 @@ nonisolated struct RelightSettings: Equatable, Sendable {
     var edge: Double = 0
     /// How dark the shadows are that what stands out casts on what lies behind it, 0–100: an arm on the body, or the
     /// subject on the wall, which only takes the light with `subjectOnly` off.
-    var castShadows: Double = 50
+    var castShadows: Double = 60
     /// Skin's own answer to the light, 0–100: a sheen where the light glances off it toward the camera, and a warm edge
     /// where the light gives way to shadow, as light that has passed through skin comes out redder.
-    var skin: Double = 30
+    var skin: Double = 40
     /// A small bright spot in each open eye, on the side toward the lamp, 0–100.
     var catchLights: Double = 40
     /// How much of what the shadows take is given back in the colors round the subject, 0–100: the light the
@@ -56,29 +95,54 @@ nonisolated struct RelightSettings: Equatable, Sendable {
     /// turned on; until it's here, the light goes by the depth. The presets leave it as it is.
     var detailedShape = false
 
-    /// Nothing to change: no light added or taken, and nothing evened out. Shadows, skin, catch lights and ambient
-    /// all act through the light, so they change nothing without it.
-    var isIdentity: Bool { strength == 0 && shadows == 0 && flatten == 0 }
+    /// Nothing to change: no lamp adds or takes light, and nothing is evened out. Shadows, skin, catch lights and
+    /// ambient all act through the light, so they change nothing without it.
+    var isIdentity: Bool { lamps.allSatisfy(\.isIdentity) && flatten == 0 }
 
     var normalized: Self {
         var result = self
-        result.height = ImageAdjustmentPixels.clamp(height, 0...100, 30)
-        result.falloff = ImageAdjustmentPixels.clamp(falloff, 0...100, 40)
-        result.strength = ImageAdjustmentPixels.clamp(strength, 0...100, 50)
-        result.shadows = ImageAdjustmentPixels.clamp(shadows, 0...100, 50)
+        result.lamps = Array(lamps.prefix(Self.maximumLamps)).map(\.normalized)
         result.softness = ImageAdjustmentPixels.clamp(softness, 0...100, 40)
-        result.depth = ImageAdjustmentPixels.clamp(depth, 0...100, 50)
-        result.roundness = ImageAdjustmentPixels.clamp(roundness, 0...100, 50)
-        result.warmth = ImageAdjustmentPixels.clamp(warmth, -100...100, 0)
+        result.depth = ImageAdjustmentPixels.clamp(depth, 0...100, 60)
+        result.roundness = ImageAdjustmentPixels.clamp(roundness, 0...100, 60)
         result.edge = ImageAdjustmentPixels.clamp(edge, -100...100, 0)
-        result.castShadows = ImageAdjustmentPixels.clamp(castShadows, 0...100, 50)
-        result.skin = ImageAdjustmentPixels.clamp(skin, 0...100, 30)
+        result.castShadows = ImageAdjustmentPixels.clamp(castShadows, 0...100, 60)
+        result.skin = ImageAdjustmentPixels.clamp(skin, 0...100, 40)
         result.catchLights = ImageAdjustmentPixels.clamp(catchLights, 0...100, 40)
         result.ambient = ImageAdjustmentPixels.clamp(ambient, 0...100, 30)
         result.flatten = ImageAdjustmentPixels.clamp(flatten, 0...100, 0)
         return result
     }
 }
+
+extension RelightSettings {
+    /// The first lamp's place and settings, as the canvas and the tests speak of one lamp: the first of `lamps`.
+    var position: CGPoint? {
+        get { lamps.first?.position }
+        set { if lamps.isEmpty { lamps = [RelightLamp()] }; lamps[0].position = newValue }
+    }
+    var height: Double {
+        get { lamps.first?.height ?? RelightLamp().height }
+        set { if lamps.isEmpty { lamps = [RelightLamp()] }; lamps[0].height = newValue }
+    }
+    var falloff: Double {
+        get { lamps.first?.falloff ?? RelightLamp().falloff }
+        set { if lamps.isEmpty { lamps = [RelightLamp()] }; lamps[0].falloff = newValue }
+    }
+    var strength: Double {
+        get { lamps.first?.strength ?? RelightLamp().strength }
+        set { if lamps.isEmpty { lamps = [RelightLamp()] }; lamps[0].strength = newValue }
+    }
+    var shadows: Double {
+        get { lamps.first?.shadows ?? RelightLamp().shadows }
+        set { if lamps.isEmpty { lamps = [RelightLamp()] }; lamps[0].shadows = newValue }
+    }
+    var color: AdjustmentColor {
+        get { lamps.first?.color ?? AdjustmentColor(red: 1, green: 1, blue: 1) }
+        set { if lamps.isEmpty { lamps = [RelightLamp()] }; lamps[0].color = newValue }
+    }
+}
+
 
 extension RelightSettings {
     /// The looks the panel's Preset menu starts from, after Camera Raw's Lighting mask styles: the plain light, a warm
@@ -88,30 +152,39 @@ extension RelightSettings {
         var title: String { rawValue.localized }
     }
 
-    /// The settings `preset` stands for, with the lamp left where it stands.
+    /// The settings `preset` stands for, on every lamp (each keeps where it stands), with the rest of the panel set
+    /// to the preset's own.
     func applying(_ preset: Preset) -> Self {
         var result = self
+        let look: (height: Double, falloff: Double, strength: Double, shadows: Double, color: AdjustmentColor)
         switch preset {
         case .natural:
-            result.height = 30; result.falloff = 40; result.strength = 50; result.shadows = 50
-            result.softness = 40; result.depth = 50; result.roundness = 50; result.warmth = 0
+            look = (15, 20, 65, 65, AdjustmentColor(red: 1, green: 1, blue: 1))
+            result.softness = 40; result.depth = 60; result.roundness = 60
             result.subjectOnly = true; result.edge = 0
-            result.castShadows = 50; result.skin = 30; result.catchLights = 40; result.ambient = 30; result.flatten = 0
+            result.castShadows = 60; result.skin = 40; result.catchLights = 40; result.ambient = 30; result.flatten = 0
         case .warm:
-            result.height = 30; result.falloff = 45; result.strength = 55; result.shadows = 45
-            result.softness = 45; result.depth = 50; result.roundness = 50; result.warmth = 55
+            look = (30, 45, 55, 45, AdjustmentColor(red: 1, green: 0.80, blue: 0.56))
+            result.softness = 45; result.depth = 50; result.roundness = 50
             result.subjectOnly = true; result.edge = 0
             result.castShadows = 40; result.skin = 35; result.catchLights = 40; result.ambient = 35; result.flatten = 0
         case .subjectOnly:
-            result.height = 0; result.falloff = 65; result.strength = 55; result.shadows = 60
-            result.softness = 35; result.depth = 55; result.roundness = 70; result.warmth = 0
+            look = (0, 65, 55, 60, AdjustmentColor(red: 1, green: 1, blue: 1))
+            result.softness = 35; result.depth = 55; result.roundness = 70
             result.subjectOnly = true; result.edge = 8
             result.castShadows = 40; result.skin = 30; result.catchLights = 40; result.ambient = 30; result.flatten = 0
         case .sculpted:
-            result.height = 15; result.falloff = 45; result.strength = 30; result.shadows = 85
-            result.softness = 22; result.depth = 60; result.roundness = 75; result.warmth = 5
+            look = (15, 45, 30, 85, AdjustmentColor(red: 1, green: 0.96, blue: 0.90))
+            result.softness = 22; result.depth = 60; result.roundness = 75
             result.subjectOnly = true; result.edge = 0
             result.castShadows = 45; result.skin = 35; result.catchLights = 40; result.ambient = 20; result.flatten = 0
+        }
+        for index in result.lamps.indices {
+            result.lamps[index].height = look.height
+            result.lamps[index].falloff = look.falloff
+            result.lamps[index].strength = look.strength
+            result.lamps[index].shadows = look.shadows
+            result.lamps[index].color = look.color
         }
         return result.normalized
     }
@@ -137,6 +210,9 @@ nonisolated enum Relighting {
     /// reaches, at Shadows 100.
     static let fullStrength: Double = 4
     static let fullShadow: Double = 0.85
+    /// How strongly the lamp's color tints what it lights at Strength 100: at 1 a pure hue would take the lit side's
+    /// colors over entirely, at 0.8 it reads clearly as colored light.
+    static let fullTint: Float = 0.8
     /// How far in front of the picture the light stands at Height 0 and 100, in longer sides; and how strongly Falloff
     /// 100 fades the light's change, as a multiplier on (distance across the picture / height)².
     static let nearHeight: Float = 0.18
@@ -149,6 +225,47 @@ nonisolated enum Relighting {
     /// Where the light stands when nothing has placed it: above and to the left of the picture, in a unit point of the
     /// image (across, rows running down).
     static let defaultLight = CGPoint(x: 0.15, y: 0.15)
+    /// How far from the subject's middle a lamp starts, in longer sides: at Height 15 its rays come at the subject a
+    /// little over 40 degrees above the picture, so the side toward it lights and the far side shades.
+    static let startReach: CGFloat = 0.42
+
+    /// Where a lamp starts for a subject spanning `subject`, a unit rect of the picture (rows running down), in an
+    /// image `width` × `height`: up and to its left at 45°, `startReach` of the longer side from its middle (further
+    /// for a subject larger than that), kept inside the picture. `subject` nil: `defaultLight`.
+    static func startingLight(subject: CGRect?, width: Int, height: Int) -> CGPoint {
+        guard let subject, subject.width > 0, subject.height > 0, width > 0, height > 0 else { return defaultLight }
+        let longer = CGFloat(max(width, height))
+        let across = CGFloat(width) / longer, along = CGFloat(height) / longer
+        let span = max(subject.width * across, subject.height * along)
+        let reach = max(startReach, span * 0.85) / CGFloat(2).squareRoot()
+        let light = CGPoint(x: subject.midX - reach / across, y: subject.midY - reach / along)
+        return CGPoint(x: min(0.97, max(0.03, light.x)), y: min(0.97, max(0.03, light.y)))
+    }
+
+    /// Where the subject in `mask` stands: its bounding box as a unit rect of the picture (across, rows running down);
+    /// nil when nothing in the mask is lit.
+    static func subjectBounds(of mask: CGImage) -> CGRect? {
+        let width = mask.width, height = mask.height
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = context.data else { return nil }
+        context.draw(mask, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = data.bindMemory(to: UInt8.self, capacity: width * height)
+        var minX = width, maxX = -1, minY = height, maxY = -1
+        for y in 0..<height {
+            let row = y * width
+            for x in 0..<width where bytes[row + x] >= 128 {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        return CGRect(x: CGFloat(minX) / CGFloat(width), y: CGFloat(minY) / CGFloat(height),
+                      width: CGFloat(maxX - minX + 1) / CGFloat(width), height: CGFloat(maxY - minY + 1) / CGFloat(height))
+    }
 
     /// Where a lamp standing `degrees` counterclockwise from the right round `center`, at `radius`, stands on the
     /// picture: the place the panel's Direction slider turns it to, as a drag on the canvas puts it wherever it is.
@@ -417,9 +534,11 @@ nonisolated enum Relighting {
         return shape
     }
 
-    /// `image` (the pixels of `source`) relit by a light standing at `light`, a unit point of the picture (across,
-    /// rows running down); nil: `defaultLight`.
-    static func apply(to image: CIImage, source: CGImage, settings: RelightSettings, light: CGPoint? = nil) throws -> CIImage {
+    /// `image` (the pixels of `source`) relit by lamps standing at `lights`, unit points of the picture (across, rows
+    /// running down), one for each lamp in `settings.lamps`; nil (or missing): `defaultLight`. `light` is the one-lamp
+    /// spelling.
+    static func apply(to image: CIImage, source: CGImage, settings: RelightSettings, light: CGPoint? = nil,
+                      lights: [CGPoint]? = nil) throws -> CIImage {
         let settings = settings.normalized
         guard !settings.isIdentity else { return image }
         // Without a subject there's nothing to light on its own: the whole picture is lit, by its depth and its faces.
@@ -435,7 +554,10 @@ nonisolated enum Relighting {
                 .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
                 .cropped(to: extent)
         } : nil
-        let lamp = light ?? defaultLight
+        let lampLights = settings.lamps.indices.map { index -> CGPoint in
+            if let lights, index < lights.count { return lights[index] }
+            return light ?? defaultLight
+        }
         // With faces, the skin's own evening; without, the shape's, over the whole subject.
         let evening = settings.flatten > 0 ? features.flatMap { found -> CIImage? in
             guard !found.evening.isEmpty else { return nil }
@@ -443,9 +565,12 @@ nonisolated enum Relighting {
             return CIImage(bitmapData: data, bytesPerRow: found.evenWidth * 16, size: CGSize(width: found.evenWidth, height: found.evenHeight),
                            format: .RGBAf, colorSpace: nil)
         } : nil
-        let relit = try lit(image, coverage: subjectCoverage, shape: shape, settings: settings, light: lamp, skin: skin, evening: evening)
-        guard let eyes = features?.eyes, settings.catchLights > 0, settings.strength > 0 else { return relit }
-        return caughtLights(in: relit, eyes: eyes, light: lamp, amount: settings.catchLights / 100 * min(1, settings.strength / 50))
+        let relit = try lit(image, coverage: subjectCoverage, shape: shape, settings: settings, lights: lampLights, skin: skin, evening: evening)
+        // Catch lights come from the strongest lamp.
+        guard let eyes = features?.eyes, settings.catchLights > 0,
+              let index = settings.lamps.indices.max(by: { settings.lamps[$0].strength < settings.lamps[$1].strength }),
+              settings.lamps[index].strength > 0 else { return relit }
+        return caughtLights(in: relit, eyes: eyes, light: lampLights[index], amount: settings.catchLights / 100 * min(1, settings.lamps[index].strength / 50))
     }
 
     /// Each open eye's catch light over `image`: a small soft spot in the iris, a little way from the pupil toward
@@ -606,7 +731,7 @@ nonisolated enum Relighting {
     /// `light`, a unit point of the picture (across, rows running down); `skin`, where the faces' skin is, for its sheen.
     /// `evening`, a grid whose green evens out the broad light in place of the shape's own.
     static func lit(_ image: CIImage, coverage: CIImage?, shape: Shape, settings: RelightSettings,
-                    light: CGPoint = defaultLight, skin: CIImage? = nil, evening: CIImage? = nil) throws -> CIImage {
+                    lights: [CGPoint] = [defaultLight], skin: CIImage? = nil, evening: CIImage? = nil) throws -> CIImage {
         let extent = image.extent
         let grids = self.grids(of: shape)
         func spread(_ grid: CIImage) -> CIImage {
@@ -617,14 +742,26 @@ nonisolated enum Relighting {
         }
         let everywhere = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: extent)
         let nowhere = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: extent)
-        // Which places the lamp reaches, worked out on the grid: nothing is in shadow when nothing casts one.
-        let visibility = settings.castShadows > 0 && shape.hasDepth && settings.depth > 0
-            ? spread(try MetalRelight.visibility(of: grids.fields, light: light, settings: settings)) : everywhere
-        // Where the light stands in the image's own coordinates, rows running up as Core Image's do.
-        let at = CGPoint(x: extent.minX + light.x * extent.width, y: extent.maxY - light.y * extent.height)
-        return try MetalRelight.lit(image, coverage: coverage ?? everywhere, slopes: spread(grids.slopes), visibility: visibility,
+        let lamps = settings.lamps
+        let unitLights = lamps.indices.map { $0 < lights.count ? lights[$0] : defaultLight }
+        // Which places each lamp reaches, worked out on the grid: nothing is in shadow when nothing casts one.
+        let casts = settings.castShadows > 0 && shape.hasDepth && settings.depth > 0
+        var visibilities: [CIImage] = []
+        for index in lamps.indices {
+            visibilities.append(casts ? spread(try MetalRelight.visibility(of: grids.fields, light: unitLights[index], lamp: lamps[index],
+                                                                           settings: settings)) : everywhere)
+        }
+        // Where the lamps stand in the image's own coordinates, rows running up as Core Image's do.
+        let at = unitLights.map { CGPoint(x: extent.minX + $0.x * extent.width, y: extent.maxY - $0.y * extent.height) }
+        return try MetalRelight.lit(image, coverage: coverage ?? everywhere, slopes: spread(grids.slopes), visibilities: visibilities,
                                     fields: spread(evening ?? grids.fields), surroundings: spread(grids.surroundings), skin: skin ?? nowhere,
-                                    settings: settings, light: at).cropped(to: extent)
+                                    settings: settings, lights: at).cropped(to: extent)
+    }
+
+    /// `image` lit by one lamp at `light`: the one-lamp spelling of `lit(_:coverage:shape:settings:lights:skin:evening:)`.
+    static func lit(_ image: CIImage, coverage: CIImage?, shape: Shape, settings: RelightSettings,
+                    light: CGPoint, skin: CIImage? = nil, evening: CIImage? = nil) throws -> CIImage {
+        try lit(image, coverage: coverage, shape: shape, settings: settings, lights: [light], skin: skin, evening: evening)
     }
 
     private static let gridCache = GridCache()
