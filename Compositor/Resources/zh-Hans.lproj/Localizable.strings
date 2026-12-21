@@ -734,7 +734,10 @@
 "Guides" = "参考线";
 "HDR layer: keeps light brighter than white, shown as white" = "HDR 图层：保留比白色更亮的光，显示为白色";
 "How far the light wraps round before it gives way to shadow" = "光绕过形体多远才过渡到阴影";
-"How high the light stands: low grazes from the side, high comes from in front, as the camera sees" = "光源的高度：低时从侧面掠过，高时从正面照来，和相机同一方向";
+"How far in front of the picture the light stands: close, its rays fan out and it falls off quickly; far, they come nearly parallel" = "光源在画面前方多远：近时光线发散、衰减快；远时接近平行光";
+"How fast the light dims with distance: none, as if it stood far away, to strong, so what is far from it is lit much less" = "光随距离变暗的速度：无（如同光源在很远）到强，远离光源的部分受光少得多";
+"Grow or shrink the subject mask: above 0 reaches past the subject's outline, below pulls it in, and the edge softens as it moves" = "扩大或收缩主体遮罩：大于 0 越过主体轮廓向外扩，小于 0 向内收，移动时边缘随之变柔";
+"A look to start from: Natural, Warm Light, Subject Only or Sculpted Portrait, after Camera Raw's lighting masks" = "起点样式：自然、暖光、仅主体或雕塑人像，参照 Camera Raw 的光照蒙版";
 "How much brighter what faces the light becomes" = "朝向光的部分变亮多少";
 "How much darker what turns away from the light becomes" = "背向光的部分变暗多少";
 "How much the photo's depth shapes the light: noses, brows and folds" = "照片的深度对光影的影响程度：鼻梁、眉骨和衣褶";
@@ -1448,6 +1451,7 @@
 "Scanlines" = "扫描线";
 "Scope options" = "示波器选项";
 "Screen" = "滤色";
+"Sculpted Portrait" = "雕塑人像";
 "Search Commands" = "搜索命令";
 "Search Commands…" = "搜索命令…";
 "Search Fonts" = "搜索字体";
@@ -1819,7 +1823,7 @@
 "What to generate, e.g. “a small wooden boat on the water”" = "要生成的内容，例如“水面上的一条小木船”";
 "What’s new" = "新功能";
 "Where the light comes from, behind the subject: 0° from the right, 90° from above" = "主体后方光线的来向：0° 为来自右侧，90° 为来自上方";
-"Where the light comes from: 0° from the right, 90° from above, 180° from the left" = "光从哪里来：0° 为右侧，90° 为上方，180° 为左侧";
+"Where the light stands round the picture: 0° to the right, 90° above, 180° to the left, at the distance it was dragged to" = "光源在画面上的方位：0° 在右侧，90° 在上方，180° 在左侧，远近保持拖动后的位置";
 "Which way the colors spread" = "颜色向哪个方向分离";
 "Which way the copies step" = "副本向哪个方向依次排列";
 "White" = "白色";
@@ -1881,6 +1885,7 @@
 "Face-Aware Liquify reshapes a layer’s pixels, not its mask." = "人脸识别液化只能调整图层的像素，不能用于蒙版。";
 "No face found on this layer. Select the photo’s layer: the faces in it should be large enough to see clearly, and not turned far away." = "在这个图层上没有找到人脸。请选中照片所在的图层：照片里的脸要足够大、看得清，也不要侧转太多。";
 "Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush" = "自动识别人脸，用滑块调整眼睛、鼻子、嘴唇和脸部形状，不用画笔";
+"Falloff" = "衰减";
 "Face" = "脸部";
 "Face %lld" = "脸部 %lld";
 "The faces are numbered from the picture’s left; each has its own settings" = "脸部从画面左侧开始编号，每张脸的设置各自独立";
@@ -1976,6 +1981,7 @@
 "Clear Glow" = "通透亮肤";
 "Peach Blush" = "蜜桃粉肌";
 "Warm Film" = "暖调胶片";
+"Warm Light" = "暖光";
 "Retro Hong Kong" = "港风复古";
 "Faded Film" = "褪色胶片";
 "Airy" = "日系清新";

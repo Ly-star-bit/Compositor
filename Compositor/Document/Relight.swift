@@ -3,14 +3,22 @@ import CoreImage
 import Foundation
 import Vision
 
-/// Filter › Lighting Effects: a light turned on the photo from a new direction, as Photoshop's infinite light is set by
-/// its angle and height. What faces it brightens, what turns away from
-/// it darkens, and what faces the camera stays as it was, so the light moves rather than the exposure.
+/// Filter › Lighting Effects: a lamp placed in the picture — where it stands on the canvas, how far in front of the
+/// picture, and how fast it falls off — lighting the surface its depth and its subject's outline and faces make. What
+/// faces the light brightens, what turns away darkens; a surface facing the camera keeps the light it has, so the light
+/// moves rather than the exposure. Its rays fan out from where it stands, so different parts of the picture see it
+/// from different sides.
 nonisolated struct RelightSettings: Equatable, Sendable {
-    /// Where the light comes from, in degrees counterclockwise from the right: 150 is from the left, a little above.
-    var angle: Double = 150
-    /// How high the light stands, 0–100: from the side, grazing, to in front, from where the camera is.
+    /// Where the light stands in the picture, in the document's pixels; nil until the panel places it, then above and
+    /// to the left of the layer's visible part.
+    var position: CGPoint? = nil
+    /// How far in front of the picture the light stands, 0–100: close, so its rays fan out and it lights a pool, to
+    /// far, where they come nearly parallel and it lights evenly.
     var height: Double = 30
+    /// How fast its light falls off with distance across the picture, 0–100: none, as if it stood far away, to strong,
+    /// so what is far from it is lit much less. It falls off from the light's own height, so a lamp held close lights a
+    /// small pool, and what stands right under it keeps all of it.
+    var falloff: Double = 40
     /// How much brighter what faces the light becomes, 0–100.
     var strength: Double = 50
     /// How much darker what turns away from it becomes, 0–100.
@@ -25,27 +33,68 @@ nonisolated struct RelightSettings: Equatable, Sendable {
     var warmth: Double = 0
     /// On, only the subject is lit and the scene behind it stays as it was; off, the scene is lit by its depth too.
     var subjectOnly = true
+    /// Grows or shrinks the subject's mask, −100…100: above 0 reaches past the subject's outline, below pulls it in, and
+    /// the edge softens as it moves. Only matters while `subjectOnly` is on.
+    var edge: Double = 0
 
     var isIdentity: Bool { strength == 0 && shadows == 0 }
 
     var normalized: Self {
         var result = self
-        result.angle = ImageAdjustmentPixels.clamp(angle, -180...180, 150)
         result.height = ImageAdjustmentPixels.clamp(height, 0...100, 30)
+        result.falloff = ImageAdjustmentPixels.clamp(falloff, 0...100, 40)
         result.strength = ImageAdjustmentPixels.clamp(strength, 0...100, 50)
         result.shadows = ImageAdjustmentPixels.clamp(shadows, 0...100, 50)
         result.softness = ImageAdjustmentPixels.clamp(softness, 0...100, 40)
         result.depth = ImageAdjustmentPixels.clamp(depth, 0...100, 50)
         result.roundness = ImageAdjustmentPixels.clamp(roundness, 0...100, 50)
         result.warmth = ImageAdjustmentPixels.clamp(warmth, -100...100, 0)
+        result.edge = ImageAdjustmentPixels.clamp(edge, -100...100, 0)
         return result
     }
 }
 
-/// Lighting Effects worked out as a surface lit from a direction. The surface is the photo's depth (`DepthModel`), smoothed
-/// within the subject so a strand or a freckle doesn't stand out of it, with the subject's outline and each face found
-/// in it rounded, as the depth alone is too flat to turn a cheek from the light. Its slopes are worked out once for an
-/// image, small, and the light from them on the GPU, so the sliders relight at once.
+extension RelightSettings {
+    /// The looks the panel's Preset menu starts from, after Camera Raw's Lighting mask styles: the plain light, a warm
+    /// one, one that lights only the subject, and a portrait light that darkens what turns away for depth.
+    enum Preset: String, CaseIterable, Sendable {
+        case natural = "Natural", warm = "Warm Light", subjectOnly = "Subject Only", sculpted = "Sculpted Portrait"
+        var title: String { rawValue.localized }
+    }
+
+    /// The settings `preset` stands for, with the lamp left where it stands.
+    func applying(_ preset: Preset) -> Self {
+        var result = self
+        switch preset {
+        case .natural:
+            result.height = 30; result.falloff = 40; result.strength = 50; result.shadows = 50
+            result.softness = 40; result.depth = 50; result.roundness = 50; result.warmth = 0
+            result.subjectOnly = true; result.edge = 0
+        case .warm:
+            result.height = 30; result.falloff = 45; result.strength = 55; result.shadows = 45
+            result.softness = 45; result.depth = 50; result.roundness = 50; result.warmth = 55
+            result.subjectOnly = true; result.edge = 0
+        case .subjectOnly:
+            result.height = 0; result.falloff = 65; result.strength = 55; result.shadows = 60
+            result.softness = 35; result.depth = 55; result.roundness = 70; result.warmth = 0
+            result.subjectOnly = true; result.edge = 8
+        case .sculpted:
+            result.height = 15; result.falloff = 45; result.strength = 30; result.shadows = 85
+            result.softness = 22; result.depth = 60; result.roundness = 75; result.warmth = 5
+            result.subjectOnly = true; result.edge = 0
+        }
+        return result.normalized
+    }
+
+    /// The preset these settings are exactly, if they still match one.
+    var preset: Preset? { Preset.allCases.first { applying($0) == self } }
+}
+
+/// Lighting Effects worked out as a surface lit from a lamp in front of it. The surface is the photo's depth (`DepthModel`),
+/// smoothed within the subject so a strand or a freckle doesn't stand out of it, with the subject's outline and each
+/// face found in it rounded, as the depth alone is too flat to turn a cheek from the light. Its slopes are worked out
+/// once for an image, small, and the light from them on the GPU, so the sliders and the light on the canvas relight at
+/// once.
 nonisolated enum Relighting {
     /// How tall the depth makes the surface at Depth 50, as a share of the image's longer side, over the subject's
     /// spread of depths.
@@ -58,10 +107,37 @@ nonisolated enum Relighting {
     /// reaches, at Shadows 100.
     static let fullStrength: Double = 4
     static let fullShadow: Double = 0.85
+    /// How far in front of the picture the light stands at Height 0 and 100, in longer sides; and how strongly Falloff
+    /// 100 makes its light fall off, as a multiplier on (distance across the picture / height)².
+    static let nearHeight: Float = 0.18
+    static let farHeight: Float = 1.5
+    static let fullFalloff: Float = 2.5
+    /// How far Edge 100 grows (or shrinks) the subject's mask past its outline, as a share of the image's longer side.
+    static let edgeReach: Double = 0.015
+    /// Where the light stands when nothing has placed it: above and to the left of the picture, in a unit point of the
+    /// image (across, rows running down).
+    static let defaultLight = CGPoint(x: 0.15, y: 0.15)
+
+    /// Where a lamp standing `degrees` counterclockwise from the right round `center`, at `radius`, stands on the
+    /// picture: the place the panel's Direction slider turns it to, as a drag on the canvas puts it wherever it is.
+    static func light(degrees: Double, around center: CGPoint, radius: CGFloat) -> CGPoint {
+        let radians = degrees * .pi / 180
+        return CGPoint(x: center.x + cos(radians) * radius, y: center.y - sin(radians) * radius)
+    }
+
+    /// `light`'s direction round `center`, in degrees counterclockwise from the right (0 from the right, 90 from
+    /// above, 180 from the left); 135 before it has been placed, or at `center` itself.
+    static func degrees(of light: CGPoint?, around center: CGPoint) -> Double {
+        guard let light else { return 135 }
+        let dx = light.x - center.x, dy = center.y - light.y
+        return dx * dx + dy * dy > 0.0001 ? atan2(dy, dx) * 180 / .pi : 135
+    }
 
     /// A surface for an image: at each place of a grid no larger than `DepthModel.refinedSide`, its slopes, rows
     /// running down, in heights per longer side: the depth's (x, y), then the rounding's (x, y).
     struct Shape: Sendable {
+        /// What tells one shape from the next, for keeping its image while it is used.
+        let id = UUID()
         let width: Int
         let height: Int
         let slopes: [Float]
@@ -195,34 +271,105 @@ nonisolated enum Relighting {
         return Shape(width: width, height: height, slopes: slopes, hasDepth: depth != nil)
     }
 
-    /// `image` (the pixels of `source`) relit.
-    static func apply(to image: CIImage, source: CGImage, settings: RelightSettings) throws -> CIImage {
+    /// `image` (the pixels of `source`) relit by a light standing at `light`, a unit point of the picture (across,
+    /// rows running down); nil: `defaultLight`.
+    static func apply(to image: CIImage, source: CGImage, settings: RelightSettings, light: CGPoint? = nil) throws -> CIImage {
         let settings = settings.normalized
         guard !settings.isIdentity else { return image }
         // Without a subject there's nothing to light on its own: the whole picture is lit, by its depth and its faces.
         let subject = try? RimLighting.subject(source)
         let shape = try shape(for: source, subject: subject, subjectOnly: settings.subjectOnly)
         let extent = image.extent
-        let coverage = settings.subjectOnly ? subject.map {
-            CIImage(cgImage: $0, options: [.colorSpace: NSNull()])
-                .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat($0.width), y: extent.height / CGFloat($0.height)))
-                .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
-                .cropped(to: extent)
-        } : nil
-        return try lit(image, coverage: coverage, shape: shape, settings: settings)
+        let subjectCoverage = settings.subjectOnly ? subject.map { Relighting.coverage(of: $0, in: extent, edge: settings.edge) } : nil
+        return try lit(image, coverage: subjectCoverage, shape: shape, settings: settings, light: light ?? defaultLight)
     }
 
-    /// `image` lit as `settings` say over `shape`, where `coverage` lets it (everywhere without one).
-    static func lit(_ image: CIImage, coverage: CIImage?, shape: Shape, settings: RelightSettings) throws -> CIImage {
+    /// `subject`'s mask over `extent`, its outline grown or shrunk by `edge` (−100…100) and softened as it moves:
+    /// positive reaches past the subject, negative pulls it in, and 0 leaves the mask as the subject mask made it. The
+    /// growing, shrinking and feathering are done on the mask's own grid, so they cost the same at any size of picture,
+    /// and kept per mask and edge, so the preview redraws a slider without redoing them.
+    static func coverage(of subject: CGImage, in extent: CGRect, edge: Double) -> CIImage {
+        let mask = CIImage(cgImage: subject, options: [.colorSpace: NSNull()])
+        let shaped = edge == 0 ? mask : shapedMask(of: subject, mask: mask, edge: edge)
+        return shaped
+            .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(subject.width), y: extent.height / CGFloat(subject.height)))
+            .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+            .cropped(to: extent)
+    }
+
+    private static let coverageCache = CoverageCache()
+    private final class CoverageCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var key: (subject: CGImage, edge: Double)?
+        private var value: CIImage?
+        func image(for subject: CGImage, edge: Double, make: () -> CIImage) -> CIImage {
+            lock.lock()
+            let hit = key?.subject === subject && key?.edge == edge ? value : nil
+            lock.unlock()
+            if let hit { return hit }
+            let made = make()
+            lock.lock(); key = (subject, edge); value = made; lock.unlock()
+            return made
+        }
+    }
+
+    /// `mask` (a CIImage of `subject`) with a disk of `edge`'s reach taken as the largest (grown) or smallest
+    /// (shrunk) value under it, over a padded mask so the outline isn't cut at the frame; then a blur of half that
+    /// reach so the new edge is a soft one.
+    private static func shapedMask(of subject: CGImage, mask: CIImage, edge: Double) -> CIImage {
+        coverageCache.image(for: subject, edge: edge) {
+            let side = CGFloat(max(subject.width, subject.height))
+            let reach = max(1, CGFloat(abs(edge) / 100) * side * edgeReach)
+            let area = mask.extent.insetBy(dx: -reach * 2, dy: -reach * 2)
+            var grown = CIFilter(name: edge > 0 ? "CIMorphologyMaximum" : "CIMorphologyMinimum",
+                                 parameters: [kCIInputImageKey: mask.clampedToExtent().cropped(to: area), kCIInputRadiusKey: reach])?.outputImage ?? mask
+            if let softened = CIFilter(name: "CIGaussianBlur",
+                                       parameters: [kCIInputImageKey: grown.clampedToExtent(), kCIInputRadiusKey: reach * 0.5])?.outputImage {
+                grown = softened
+            }
+            return grown.cropped(to: mask.extent)
+        }
+    }
+
+    /// `image` lit as `settings` say over `shape`, where `coverage` lets it (everywhere without one), by a light at
+    /// `light`, a unit point of the picture (across, rows running down).
+    static func lit(_ image: CIImage, coverage: CIImage?, shape: Shape, settings: RelightSettings,
+                    light: CGPoint = defaultLight) throws -> CIImage {
         let extent = image.extent
-        let data = shape.slopes.withUnsafeBufferPointer { Data(buffer: $0) }
-        let slopes = CIImage(bitmapData: data, bytesPerRow: shape.width * 16, size: CGSize(width: shape.width, height: shape.height),
-                             format: .RGBAf, colorSpace: nil)
+        let slopes = self.slopes(of: shape)
             .clampedToExtent().samplingLinear()
             .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(shape.width), y: extent.height / CGFloat(shape.height)))
             .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
             .cropped(to: extent)
         let everywhere = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: extent)
-        return try MetalRelight.lit(image, coverage: coverage ?? everywhere, slopes: slopes, settings: settings).cropped(to: extent)
+        // Where the light stands in the image's own coordinates, rows running up as Core Image's do.
+        let at = CGPoint(x: extent.minX + light.x * extent.width, y: extent.maxY - light.y * extent.height)
+        return try MetalRelight.lit(image, coverage: coverage ?? everywhere, slopes: slopes, settings: settings, light: at).cropped(to: extent)
+    }
+
+    private static let slopeCache = SlopeCache()
+    private final class SlopeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var key: UUID?
+        private var value: CIImage?
+        func image(for shape: Shape, make: () -> CIImage) -> CIImage {
+            lock.lock()
+            let hit = key == shape.id ? value : nil
+            lock.unlock()
+            if let hit { return hit }
+            let made = make()
+            lock.lock(); key = shape.id; value = made; lock.unlock()
+            return made
+        }
+    }
+
+    /// The slopes of `shape` as an image at the grid's own size, kept for the last shape used: every preview redraw
+    /// reads it without copying the grid in again.
+    private static func slopes(of shape: Shape) -> CIImage {
+        slopeCache.image(for: shape) {
+            let data = shape.slopes.withUnsafeBufferPointer { Data(buffer: $0) }
+            return CIImage(bitmapData: data, bytesPerRow: shape.width * 16, size: CGSize(width: shape.width, height: shape.height),
+                           format: .RGBAf, colorSpace: nil)
+        }
     }
 }

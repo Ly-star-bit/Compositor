@@ -433,7 +433,11 @@ nonisolated enum PixelFilter {
         case .rimLight:
             image = try render(RimLighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.rimLight), job: job)
         case .relight:
-            image = try render(Relighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.relight), job: job)
+            // The light from the document into this image's unit square (across, rows running down).
+            let light = settings.relight.position.map { $0.applying(job.mapping.inverted()) }
+                .map { CGPoint(x: $0.x / CGFloat(width), y: $0.y / CGFloat(height)) }
+            image = try render(Relighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.relight,
+                                                light: light), job: job)
         case .volumetricLight:
             // The light from the document into this image's pixels (rows top-down), then Core Image's (y up).
             let pixel = settings.volumetric.center?.applying(job.mapping.inverted())
@@ -968,6 +972,14 @@ extension EditorSession {
                 settings.volumetric.center = VolumetricLighting.brightestPoint(in: image)
                     .applying(BrushRaster.pixelToDocument(layer.transform, width: image.width, height: image.height))
             }
+            // Lighting Effects' lamp starts above and to the left of the layer's visible part, where a light from the
+            // upper left would stand.
+            if kind == .relight, !repeating {
+                let shown = CGRect(origin: layer.transform.origin, size: layer.transform.size)
+                    .intersection(CGRect(origin: .zero, size: document.size))
+                let area = shown.isNull || shown.isEmpty ? CGRect(origin: .zero, size: document.size) : shown
+                settings.relight.position = CGPoint(x: area.minX + area.width * 0.15, y: area.minY + area.height * 0.15)
+            }
             // Gradient Map starts from the foreground and background colors, as in Photoshop.
             if kind == .gradientMap {
                 settings.gradientMap = GradientMapSettings(shadows: AdjustmentColor(foregroundColor), highlights: AdjustmentColor(backgroundColor))
@@ -1066,6 +1078,14 @@ extension EditorSession {
         guard let edit = filterEdit, edit.kind == .volumetricLight, !edit.committing else { return }
         var settings = edit.settings
         settings.volumetric.center = point
+        updateFilter(settings, preview: edit.preview)
+    }
+
+    /// Lighting Effects' lamp, clicked or dragged on the canvas (document coordinates), where it stands on the picture.
+    func moveRelightLight(to point: CGPoint) {
+        guard let edit = filterEdit, edit.kind == .relight, !edit.committing else { return }
+        var settings = edit.settings
+        settings.relight.position = point
         updateFilter(settings, preview: edit.preview)
     }
 

@@ -122,6 +122,7 @@ final class CanvasView: NSView {
         guard let edit = session.filterEdit else { return false }
         switch edit.kind {
         case .volumetricLight: return session.colorPicker == nil
+        case .relight: return true
         case .rgbSplit: return edit.settings.rgbSplitRadial
         case .progressiveBlur: return true
         default: return false
@@ -139,6 +140,8 @@ final class CanvasView: NSView {
     private var rgbSplitDrag = false
     /// Volumetric Light's light being dragged on the canvas.
     private var volumetricDrag = false
+    /// Lighting Effects' lamp being dragged on the canvas.
+    private var relightDrag = false
     private var antsTimer: Timer?
     private var modifierMonitor: Any?
     private var resignObserver: NSObjectProtocol?
@@ -2256,6 +2259,13 @@ final class CanvasView: NSView {
             synchronizeDisplay()
             return
         }
+        // Lighting Effects' lamp moves the same way, to wherever on the picture it is clicked or dragged.
+        if session.filterEdit?.kind == .relight, !spaceHeld, let document = session.document {
+            session.moveRelightLight(to: session.viewport.documentPoint(from: point, documentSize: document.size))
+            relightDrag = true
+            synchronizeDisplay()
+            return
+        }
         if session.levels?.sampleMode != nil, !spaceHeld, let document = session.document {
             session.sampleLevels(at: session.viewport.documentPoint(from: point, documentSize: document.size))
             FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("levelsPanel"))
@@ -2373,6 +2383,11 @@ final class CanvasView: NSView {
         }
         if volumetricDrag, let document = session.document {
             session.moveVolumetricLight(to: session.viewport.documentPoint(from: point, documentSize: document.size))
+            synchronizeDisplay()
+            return
+        }
+        if relightDrag, let document = session.document {
+            session.moveRelightLight(to: session.viewport.documentPoint(from: point, documentSize: document.size))
             synchronizeDisplay()
             return
         }
@@ -2631,9 +2646,10 @@ final class CanvasView: NSView {
     }
     override func mouseUp(with event: NSEvent) {
         selectionLift.held = false
-        if rgbSplitDrag || volumetricDrag {
+        if rgbSplitDrag || volumetricDrag || relightDrag {
             rgbSplitDrag = false
             volumetricDrag = false
+            relightDrag = false
             FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
             return
         }

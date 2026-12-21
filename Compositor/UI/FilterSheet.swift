@@ -428,13 +428,35 @@ struct FilterSheet: View {
             && !(edit.kind == .relight ? Relighting.hasShape(for: source) : VolumetricLighting.hasLooked(for: source))
     }
 
-    /// Lighting Effects: where the light comes from and how high, how much it brightens and darkens, how far it wraps, the shape
-    /// it falls on, and its color.
+    /// Lighting Effects: where the lamp stands on the canvas and how far in front of the picture, how fast it falls off,
+    /// how much it brightens and darkens, how far it wraps, the shape it falls on, and its color.
     @ViewBuilder private var relightControls: some View {
-        control("Angle", \.relight.angle, range: -180...180, unit: "°", decimals: 0, logarithmic: false)
-            .help("Where the light comes from: 0° from the right, 90° from above, 180° from the left")
+        Text("Click or drag on the canvas to move the light")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 10) {
+            Text("Preset").fixedSize()
+                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
+                .frame(width: labelWidth, alignment: .leading)
+            Picker("Preset", selection: Binding<RelightSettings.Preset?>(get: { settings.relight.preset }, set: { chosen in
+                guard let chosen else { return }
+                update { $0.relight = $0.relight.applying(chosen) }
+            })) {
+                Text("Custom").tag(RelightSettings.Preset?.none)
+                ForEach(RelightSettings.Preset.allCases, id: \.self) { preset in
+                    Text(preset.title).tag(Optional(preset))
+                }
+            }
+            .labelsHidden().fixedSize()
+            Spacer(minLength: 0)
+        }
+        .help("A look to start from: Natural, Warm Light, Subject Only or Sculpted Portrait, after Camera Raw's lighting masks")
+        if let area = relightArea {
+            relightDirection(around: area)
+        }
         control("Height", \.relight.height, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
-            .help("How high the light stands: low grazes from the side, high comes from in front, as the camera sees")
+            .help("How far in front of the picture the light stands: close, its rays fan out and it falls off quickly; far, they come nearly parallel")
+        control("Falloff", \.relight.falloff, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+            .help("How fast the light dims with distance: none, as if it stood far away, to strong, so what is far from it is lit much less")
         control("Strength", \.relight.strength, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How much brighter what faces the light becomes")
         control("Shadows", \.relight.shadows, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
@@ -449,6 +471,45 @@ struct FilterSheet: View {
             .help("The light's color: cool to the left, warm to the right")
         Toggle("Subject Only", isOn: flag(\.relight.subjectOnly))
             .help("Light only the subject and leave the scene behind it as it was; off, the scene is lit by its depth too")
+        control("Edge", \.relight.edge, range: -100...100, unit: "", decimals: 0, logarithmic: false)
+            .help("Grow or shrink the subject mask: above 0 reaches past the subject's outline, below pulls it in, and the edge softens as it moves")
+            .disabled(!settings.relight.subjectOnly)
+    }
+
+    /// Lighting Effects: the layer's visible part, which the lamp's direction turns round — the box it starts in.
+    private var relightArea: CGRect? {
+        guard let edit, let document = session.document,
+              let layer = document.layers.first(where: { $0.id == edit.layerID }) else { return nil }
+        let shown = CGRect(origin: layer.transform.origin, size: layer.transform.size)
+            .intersection(CGRect(origin: .zero, size: document.size))
+        return shown.isNull || shown.isEmpty ? CGRect(origin: .zero, size: document.size) : shown
+    }
+
+    /// Lighting Effects' direction: an angle and field that turn the lamp round the middle of the layer's visible part,
+    /// at the radius it stands at, so it can be aimed from the keyboard as well as dragged on the canvas.
+    private func relightDirection(around area: CGRect) -> some View {
+        let center = CGPoint(x: area.midX, y: area.midY)
+        let here = settings.relight.position ?? center
+        let radius = max(hypot(here.x - center.x, here.y - center.y), 0.1 * max(area.width, area.height))
+        let degrees = Binding<Double>(get: { Relighting.degrees(of: settings.relight.position, around: center) },
+                                      set: { value in
+            update { $0.relight.position = Relighting.light(degrees: value.rounded(), around: center, radius: radius) }
+        })
+        return HStack(spacing: 10) {
+            Text("Direction").fixedSize()
+                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
+                .frame(width: labelWidth, alignment: .leading)
+                .scrubbable(sensitivity: 1, value: degrees, range: -180...180)
+            AppSlider(value: Binding(get: { degrees.wrappedValue }, set: { degrees.wrappedValue = $0 }), in: -180...180)
+            TextField("Direction", value: Binding(get: { degrees.wrappedValue.rounded() }, set: { degrees.wrappedValue = $0 }),
+                      format: .number.precision(.fractionLength(0...0)))
+                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .arrowSteps(ArrowStep.step(in: -180...180), value: { degrees.wrappedValue }, change: { stepped in
+                    degrees.wrappedValue = min(180, max(-180, stepped.rounded()))
+                })
+                .unitSuffix("°")
+        }
+        .help("Where the light stands round the picture: 0° to the right, 90° above, 180° to the left, at the distance it was dragged to")
     }
 
     @ViewBuilder private var volumetricLightControls: some View {
