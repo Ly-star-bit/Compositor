@@ -197,6 +197,47 @@ struct DeepLayerTests {
         #expect(try row(reopened) == values, "saved whole, at 16 bits")
     }
 
+    /// Flattening a painted layer reads its patches and nothing else: its raster stays sparse, so a stroke on a big
+    /// layer costs the pixels it touched rather than a whole extra copy of the layer.
+    @Test func flatteningALayerLeavesItsRasterSparse() async throws {
+        let (session, url) = try await importedSession()
+        defer { try? FileManager.default.removeItem(at: url) }
+        session.selectTool(.brush)
+        session.brushSettings = BrushSettings(diameter: 6, hardness: 1, red: 1, green: 0, blue: 0)
+        session.beginBrush(at: CGPoint(x: 10, y: 4))
+        session.continueBrush(at: CGPoint(x: 20, y: 4))
+        await session.finishBrush()
+        let asset = try #require(session.activeLayer?.asset)
+        let raster = try #require(asset.raster)
+        #expect(!raster.hasMaterializedPixels, "a stroke leaves the layer's grid unmaterialized")
+        let whole = try #require(try DeepLayer.flattened(asset))
+        #expect(!raster.hasMaterializedPixels, "and flattening it reads the patches, not the whole grid")
+        let values = try row(whole)
+        #expect(values[15] > values[200], "the stroke is in: red painted at the left")
+        #expect(Set(values[64...]).count > 150, "and the rest keeps its fine steps")
+    }
+
+    /// Undo, then paint again: the undone stroke stays gone — the new stroke is laid over the layer as it was undone to.
+    @Test func paintingAfterUndoLeavesTheUndoneStrokeOut() async throws {
+        let (session, url) = try await importedSession()
+        defer { try? FileManager.default.removeItem(at: url) }
+        session.selectTool(.brush)
+        session.brushSettings = BrushSettings(diameter: 6, hardness: 1, red: 1, green: 0, blue: 0)
+        session.beginBrush(at: CGPoint(x: 10, y: 4))
+        session.continueBrush(at: CGPoint(x: 20, y: 4))
+        await session.finishBrush()
+        session.undo()
+        let undone = try row(try #require(try session.activeLayer?.asset.flatMap { try DeepLayer.flattened($0) }))
+        #expect(undone[15] < undone[200], "undo took the stroke out: \(undone[15]) against the ramp's \(undone[200])")
+        session.beginBrush(at: CGPoint(x: 100, y: 4))
+        session.continueBrush(at: CGPoint(x: 110, y: 4))
+        await session.finishBrush()
+        let whole = try #require(try session.activeLayer?.asset.flatMap { try DeepLayer.flattened($0) })
+        let values = try row(whole)
+        #expect(values[15] < values[200], "the undone stroke is gone: \(values[15]) against the ramp's \(values[200])")
+        #expect(values[105] > values[200], "and the new one is in")
+    }
+
     @Test func invertKeepsSixteenBits() async throws {
         let (session, url) = try await importedSession()
         defer { try? FileManager.default.removeItem(at: url) }

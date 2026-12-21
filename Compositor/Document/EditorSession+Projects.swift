@@ -44,6 +44,7 @@ extension EditorSession {
         activeLayerID = manifest.activeLayerID
         projectURL = url
         sourceImageURL = nil
+        exposureInfo = nil
         renamingLayerID = nil
         history.reset()
         viewport.fit(documentSize: document!.size)
@@ -80,6 +81,7 @@ extension EditorSession {
         renamingLayerID = nil
         projectURL = nil
         sourceImageURL = nil
+        exposureInfo = nil
         history.reset()
     }
 

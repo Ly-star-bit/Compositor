@@ -214,7 +214,7 @@ struct SelectionClipboardTests {
         let edit = try #require(session.transformEdit)
         #expect(edit.floating != nil && edit.mesh != nil && session.tool == .move)
         // Its top right corner pulled 30 to the right, out over the blue half.
-        session.transformEdit?.mesh = try #require(edit.mesh).moved(3, by: .init(30, 0))
+        session.transformEdit?.mesh = try #require(edit.mesh).moved(3, by: .init(30, 0), in: edit.draft)
         // The outline bends with the pixels while the mesh is open...
         let outline = try #require(session.displayedSelection?.path.boundingBoxOfPath)
         #expect(abs(outline.minX - 10) < 0.5 && abs(outline.maxX - 60) < 0.5 && abs(outline.minY - 10) < 0.5)
@@ -241,7 +241,8 @@ struct SelectionClipboardTests {
         let count = session.history.undoCount
         await session.beginSelectionWarp()
         let mesh = try #require(session.transformEdit?.mesh)
-        session.transformEdit?.mesh = mesh.moved(.surface(CGPoint(x: 0.5, y: 0.5)), by: .init(8, -6))
+        let draft = try #require(session.transformEdit?.draft)
+        session.transformEdit?.mesh = mesh.moved(.surface(CGPoint(x: 0.5, y: 0.5)), by: .init(8, -6), in: draft)
         #expect(session.transformEdit?.mesh?.changed == true)
         session.cancelTransform()
         #expect(session.document == before && session.activeLayerID == active)

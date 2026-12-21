@@ -16,6 +16,8 @@ struct ContentView: View {
     @State private var filterPanel = FloatingPanelController(name: "filterPanel", sharing: "editPanel")
     @State private var effectsPanel = FloatingPanelController(name: "effectsPanel", sharing: "editPanel")
     @State private var isDropTargeted = false
+    /// The status bar's note that the history dropped steps for memory, shown for a few seconds after it happened.
+    @State private var showingHistoryNotice = false
     /// The window's width, so the tab strip can use the toolbar's free space.
     @State private var windowWidth: CGFloat = 1180
     /// A layer dragged from this canvas's own tab has nowhere to go, so the canvas doesn't light up for it.
@@ -315,6 +317,8 @@ struct ContentView: View {
         .onChange(of: session.document == nil) { _, empty in
             if !empty { session.canvasFocusRequest += 1 }
         }
+        // The histogram panel is a view to leave on, so it comes back with the editor when it was left open.
+        .onAppear { if let workspace = applicationDelegate?.workspace { HistogramPanels.restore(workspace) } }
         // A folder brings in the images directly inside it.
         .fileImporter(isPresented: $session.showsImporter,
                       allowedContentTypes: UTType.importableImages + [.quickTimeMovie, .mpeg4Movie, .folder], allowsMultipleSelection: true) { result in
@@ -335,6 +339,14 @@ struct ContentView: View {
         .alert("Couldn’t crop", isPresented: Binding(get: { session.cropError != nil },
             set: { if !$0 { session.cropError = nil } })) {
             } message: { Text(session.cropError ?? "") }
+        // Steps the history dropped for memory: said in the status bar for a few seconds, rather than not at all.
+        .task(id: session.history.trimmedForMemory) {
+            guard session.history.trimmedForMemory > 0 else { showingHistoryNotice = false; return }
+            showingHistoryNotice = true
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            showingHistoryNotice = false
+        }
     }
     private func requestNewCanvas() {
         if let applicationDelegate { Task { await applicationDelegate.projects.newCanvas() } }
@@ -358,7 +370,11 @@ struct ContentView: View {
                          ?? String(localized: "Selection \(String(size.width)) × \(String(size.height)) px"))
                         .accessibilityIdentifier("selectionDimensions")
                 }
-                Text("sRGB · Transparent")
+                Text(session.colorSpaceSummary)
+                if showingHistoryNotice {
+                    Text("Older undo steps were dropped to stay within memory.")
+                        .accessibilityIdentifier("historyTrimmed")
+                }
             } else { Text("Ready when you are") }
             Spacer()
             if session.showsBusy {
@@ -368,7 +384,10 @@ struct ContentView: View {
                 ProgressView().controlSize(.mini)
                 Text("Importing images…")
             } else {
+                // One line, cut off at the end when the window is narrow; the whole of it is in the tooltip.
                 Text(toolHint)
+                    .lineLimit(1).truncationMode(.tail)
+                    .help(toolHint)
             }
         }
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)

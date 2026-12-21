@@ -61,8 +61,8 @@ struct CurvesControls: View {
             func position(_ p: CurvePoint) -> CGPoint { ToneGraph.location(of: CGPoint(x: p.x / 255, y: p.y / 255), in: plot) }
             let current = settings.channel.index
             if let bins = histogram?[current] {
-                ToneGraph.histogram(context, ToneGraph.smoothed(bins), peak: LevelsHistogramDisplay.scale(for: bins), in: plot,
-                                    color: palette.histogram, fill: 0.32, edge: 0.4)
+                ToneGraph.histogramLine(context, ToneGraph.smoothed(bins), peak: LevelsHistogramDisplay.scale(for: bins), in: plot,
+                                        color: palette.histogram)
             }
             ToneGraph.grid(context, in: plot, color: palette.grid)
             ToneGraph.baseline(context, in: plot, color: palette.baseline)
@@ -83,6 +83,7 @@ struct CurvesControls: View {
         }
         .toneGraphWell(palette)
         .contentShape(Rectangle())
+        .help("The gray line behind the curve is the layer's tones, measured as Levels measures them: on RGB, the mean of the three channels.")
         .overlay { GeometryReader { geometry in
             Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 0).onChanged { event in
                 // The plot's own scale, as drawn: the well's margin reads as the ends.

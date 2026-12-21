@@ -23,35 +23,13 @@ import Testing
         #expect(parametric.maxY == plot.maxY - 14 && parametric.width == plot.width)
     }
 
-    /// The three histograms stack without gaps or overlaps: each bin is covered from the foot up to its highest channel
-    /// exactly once, by regions named for the channels that reach there.
-    @Test func overlapsTileEveryBin() {
-        let red: [CGFloat] = [0.9, 0.2, 0.5, 0, 0.3, 0.7]
-        let green: [CGFloat] = [0.4, 0.6, 0.5, 0, 0.3, 0.1]
-        let blue: [CGFloat] = [0.1, 0.8, 0.2, 0, 0.3, 0.7]
-        let regions = ToneGraph.overlaps([red, green, blue])
-        for bin in red.indices {
-            let values = [red[bin], green[bin], blue[bin]]
-            let spans = regions.compactMap { mask, region -> (mask: Int, lower: CGFloat, upper: CGFloat)? in
-                region.upper[bin] > region.lower[bin] ? (mask, region.lower[bin], region.upper[bin]) : nil
-            }.sorted { $0.lower < $1.lower }
-            var top: CGFloat = 0
-            for span in spans {
-                #expect(span.lower == top, "bin \(bin): no gap or overlap below \(span.mask)")
-                top = span.upper
-                // Every channel named reaches the region's top; every other one stops at or below its foot.
-                for channel in 0..<3 {
-                    if span.mask & (1 << channel) != 0 { #expect(values[channel] >= span.upper) }
-                    else { #expect(values[channel] <= span.lower) }
-                }
-            }
-            #expect(top == values.max()!, "bin \(bin) is covered up to its highest channel")
-        }
-        // Red alone over green and blue in the first bin; all three, equal, in the fifth; nothing in the fourth.
-        #expect(regions[1]?.upper[0] == 0.9 && regions[1]?.lower[0] == 0.4)
-        #expect(regions[7]?.upper[4] == 0.3)
-        #expect(regions.values.allSatisfy { $0.upper[3] == $0.lower[3] })
-        #expect(ToneGraph.overlaps([red, green]).isEmpty, "three channels or none")
+    /// A graph narrower than the bins' count keeps every peak: each column takes the highest of the bins it covers.
+    @Test func narrowGraphsKeepEveryPeak() {
+        let bins: [Double] = [0, 10, 0, 5, 0, 0]
+        #expect(ToneGraph.resampled(bins, columns: 3) == [10, 5, 0])
+        #expect(ToneGraph.resampled(bins, columns: 6) == bins, "as wide as the bins: unchanged")
+        #expect(ToneGraph.resampled(bins, columns: 400) == bins, "wider than the bins: unchanged")
+        #expect(ToneGraph.resampled([], columns: 4) == [])
     }
 
     /// Curves shows the layer's histogram behind its graph, measured as Levels measures it: inside the selection, and

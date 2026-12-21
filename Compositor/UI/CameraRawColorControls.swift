@@ -78,8 +78,8 @@ struct CameraRawCurveControls: View {
                         let sum: Double = scope.red[index] + scope.green[index] + scope.blue[index]
                         tones[index] = sum / 3
                     }
-                    ToneGraph.histogram(context, ToneGraph.smoothed(tones), peak: LevelsHistogramDisplay.scale(for: tones), in: plot,
-                                        color: palette.histogram, fill: 0.3, edge: 0.35)
+                    ToneGraph.histogramLine(context, ToneGraph.smoothed(tones), peak: LevelsHistogramDisplay.scale(for: tones), in: plot,
+                                            color: palette.histogram)
                 }
                 ToneGraph.grid(context, in: plot, color: palette.grid)
                 ToneGraph.baseline(context, in: plot, color: palette.baseline)

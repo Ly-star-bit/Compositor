@@ -237,8 +237,12 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
         // What's still open (a dialog, a gradient waiting for Apply) is settled by confirmQuit, which beeps if
         // something, a save still running say, has to finish first.
         guard !workspace.isManaging else { AppLanguage.relaunchesOnQuit = false; return .terminateCancel }
+        // From here on the app may be on its way out, and every window is closed as it goes: a panel's close is not
+        // the person closing it, so what the next launch reads stays as it was.
+        HistogramPanels.isTerminating = true
         Task {
             let quits = await workspace.confirmQuit()
+            HistogramPanels.isTerminating = quits
             // Settings' Restart Now, for a new language: the new copy opens as this one goes, unless the quit was cancelled.
             if quits, AppLanguage.relaunchesOnQuit { AppLanguage.relaunch() }
             AppLanguage.relaunchesOnQuit = false

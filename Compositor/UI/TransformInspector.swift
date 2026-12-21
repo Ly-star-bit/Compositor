@@ -2,6 +2,8 @@ import SwiftUI
 
 struct TransformInspector: View {
     @Bindable var session: EditorSession
+    /// The controls the bar has no room for: sampling and the flips, behind one button.
+    @State private var showingMore = false
     private var value: LayerTransform {
         session.transformEdit?.draft ?? session.activeLayer.map { session.editedTransform(for: $0) }
             ?? LayerTransform(origin: .zero, size: CGSize(width: 1, height: 1))
@@ -15,7 +17,7 @@ struct TransformInspector: View {
               ToolHeaderPill(segmentWidth: 34) {
                   // With pins placed the grid's handles would no longer sit on the picture: Reset first, to go back to it.
                   Button { session.transformEdit?.mesh?.usesPuppet = false } label: { Image(systemName: "square.grid.3x3") }
-                      .help("Mesh: drag the grid’s squares and the picture itself").accessibilityLabel("Mesh")
+                      .help("Mesh: drag the grid’s squares, its round handles and the picture itself").accessibilityLabel("Mesh")
                       .foregroundStyle(puppet ? Color.secondary : Color.accentColor)
                       .disabled(session.transformEdit?.mesh?.puppet.isEmpty == false)
                   Button { session.transformEdit?.mesh?.usesPuppet = true } label: { Image(systemName: "pin") }
@@ -31,7 +33,7 @@ struct TransformInspector: View {
                   .help("Reset Warp").accessibilityLabel("Reset Warp")
               }
               Text(puppet ? "Click to place pins where the picture should hold or move, then drag a pin. Option-click a pin to remove it."
-                          : "Drag squares to reshape or circles to bend edges. Option-click a square to pin or release it.")
+                          : "Drag squares to move points, round handles to bend the lines through them, or the picture itself. Option-drag a handle to bend one side only; Option-click a square to pin or release it.")
                   .foregroundStyle(.secondary).lineLimit(2)
               Spacer(minLength: 0)
           } else {
@@ -45,10 +47,11 @@ struct TransformInspector: View {
           ScrollView(.horizontal) {
             HStack(spacing: 12) {
             HStack(spacing: 12) {
-                field("X", value: value.origin.x) { $0.origin.x = $1 }.fixedSize()
-                field("Y", value: value.origin.y) { $0.origin.y = $1 }.fixedSize()
-                TransformValueField(label: "W", fieldWidth: Self.longField, value: value.size.width, range: 1...30_000, finish: finish, returned: releaseFocus) { resize($0, width: true) }.fixedSize()
-                TransformValueField(label: "H", fieldWidth: Self.longField, value: value.size.height, range: 1...30_000, finish: finish, returned: releaseFocus) { resize($0, width: false) }.fixedSize()
+                // X and Y are the reference point's place on the document, as Photoshop's options bar shows them.
+                field("X", value: pivotPoint.x) { value, number in value.origin.x += number - value.point(pivot).x }.fixedSize()
+                field("Y", value: pivotPoint.y) { value, number in value.origin.y += number - value.point(pivot).y }.fixedSize()
+                TransformValueField(label: "W", suffix: "%", fieldWidth: Self.scaleField, value: percent(value.size.width, of: pixelSize.width), range: 0.1...30_000, finish: finish, returned: releaseFocus) { resize(toPercent: $0, width: true) }.fixedSize()
+                TransformValueField(label: "H", suffix: "%", fieldWidth: Self.scaleField, value: percent(value.size.height, of: pixelSize.height), range: 0.1...30_000, finish: finish, returned: releaseFocus) { resize(toPercent: $0, width: false) }.fixedSize()
                 // Shift flips the lock while dragging a handle, and the button shows it flipped.
                 Toggle(isOn: Binding(get: { session.locksTransformRatio != held.contains(.shift) },
                                      set: { session.locksTransformRatio = $0 != held.contains(.shift) })) { Image(systemName: "link") }
@@ -56,31 +59,56 @@ struct TransformInspector: View {
                 TransformValueField(label: "Scale", suffix: "%", fieldWidth: Self.scaleField, value: value.scalePercent(pixelSize: pixelSize), range: 0.1...30_000, finish: finish, returned: releaseFocus) { number in
                     change { value in
                         guard number > 0 else { return }
-                        value = value.scaled(toPercent: number, pixelSize: pixelSize)
+                        let factor = number / max(0.0001, value.scalePercent(pixelSize: pixelSize))
+                        value = value.scaled(width: factor, height: factor, about: pivot)
                     }
-                }.fixedSize().help("Scale width and height together, about the center")
+                }.fixedSize().help("Scale width and height together, about the reference point")
                 TransformValueField(label: "°", fieldWidth: Self.shortField, value: value.rotation, range: -360...360, finish: finish, returned: releaseFocus) { number in
                     change { $0.rotation = number.truncatingRemainder(dividingBy: 360) }
                 }.fixedSize()
-                Picker("Sampling", selection: Binding(get: { value.sampling }, set: { sampling in
-                    change { $0.sampling = sampling }
-                })) {
-                    ForEach(LayerSampling.allCases, id: \.self) { Text($0.rawValue.localized).tag($0) }
-                }.frame(width: 170)
-                ToolHeaderPill(segmentWidth: 34) {
-                    Button { change { $0.flipX.toggle() } } label: {
-                        Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                    }
-                    .help("Flip Horizontal").accessibilityLabel("Flip Horizontal")
-                    Button { change { $0.flipY.toggle() } } label: {
-                        Image(systemName: "arrow.up.and.down.righttriangle.up.righttriangle.down")
-                    }
-                    .help("Flip Vertical").accessibilityLabel("Flip Vertical")
-                }
-                Divider().frame(height: 16)
 
-            // Numbers describe an ordinary transform; while distorted, the handles are the controls.
+            // Numbers describe an ordinary transform; while distorted, the corners are the controls.
             }.disabled((!session.canTransform && session.transformEdit == nil) || session.transformEdit?.corners != nil)
+            HStack(spacing: 12) {
+                Divider().frame(height: 16)
+                // One word for both fields, as the bar is crowded: H leans the box sideways, V up and down.
+                Text("Skew").font(.caption).foregroundStyle(.secondary)
+                TransformValueField(label: "H", suffix: "°", fieldWidth: Self.shortField, value: session.transformEdit?.skew.x ?? 0, range: -89...89, finish: finish, returned: releaseFocus) { skew(horizontal: $0) }.fixedSize()
+                    .help("Skew the box sideways by an angle, as Command-Shift dragging a side handle does")
+                TransformValueField(label: "V", suffix: "°", fieldWidth: Self.shortField, value: session.transformEdit?.skew.y ?? 0, range: -89...89, finish: finish, returned: releaseFocus) { skew(vertical: $0) }.fixedSize()
+                    .help("Skew the box up and down by an angle, as Command-Shift dragging a side handle does")
+                ReferencePointLocator(session: session)
+            }.disabled(!session.canTransform && session.transformEdit == nil)
+            // Sampling and the flips sit behind one button: the bar has to leave room for Warp at its end.
+            Button { showingMore.toggle() } label: { Image(systemName: "ellipsis.circle") }
+                .help("Sampling and flips")
+                .accessibilityLabel("More transform options")
+                .popover(isPresented: $showingMore, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Picker("Sampling", selection: Binding(get: { value.sampling }, set: { sampling in
+                            change { $0.sampling = sampling }
+                        })) {
+                            ForEach(LayerSampling.allCases, id: \.self) { Text($0.rawValue.localized).tag($0) }
+                        }
+                        .frame(width: 170)
+                        .disabled((!session.canTransform && session.transformEdit == nil) || session.transformEdit?.corners != nil)
+                        HStack(spacing: 8) {
+                            Text("Flip").font(.caption).foregroundStyle(.secondary)
+                            ToolHeaderPill(segmentWidth: 34) {
+                                Button { flip(horizontal: true) } label: {
+                                    Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                                }
+                                .help("Flip Horizontal").accessibilityLabel("Flip Horizontal")
+                                Button { flip(horizontal: false) } label: {
+                                    Image(systemName: "arrow.up.and.down.righttriangle.up.righttriangle.down")
+                                }
+                                .help("Flip Vertical").accessibilityLabel("Flip Vertical")
+                            }
+                        }
+                        .disabled(!session.canTransform && session.transformEdit == nil)
+                    }
+                    .padding(12)
+                }
             // Outside the group the numbers are disabled with, so a move in progress leaves it alone.
             AlignButton(session: session)
             ToolHeaderPill(segmentWidth: 34) {
@@ -133,10 +161,33 @@ struct TransformInspector: View {
         if session.transformEdit == nil {
             session.beginTransform(persistent: false)
             session.transformEdit?.fromFields = true
+        } else {
+            // Part of a transform already under way: one Undo takes back what this value did.
+            session.recordTransformStep()
         }
         guard var value = session.transformEdit?.draft else { return }
         update(&value)
         session.previewTransform(value)
+    }
+    /// The reference point: what rotation, typed scale and flips turn about, in the box's unit coordinates.
+    private var pivot: CGPoint { session.transformEdit?.pivot ?? CGPoint(x: 0.5, y: 0.5) }
+    private var pivotPoint: CGPoint { value.point(pivot) }
+    /// A side as a percentage of the pixels the layer places, as Photoshop's W and H show it.
+    private func percent(_ side: CGFloat, of base: CGFloat) -> CGFloat { side / max(1, base) * 100 }
+    /// A skew typed into the bar: part of the transform in progress, which it starts when there is none.
+    private func skew(horizontal: CGFloat? = nil, vertical: CGFloat? = nil) {
+        if session.transformEdit == nil { session.beginTransform(persistent: true) }
+        session.skewTransform(horizontal: horizontal, vertical: vertical)
+    }
+    /// A flip from the bar: about the reference point, as part of the transform in progress — or a step of its own,
+    /// applied at once, when there is none.
+    private func flip(horizontal: Bool) {
+        if session.transformEdit == nil {
+            session.beginTransform(persistent: false)
+            session.transformEdit?.fromFields = true
+        }
+        session.flipTransform(horizontal: horizontal)
+        if session.transformEdit?.fromFields == true { session.commitTransform() }
     }
     /// Return in a field, or Apply: the canvas takes the keyboard back, so the field isn't left editing and the tool
     /// keys work again.
@@ -146,17 +197,47 @@ struct TransformInspector: View {
     private func finish() {
         if session.transformEdit?.fromFields == true { session.commitTransform() }
     }
-    private func resize(_ number: CGFloat, width: Bool) {
+    /// W or H typed as a percentage of the pixels the layer places: that side is scaled about the reference point,
+    /// and the other side with it while the ratio is locked.
+    private func resize(toPercent percent: CGFloat, width: Bool) {
         change { value in
-            guard number >= 1 else { return }
-            if width {
-                if session.locksTransformRatio { value.size.height *= number / value.size.width }
-                value.size.width = number
-            } else {
-                if session.locksTransformRatio { value.size.width *= number / value.size.height }
-                value.size.height = number
+            guard percent > 0 else { return }
+            let side = width ? value.size.width : value.size.height
+            let base = width ? pixelSize.width : pixelSize.height
+            guard side > 0, base > 0 else { return }
+            let factor = percent / 100 * base / side
+            let locked = session.locksTransformRatio
+            value = value.scaled(width: width || locked ? factor : 1, height: width ? (locked ? factor : 1) : factor, about: pivot)
+        }
+    }
+}
+
+/// The reference point's nine places, as Photoshop's options bar shows them: the square that is set is where
+/// rotation, typed scale and flips turn about. A drag on the canvas can put it anywhere else.
+private struct ReferencePointLocator: View {
+    @Bindable var session: EditorSession
+    var body: some View {
+        let pivot = session.transformEdit?.pivot ?? CGPoint(x: 0.5, y: 0.5)
+        VStack(spacing: 1) {
+            ForEach(0..<3, id: \.self) { row in
+                HStack(spacing: 1) {
+                    ForEach(0..<3, id: \.self) { column in
+                        let unit = CGPoint(x: CGFloat(column) / 2, y: CGFloat(row) / 2)
+                        let isSet = abs(pivot.x - unit.x) < 0.01 && abs(pivot.y - unit.y) < 0.01
+                        Button {
+                            if session.transformEdit == nil { session.beginTransform(persistent: true) }
+                            session.setTransformPivot(unit)
+                        } label: {
+                            Image(systemName: isSet ? "square.fill" : "square").font(.system(size: 7))
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Reference point")
+                    }
+                }
             }
         }
+        .help("Reference point: what rotation, typed scale and flips turn about")
+        .accessibilityIdentifier("referencePointLocator")
     }
 }
 

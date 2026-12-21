@@ -346,12 +346,28 @@ nonisolated struct CameraRawScope: Equatable, Sendable {
             LevelsHistogramDisplay.scale(for: blue))
     }
 
+    /// The share of counted pixels at each end of the range, 0…1: the highest of the three channels'. Fully
+    /// transparent pixels are not counted, so a picture with nothing in it has none.
+    var shadowClipping: Double { clipping(at: 0) }
+    var highlightClipping: Double { clipping(at: Self.binCount - 1) }
+    private func clipping(at index: Int) -> Double {
+        guard red.indices.contains(index), green.indices.contains(index), blue.indices.contains(index) else { return 0 }
+        return [red, green, blue].map { bins -> Double in
+            let counted = bins.reduce(0, +)
+            return counted > 0 ? bins[index] / counted : 0
+        }.max() ?? 0
+    }
+
     /// Counts the graded image. Fully transparent pixels are skipped.
-    /// Sample every fourth pixel each way up to 4 megapixels, every eighth above that. Read straight from the
-    /// image's bytes when they're already premultiplied RGBA; this does not affect the grade or clipping paint.
-    static func make(_ image: CGImage) -> Self? {
+    /// Sample every fourth pixel each way up to 4 megapixels, every eighth above that, or every pixel where `step`
+    /// says so: a small copy has few enough pixels to count them all, and a quarter of them makes a ragged histogram.
+    /// Read straight from the image's bytes when they're already premultiplied RGBA; this does not affect the grade
+    /// or clipping paint.
+    static func make(_ image: CGImage, step: Int? = nil) -> Self? {
         guard image.width > 0, image.height > 0 else { return nil }
-        let step = image.width * image.height <= 4_000_000 ? 4 : 8
+        let step = step ?? (image.width * image.height <= 4_000_000 ? 4 : 8)
+        // A step of nought samples nothing and never leaves its row.
+        guard step > 0 else { return nil }
         var bins = Array(repeating: 0.0, count: binCount * 3)
         var scope = Array(repeating: 0.0, count: scopeSide * scopeSide)
         func measure(_ bytes: UnsafePointer<UInt8>, _ stride: Int) {
@@ -497,16 +513,30 @@ extension EditorSession {
         let rect = CGRect(x: floor(pixel.x), y: floor(pixel.y), width: 1, height: 1)
         guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(image.width), pixel.y < CGFloat(image.height),
               let sample = image.cropping(to: rect) else {
-            edit.cameraRawReadout = nil
+            clearCameraRawReadout()
             return
         }
+        // The pointer moving within one pixel of the same preview reads what it read last: nothing to measure, and
+        // nothing for the panel to redraw, which every mouse move over the canvas would otherwise cause.
+        if edit.cameraRawReadoutSample?.image === image, edit.cameraRawReadoutSample?.rect == rect { return }
+        edit.cameraRawReadoutSample = (image, rect)
         guard let context = try? BrushRaster.context(width: 1, height: 1, mask: false) else { return }
         BrushRaster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1), mask: false, context: context)
         guard let data = context.data else { return }
         let bytes = data.assumingMemoryBound(to: UInt8.self)
-        guard bytes[3] > 0 else { edit.cameraRawReadout = nil; return }
+        guard bytes[3] > 0 else { clearCameraRawReadout(); return }
         let straight = (0..<3).map { min(255, (Int(bytes[$0]) * 255 + Int(bytes[3]) / 2) / Int(bytes[3])) }
+        guard edit.cameraRawReadout?.red != straight[0] || edit.cameraRawReadout?.green != straight[1]
+                || edit.cameraRawReadout?.blue != straight[2] else { return }
         edit.cameraRawReadout = (straight[0], straight[1], straight[2])
+    }
+
+    /// The pointer left the canvas, or the layer's pixels: nothing under it to read. Clearing what is already clear
+    /// would redraw the panel for nothing, so it only writes when there is something to clear.
+    func clearCameraRawReadout() {
+        guard let edit = filterEdit, edit.cameraRawReadout != nil || edit.cameraRawReadoutSample != nil else { return }
+        edit.cameraRawReadout = nil
+        edit.cameraRawReadoutSample = nil
     }
 
     func beginCameraRawDrag(at point: CGPoint) {

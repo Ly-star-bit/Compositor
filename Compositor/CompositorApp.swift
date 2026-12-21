@@ -6,6 +6,7 @@ import Sparkle
 struct CompositorApp: App {
     @NSApplicationDelegateAdaptor(CompositorApplicationDelegate.self) private var applicationDelegate
     @AppStorage("navigator.visible") private var showsNavigator = false
+    @AppStorage(HistogramPanels.visibleKey) private var showsHistogram = false
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
         Button(kind.title + "…") { session.beginFilter(kind) }
@@ -139,7 +140,8 @@ struct CompositorApp: App {
                     Divider()
                     Button("Close Project") {
                         if let window = NSApp.keyWindow,
-                           window.identifier == SettingsWindowMarker.identifier || RetouchPanels.contains(window) {
+                           window.identifier == SettingsWindowMarker.identifier || RetouchPanels.contains(window)
+                            || HistogramPanels.contains(window) {
                             window.close()
                             return
                         }
@@ -185,6 +187,10 @@ struct CompositorApp: App {
                         Toggle("Navigator (300% and above)", isOn: $showsNavigator)
                         Toggle("Pixel Grid (800% and above)", isOn: Binding(get: { session.showsPixelGrid },
                                                                               set: { session.showsPixelGrid = $0 }))
+                        // The whole picture's tones, apart from the filter dialogs' own histograms.
+                        Toggle("Histogram", isOn: Binding(get: { showsHistogram },
+                                                          set: { HistogramPanels.setVisible($0, workspace: applicationDelegate.workspace) }))
+                            .assignableShortcut("Histogram")
                         // ⌘H: the Move tool's transform box there; the selection's outline and the guides everywhere else.
                         if session.tool == .move {
                             Toggle("Show Transform Controls", isOn: Binding(get: { session.showsTransformControls },

@@ -116,6 +116,8 @@ struct ShortcutDefinition: Identifiable {
             .init(title: "CMYK Gamut Warning", group: "Menus", original: .unassigned),
             // ⌘H belongs to Show Transform Controls, so Hide ships without a key.
             .init(title: "Hide Compositor", group: "Menus", original: .unassigned),
+            // The histogram panel is a view to leave on; it ships without a key so nothing is hit by mistake.
+            .init(title: "Histogram", group: "Menus", original: .unassigned),
         ]
         for (title, key) in [("Toggle Fullscreen: the canvas alone on black (Esc also leaves)", "f"), ("Select tool", "a"), ("Move / Transform tool", "v"), ("Hand tool", "h"),
             ("Zoom tool", "z"), ("Brush tool", "b"), ("Eraser", "e"), ("Spot Healing", "j"),

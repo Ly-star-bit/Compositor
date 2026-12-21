@@ -53,10 +53,13 @@ struct TransformPressTests {
         try drag(session, view, in: window, from: points[5], to: points[5], flags: .option)
         #expect(session.transformEdit?.mesh?.pins == [5])
         #expect(session.document?.layers.count == 1)
-        let end = CGPoint(x: 145, y: 75)
-        try drag(session, view, in: window, from: points[16], to: end)
+        // A handle of an anchor that is not pinned bends the line through it, and that anchor holds its place.
+        let handle = WarpMesh.handle(6, 2)
+        let end = CGPoint(x: points[handle].x + 15, y: points[handle].y - 15)
+        try drag(session, view, in: window, from: points[handle], to: end)
         let mesh = try #require(session.transformEdit?.mesh)
-        #expect(near(mesh.controls(transform)[16], end))
+        #expect(near(mesh.controls(transform)[handle], end))
+        #expect(near(mesh.controls(transform)[6], points[6]))
         #expect(near(mesh.controls(transform)[5], points[5]))
         #expect(session.transformEdit?.persistent == true)
         try drag(session, view, in: window, from: points[5], to: points[5], flags: .option)
@@ -68,12 +71,44 @@ struct TransformPressTests {
     @Test func draggingOutsideTheLayerMovesIt() throws {
         let (session, view, window) = try makeCanvas()
         try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 30), flags: .control)
+        #expect(session.transformEdit?.persistent == true, "a drag waits for Return, as in Photoshop")
+        session.commitTransform()
         #expect(session.transformEdit == nil)
         let origin = try #require(session.activeLayer?.transform.origin)
         #expect(near(origin, CGPoint(x: 170, y: 110)), "layer origin \(origin)")
     }
 
-    @Test func draggingInsideWarpMovesNearbyUnpinnedPoints() throws {
+    /// A drag no longer applies itself: the box stays up for more adjustments until Return, and Esc throws it away.
+    @Test func aDragWaitsForReturnAndEscTakesItBack() throws {
+        let (session, view, window) = try makeCanvas()
+        func key(_ code: UInt16) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                          isARepeat: false, keyCode: code))
+        }
+        try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 30), flags: .control)
+        #expect(session.activeLayer?.transform.origin == CGPoint(x: 150, y: 100), "nothing applied yet")
+        view.keyDown(with: try key(53))
+        #expect(session.transformEdit == nil && session.activeLayer?.transform.origin == CGPoint(x: 150, y: 100))
+        try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 30), flags: .control)
+        view.keyDown(with: try key(36))
+        #expect(session.transformEdit == nil)
+        #expect(near(try #require(session.activeLayer?.transform.origin), CGPoint(x: 170, y: 110)))
+    }
+
+    /// With the box up, the reference point can be dragged elsewhere, and rotation then turns about it.
+    @Test func theReferencePointCanBeDraggedAndRotationTurnsAboutIt() throws {
+        let (session, view, window) = try makeCanvas()
+        try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 20, y: 20), flags: .control)
+        #expect(session.transformEdit?.persistent == true)
+        try drag(session, view, in: window, from: CGPoint(x: 200, y: 150), to: CGPoint(x: 150, y: 150), flags: .control)
+        #expect(near(try #require(session.transformEdit?.pivot), CGPoint(x: 0, y: 0.5)), "\(session.transformEdit?.pivot ?? .zero)")
+        let before = try #require(session.transformEdit?.draft.point(CGPoint(x: 0, y: 0.5)))
+        session.rotateTransform(by: 90)
+        #expect(near(try #require(session.transformEdit?.draft.point(CGPoint(x: 0, y: 0.5))), before))
+    }
+
+    @Test func draggingInsideWarpCarriesTheAnchorsRoundItAndLeavesPinnedPoints() throws {
         let (session, view, window) = try makeCanvas()
         session.beginWarp()
         let transform = try #require(session.transformEdit?.draft)
@@ -83,10 +118,15 @@ struct TransformPressTests {
         try drag(session, view, in: window, from: center, to: CGPoint(x: center.x, y: center.y - 20))
         let mesh = try #require(session.transformEdit?.mesh)
         let moved = mesh.controls(transform)
-        for i in 0..<16 {
-            let dy = [6, 9, 10].contains(i) ? -20.0 * 64 / 81 : 0
-            #expect(near(moved[i], CGPoint(x: original[i].x, y: original[i].y + dy)))
-        }
+        // The pinned anchor holds; the anchors round the grabbed place go up with it, the nearest furthest, and the
+        // corners, two cells off, stay where they were.
+        #expect(near(moved[5], original[5]))
+        #expect(moved[6].y < original[6].y && moved[10].y < original[10].y && moved[9].y < original[9].y)
+        #expect(original[1].y - moved[1].y > 0 && original[1].y - moved[1].y < original[6].y - moved[6].y)
+        #expect(near(moved[0], original[0]) && near(moved[15], original[15]))
+        // The grabbed place itself went nearly the whole way: the anchors left to carry it are one short.
+        let grid = mesh.grid(transform, divisions: 6)
+        #expect(abs(grid[3 * 7 + 3].y - (center.y - 20)) < 1 && abs(grid[3 * 7 + 3].x - center.x) < 1)
         // The center cell has shifted above its original position. Hit its current shape.
         let currentCenter = mesh.grid(transform, divisions: 12)[6 * 13 + 6]
         let unit = try #require(mesh.surfacePoint(at: currentCenter, transform: transform))
@@ -98,6 +138,7 @@ struct TransformPressTests {
     @Test func optionDraggingOutsideTheLayerDuplicatesIt() throws {
         let (session, view, window) = try makeCanvas()
         try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 30), flags: [.option, .control])
+        session.commitTransform()
         let origins = try #require(session.document?.layers.map(\.transform.origin))
         #expect(origins.count == 2, "\(origins)")
         #expect(origins.contains { near($0, CGPoint(x: 150, y: 100)) } && origins.contains { near($0, CGPoint(x: 170, y: 110)) },
@@ -122,6 +163,7 @@ struct TransformPressTests {
         session.transformAutoSelect = autoSelect
         view.synchronizeDisplay()
         try drag(session, view, in: window, from: CGPoint(x: 210, y: 170), to: CGPoint(x: 230, y: 180), flags: [.command, .control])
+        session.commitTransform()
         let moved = autoSelect ? blue : red
         #expect(session.activeLayerID == moved)
         let origin = try #require(session.document?.layers.first { $0.id == moved }?.transform.origin)
@@ -267,6 +309,7 @@ struct TransformPressTests {
         select(session, view, CGRect(x: 160, y: 110, width: 40, height: 30))
         #expect(session.selectionTransformBox == nil && !session.canTransformSelection)
         try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 30), flags: .control)
+        session.commitTransform()
         let origin = try #require(session.activeLayer?.transform.origin)
         #expect(near(origin, CGPoint(x: 170, y: 110)), "layer origin \(origin)")
     }
@@ -285,6 +328,7 @@ struct TransformPressTests {
         select(session, view, CGRect(x: 50, y: 50, width: 30, height: 20))
         #expect(session.canTransformSelection && session.selectionTransformBox == nil && !session.canMoveSelectedPixels)
         try drag(session, view, in: window, from: CGPoint(x: 300, y: 250), to: CGPoint(x: 320, y: 260), flags: .control)
+        session.commitTransform()
         let moved = try #require(session.activeLayer)
         #expect(moved.id == shape.id && moved.liveShape != nil, "still the shape")
         #expect(near(moved.transform.origin, CGPoint(x: shape.transform.origin.x + 20, y: shape.transform.origin.y + 10)),

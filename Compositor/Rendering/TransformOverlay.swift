@@ -4,12 +4,15 @@ struct TransformOverlayGeometry: Equatable {
     let handles: [CGPoint]
     /// A distortion has no single rotation, so it can't be rotated.
     let showsRotation: Bool
+    /// The reference point — what rotation, typed scale and flips turn about — in view coordinates.
+    let pivot: CGPoint
     /// How far past a corner, outside the box, a press rotates rather than missing, as in Photoshop.
     static let rotationReach: CGFloat = 26
 
-    init(transform: LayerTransform, viewport: CanvasViewport, documentSize: CGSize) {
+    init(transform: LayerTransform, viewport: CanvasViewport, documentSize: CGSize, pivotUnit: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
         handles = LayerTransform.handles.map { viewport.viewPoint(from: transform.point($0), documentSize: documentSize) }
         showsRotation = true
+        pivot = viewport.viewPoint(from: transform.point(pivotUnit), documentSize: documentSize)
     }
 
     /// Handles for a distortion: its four corners (document pixels) and the midpoints of its edges.
@@ -19,11 +22,22 @@ struct TransformOverlayGeometry: Equatable {
         handles = [view[0], middle(view[0], view[1]), view[1], middle(view[1], view[2]),
                    view[2], middle(view[2], view[3]), view[3], middle(view[3], view[0])]
         showsRotation = false
+        // A distortion has no box to place a reference point in: its own middle stands in for one.
+        pivot = CGPoint(x: view.map(\.x).reduce(0, +) / 4, y: view.map(\.y).reduce(0, +) / 4)
     }
 
-    func hit(_ point: CGPoint) -> TransformDrag.Mode? {
-        func near(_ other: CGPoint) -> Bool { hypot(point.x - other.x, point.y - other.y) <= 10 }
-        if let index = handles.firstIndex(where: near) { return .resize(index) }
+    /// Whether a press is on the reference point, to drag it somewhere else.
+    func pivotHit(_ point: CGPoint) -> Bool { hypot(point.x - pivot.x, point.y - pivot.y) <= 9 }
+
+    /// What a press at `point` would drag. With a transform already under way, anywhere outside the box rotates, as in
+    /// Photoshop; with the box only showing, a press has to be near a corner, so that a press farther out can still
+    /// pick or move a layer.
+    func hit(_ point: CGPoint, rotateAnywhereOutside: Bool = false) -> TransformDrag.Mode? {
+        // The nearest handle within reach: zoomed far out the handles crowd together, and the one under the pointer is
+        // the one dragged, not whichever comes first.
+        let nearest = handles.indices.map { (index: $0, distance: hypot(point.x - handles[$0].x, point.y - handles[$0].y)) }
+            .filter { $0.distance <= 10 }.min { $0.distance < $1.distance }
+        if let nearest { return .resize(nearest.index) }
         for (start, end, handle) in [(0, 2, 1), (2, 4, 3), (4, 6, 5), (6, 0, 7)] {
             let a = handles[start], b = handles[end]
             let dx = b.x - a.x, dy = b.y - a.y
@@ -34,9 +48,9 @@ struct TransformOverlayGeometry: Equatable {
                 return .resize(handle)
             }
         }
-        // Just outside the box, around a corner: rotates, from wherever the press lands.
-        if showsRotation, !box.contains(point),
-           [0, 2, 4, 6].contains(where: { hypot(point.x - handles[$0].x, point.y - handles[$0].y) <= Self.rotationReach }) {
+        // Outside the box: rotates, from wherever the press lands.
+        if showsRotation, !box.contains(point), rotateAnywhereOutside
+            || [0, 2, 4, 6].contains(where: { hypot(point.x - handles[$0].x, point.y - handles[$0].y) <= Self.rotationReach }) {
             return .rotate
         }
         return nil
@@ -84,8 +98,9 @@ final class TransformOverlay: NSView {
         guard session.transformEdit?.mesh == nil, session.tool == .move, session.showsTransformControls || session.transformEdit?.persistent == true,
               let document = session.document else { return nil }
         // Pixels selected: the box goes round them, not their layer — they are what the Move tool and Cmd-T work on.
+        let pivotUnit = session.transformEdit?.pivot ?? CGPoint(x: 0.5, y: 0.5)
         if let box = session.selectionTransformBox {
-            return TransformOverlayGeometry(transform: box, viewport: session.viewport, documentSize: document.size)
+            return TransformOverlayGeometry(transform: box, viewport: session.viewport, documentSize: document.size, pivotUnit: pivotUnit)
         }
         // Several layers selected, or a folder: one box around them all.
         if session.transformEdit?.group != nil || (session.transformEdit == nil && session.transformsAsGroup) {
@@ -93,14 +108,14 @@ final class TransformOverlay: NSView {
                 return TransformOverlayGeometry(corners: corners, viewport: session.viewport, documentSize: document.size)
             }
             guard let box = session.transformEdit?.draft ?? session.groupTransformBox else { return nil }
-            return TransformOverlayGeometry(transform: box, viewport: session.viewport, documentSize: document.size)
+            return TransformOverlayGeometry(transform: box, viewport: session.viewport, documentSize: document.size, pivotUnit: pivotUnit)
         }
         guard let layer = session.activeLayer, layer.asset != nil, !layer.isGroup, document.effectiveVisibleIDs.contains(layer.id) else { return nil }
         if let edit = session.transformEdit, edit.layerID == layer.id, let corners = edit.corners {
             return TransformOverlayGeometry(corners: corners, viewport: session.viewport, documentSize: document.size)
         }
         return TransformOverlayGeometry(transform: session.editedTransform(for: layer),
-                                        viewport: session.viewport, documentSize: document.size)
+                                        viewport: session.viewport, documentSize: document.size, pivotUnit: pivotUnit)
     }
 
     /// Pending gradient endpoints in view coordinates.
@@ -471,7 +486,9 @@ final class TransformOverlay: NSView {
             let p = session.viewport.viewPoint(from: controls[i], documentSize: size)
             return hypot(p.x - point.x, p.y - point.y)
         }
-        if let i = controls.indices.min(by: { distance($0) < distance($1) }), distance(i) <= 9 {
+        // A handle that points out of the box sits on its anchor: only the ones a drag can take are looked at.
+        let reachable = controls.indices.filter(WarpMesh.exists)
+        if let i = reachable.min(by: { distance($0) < distance($1) }), distance(i) <= 9 {
             return .control(i)
         }
         let pixel = session.viewport.documentPoint(from: point, documentSize: size)
@@ -487,14 +504,15 @@ final class TransformOverlay: NSView {
         let controls = mesh.controls(transform).map(view)
         let divisions = 48
         let points = mesh.grid(transform, divisions: divisions).map(view)
-        let path = CGMutablePath()
+        let path = CGMutablePath(), stems = CGMutablePath()
         for i in stride(from: 0, through: divisions, by: divisions / 3) {
             path.addLines(between: (0...divisions).map { points[i * (divisions + 1) + $0] })
             path.addLines(between: (0...divisions).map { points[$0 * (divisions + 1) + i] })
         }
-        for (i, anchor) in WarpMesh.anchors.enumerated() {
-            path.move(to: controls[anchor])
-            path.addLine(to: controls[16 + i])
+        // Each anchor's handles: a stem from the anchor out to its tip.
+        for index in 16..<controls.count where WarpMesh.exists(index) {
+            stems.move(to: controls[WarpMesh.anchor(of: index)])
+            stems.addLine(to: controls[index])
         }
         context.saveGState()
         for (color, width) in [(NSColor.white.withAlphaComponent(0.75), 2.5), (NSColor.black.withAlphaComponent(0.8), 1.0)] {
@@ -503,13 +521,18 @@ final class TransformOverlay: NSView {
             context.setLineWidth(width)
             context.strokePath()
         }
-        for (i, point) in controls.enumerated() {
-            let radius: CGFloat = i >= 16 ? 3 : WarpMesh.corners.contains(i) ? 5 : 4
+        context.addPath(stems)
+        context.setStrokeColor(NSColor.black.withAlphaComponent(0.6).cgColor)
+        context.setLineWidth(1)
+        context.strokePath()
+        for (i, point) in controls.enumerated() where WarpMesh.exists(i) {
+            let handle = i >= 16
+            let radius: CGFloat = handle ? 3 : WarpMesh.corners.contains(i) ? 5 : 4
             let rect = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
             let pinned = mesh.pins.contains(i)
-            context.setFillColor((pinned ? NSColor.systemOrange : i >= 16 ? NSColor.black : NSColor.white).cgColor)
-            context.setStrokeColor((i >= 16 ? NSColor.white : NSColor.black).cgColor)
-            if i >= 16 { context.addEllipse(in: rect) } else { context.addRect(rect) }
+            context.setFillColor((pinned ? NSColor.systemOrange : handle ? NSColor.black : NSColor.white).cgColor)
+            context.setStrokeColor((handle ? NSColor.white : NSColor.black).cgColor)
+            if handle { context.addEllipse(in: rect) } else { context.addRect(rect) }
             context.drawPath(using: .fillStroke)
             if pinned {
                 context.move(to: rect.origin)
@@ -576,6 +599,19 @@ final class TransformOverlay: NSView {
             let rect = CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7)
             context.fill(rect)
             context.stroke(rect)
+        }
+        // The reference point, while a transform is under way: a ring with a cross through it, to drag elsewhere.
+        if session.transformEdit != nil {
+            let point = geometry.pivot
+            context.setFillColor(NSColor.white.cgColor)
+            context.fillEllipse(in: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10))
+            context.strokeEllipse(in: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10))
+            context.setLineWidth(1)
+            for (dx, dy) in [(7.0, 0.0), (0.0, 7.0)] {
+                context.move(to: CGPoint(x: point.x - dx, y: point.y - dy))
+                context.addLine(to: CGPoint(x: point.x + dx, y: point.y + dy))
+            }
+            context.strokePath()
         }
     }
 

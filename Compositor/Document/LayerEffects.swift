@@ -461,6 +461,34 @@ nonisolated enum LayerEffectsRenderer {
         }
     }
 
+    /// `image` with `effects` around it, made from a copy `scale` times its size — for a context drawn smaller than
+    /// the document, where the layer at its own size would cost a whole picture's worth of work — with every size in
+    /// the settings scaled down with the pixels. The result's `inset` is in the copy's pixels, which `placed` takes
+    /// in proportion. Nil when there is nothing to draw or the effects can't be made, so the caller draws the layer
+    /// as it is.
+    static func reduced(_ image: CGImage, mask: CGImage?, effects: LayerEffects?, scale: CGFloat) -> (image: CGImage, inset: CGFloat)? {
+        guard let effects = effects?.visible, !effects.isEmpty, effects.isValid else { return nil }
+        let factor = min(1, scale)
+        guard factor < 1 else { return cached(image, mask: mask, effects: effects) }
+        let width = max(1, Int((CGFloat(image.width) * factor).rounded()))
+        let height = max(1, Int((CGFloat(image.height) * factor).rounded()))
+        func resized(_ source: CGImage, mask isMask: Bool) throws -> CGImage {
+            let context = try BrushRaster.context(width: width, height: height, mask: isMask)
+            context.interpolationQuality = .high
+            // For a grayscale mask, draw its stored coverage values directly.
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+            guard let result = context.makeImage() else { throw ExportError.render }
+            return result
+        }
+        do {
+            let pixels = try resized(image, mask: false)
+            let reducedMask = try mask.map { try resized($0, mask: true) }
+            return try render(pixels, mask: reducedMask, effects: effects.scaled(by: factor))
+        } catch { return nil }
+    }
+
     /// The layer's transform grown by the margin its effects need, so the bigger image lands in the same place.
     static func placed(_ transform: LayerTransform, image: CGImage, inset: CGFloat) -> LayerTransform {
         var grown = transform

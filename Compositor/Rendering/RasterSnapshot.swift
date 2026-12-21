@@ -160,6 +160,20 @@ nonisolated final class RasterSnapshot: @unchecked Sendable {
         return materialized != nil
     }
 
+    /// The pixels this raster keeps alive, each under an identity the history can count once: its base by its rows,
+    /// each patch by the pixels it covers, and — once something has read the whole grid and left it materialized —
+    /// the grid itself, under this raster's own identity. A patch cut from a larger one shares that patch's rows
+    /// (`cropping` keeps the row stride of what it came from), so the pixels it covers are the closest count there is.
+    var retained: [(id: ObjectIdentifier, bytes: Int)] {
+        var result: [(ObjectIdentifier, Int)] = []
+        if let base { result.append((ObjectIdentifier(base), base.bytesPerRow * base.height)) }
+        for patch in patches where patch.rect.width > 0 && patch.rect.height > 0 {
+            result.append((ObjectIdentifier(patch.image), Int(patch.rect.width) * Int(patch.rect.height) * bytesPerPixel))
+        }
+        if hasMaterializedPixels { result.append((ObjectIdentifier(self), width * height * bytesPerPixel)) }
+        return result
+    }
+
     private func bytes() -> UnsafeMutableRawPointer? {
         lock.lock()
         defer { lock.unlock() }

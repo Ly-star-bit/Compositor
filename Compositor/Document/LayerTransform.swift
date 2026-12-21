@@ -40,6 +40,50 @@ nonisolated struct LayerTransform: Equatable, Codable, Sendable {
         return abs(x * cos(radians) + y * sin(radians)) <= size.width / 2
             && abs(-x * sin(radians) + y * cos(radians)) <= size.height / 2
     }
+    /// The unit point a document position falls on in this box — `point(_:)` read backwards.
+    func unit(_ point: CGPoint) -> CGPoint {
+        let x = point.x - center.x, y = point.y - center.y
+        return CGPoint(x: (x * cos(radians) + y * sin(radians)) / size.width + 0.5,
+                       y: (-x * sin(radians) + y * cos(radians)) / size.height + 0.5)
+    }
+    /// Turned by `degrees` about the unit point `pivot`, which stays where it is on the document.
+    func rotated(by degrees: CGFloat, about pivot: CGPoint) -> LayerTransform {
+        let anchor = point(pivot), angle = degrees * .pi / 180
+        var result = self
+        result.rotation += degrees
+        let dx = center.x - anchor.x, dy = center.y - anchor.y
+        let moved = CGPoint(x: anchor.x + dx * cos(angle) - dy * sin(angle),
+                            y: anchor.y + dx * sin(angle) + dy * cos(angle))
+        result.origin = CGPoint(x: moved.x - size.width / 2, y: moved.y - size.height / 2)
+        return result
+    }
+    /// Mirrored left to right about the vertical line through the unit point `pivot`: the box turns over as it
+    /// mirrors, so a rotated one comes out turned the other way.
+    func flippedHorizontally(about pivot: CGPoint) -> LayerTransform {
+        var result = self
+        result.flipX.toggle()
+        result.rotation = -rotation
+        result.origin.x = 2 * point(pivot).x - center.x - size.width / 2
+        return result
+    }
+    /// Mirrored top to bottom about the horizontal line through the unit point `pivot`.
+    func flippedVertically(about pivot: CGPoint) -> LayerTransform {
+        var result = self
+        result.flipY.toggle()
+        result.rotation = -rotation
+        result.origin.y = 2 * point(pivot).y - center.y - size.height / 2
+        return result
+    }
+    /// Both sides multiplied by their factors, with the unit point `pivot` staying where it is on the document.
+    func scaled(width widthFactor: CGFloat, height heightFactor: CGFloat, about pivot: CGPoint) -> LayerTransform {
+        let anchor = point(pivot)
+        var result = self
+        result.size = CGSize(width: max(1, size.width * widthFactor), height: max(1, size.height * heightFactor))
+        let x = (pivot.x - 0.5) * result.size.width, y = (pivot.y - 0.5) * result.size.height
+        let dx = x * cos(radians) - y * sin(radians), dy = x * sin(radians) + y * cos(radians)
+        result.origin = CGPoint(x: anchor.x - dx - result.size.width / 2, y: anchor.y - dy - result.size.height / 2)
+        return result
+    }
     /// Width as a percentage of the `pixelSize` it places (100% draws them 1:1).
     func scalePercent(pixelSize: CGSize) -> CGFloat { size.width / max(1, pixelSize.width) * 100 }
     /// Both sides set to `percent` of `pixelSize`, keeping the center (and rotation and flips).
@@ -107,6 +151,13 @@ struct TransformGroup {
 }
 
 struct TransformEdit {
+    /// The edit as it stood before a handle adjustment, so Undo during a transform takes back the last one.
+    struct Snapshot {
+        var draft: LayerTransform
+        var corners: [CGPoint]?
+        var pivot: CGPoint
+        var mesh: WarpMesh?
+    }
     let layerID: UUID
     var draft: LayerTransform
     let persistent: Bool
@@ -123,16 +174,26 @@ struct TransformEdit {
     /// with it — the drag let go, or the field left.
     var fromFields = false
     var mesh: WarpMesh? = nil
+    /// Reference point: what rotation, typed scale and flips turn about, in the box's unit coordinates. The middle, as
+    /// Photoshop starts it; a drag on the canvas or the Move bar's locator moves it.
+    var pivot = CGPoint(x: 0.5, y: 0.5)
+    /// The skew the Move bar's fields last applied, in degrees (horizontal, vertical), so typing another angle adds
+    /// the difference rather than the whole angle again.
+    var skew = CGPoint.zero
+    /// The edit as it stood before each handle adjustment, oldest first — Photoshop's Edit › Undo during a transform.
+    var history: [Snapshot] = []
 }
 
 struct TransformDrag {
-    enum Mode { case move, resize(Int), rotate, distort(Int) }
+    enum Mode: Equatable { case move, resize(Int), rotate, distort(Int), skew(Int), perspective(Int), pivot }
     let original: LayerTransform
     let start: CGPoint
     let mode: Mode
     /// The distortion's corners when the drag began; nil for an ordinary transform.
     var originalCorners: [CGPoint]? = nil
     var meshDrag: (mesh: WarpMesh, target: WarpMesh.DragTarget)? = nil
+    /// The reference point the edit turns about, in the box's unit coordinates.
+    var pivot = CGPoint(x: 0.5, y: 0.5)
 
     /// Corners after dragging to `point`: a corner handle moves its corner, an edge handle both of
     /// that edge's corners, and the body the whole shape. Nil when the drag isn't distorting.
@@ -140,23 +201,39 @@ struct TransformDrag {
         guard var result = originalCorners else { return nil }
         var dx = point.x - start.x, dy = point.y - start.y
         // Shift keeps what's being dragged on one axis.
-        if shift {
-            if abs(dx) >= abs(dy) { dy = 0 } else { dx = 0 }
-        }
-        let moved: [Int]
+        if shift, abs(dx) >= abs(dy) { dy = 0 } else if shift { dx = 0 }
         switch mode {
-        case .distort(let index): moved = index.isMultiple(of: 2) ? [index / 2] : [index / 2, (index / 2 + 1) % 4]
-        case .move: moved = [0, 1, 2, 3]
+        case .distort(let index):
+            let moved = index.isMultiple(of: 2) ? [index / 2] : [index / 2, (index / 2 + 1) % 4]
+            for corner in moved { result[corner].x += dx; result[corner].y += dy }
+        case .move:
+            for corner in result.indices { result[corner].x += dx; result[corner].y += dy }
+        case .skew(let index):
+            // A side handle slides its edge along its own direction and the opposite edge holds, as Photoshop's skew does.
+            guard !index.isMultiple(of: 2) else { return nil }
+            let a = index / 2, b = (index / 2 + 1) % 4
+            let ex = result[b].x - result[a].x, ey = result[b].y - result[a].y
+            let length = hypot(ex, ey)
+            guard length > 0.001 else { return nil }
+            let along = (dx * ex + dy * ey) / length
+            for corner in [a, b] { result[corner].x += ex / length * along; result[corner].y += ey / length * along }
+        case .perspective(let index):
+            // A corner drags its opposite with it, mirrored through the reference point, as Photoshop's perspective does.
+            guard index.isMultiple(of: 2) else { return nil }
+            let corner = index / 2, opposite = (corner + 2) % 4
+            result[corner].x += dx
+            result[corner].y += dy
+            let anchor = original.point(pivot)
+            result[opposite] = CGPoint(x: 2 * anchor.x - result[corner].x, y: 2 * anchor.y - result[corner].y)
         default: return nil
         }
-        for corner in moved { result[corner].x += dx; result[corner].y += dy }
         return result
     }
 
     func updated(to point: CGPoint, lockRatio: Bool, shift: Bool, option: Bool = false) -> LayerTransform {
         var result = original
         switch mode {
-        case .distort: break
+        case .distort, .skew, .perspective, .pivot: break
         case .move:
             var dx = point.x - start.x, dy = point.y - start.y
             if shift {
@@ -165,7 +242,7 @@ struct TransformDrag {
             result.origin.x += dx
             result.origin.y += dy
         case .rotate:
-            let center = original.center
+            let center = original.point(pivot)
             let delta = atan2(point.y - center.y, point.x - center.x)
                 - atan2(start.y - center.y, start.x - center.x)
             result.rotation += delta * 180 / .pi

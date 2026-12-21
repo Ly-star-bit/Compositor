@@ -37,17 +37,11 @@ struct CameraRawControls: View {
         let scope = session.filterEdit?.cameraRawScope
         let mode = session.filterEdit?.cameraRawScopeMode ?? .histogram
         return VStack(alignment: .leading, spacing: 4) {
+            header(mode)
             graph(scope, mode: mode)
                 .frame(height: 110)
                 .toneGraphWell(palette)
-                .overlay(alignment: .top) {
-                    HStack {
-                        clipButton(shadows: true)
-                        Spacer()
-                        clipButton(shadows: false)
-                    }
-                    .padding(5)
-                }
+                .overlay { CameraRawToneCursor(session: session, mode: mode) }
             .contextMenu {
                 Button("Histogram") { session.filterEdit?.cameraRawScopeMode = .histogram }
                 Button("Vectorscope") { session.filterEdit?.cameraRawScopeMode = .vectorscope }
@@ -55,16 +49,35 @@ struct CameraRawControls: View {
             .help(mode == .histogram
                   ? "Tones from black on the left to white on the right: blacks, shadows, midtones, highlights, whites. Control-click to show the vectorscope."
                   : "Hue around the wheel, saturation outward from the center. Control-click to show the histogram.")
-            Text(readout)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .help("Red, green, and blue of the pixel under the pointer.")
+            // The clipping keys sit at the ends of the readout's row, where they cover no part of the plot.
+            HStack(spacing: 8) {
+                clipButton(shadows: true)
+                Spacer(minLength: 0)
+                CameraRawReadout(session: session)
+                Spacer(minLength: 0)
+                clipButton(shadows: false)
+            }
         }
     }
 
-    private var readout: String {
-        guard let value = session.filterEdit?.cameraRawReadout else { return "R —   G —   B —" }
-        return "R \(value.red)   G \(value.green)   B \(value.blue)"
+    /// The scope's name with the menu that switches it, as Capture One heads its histogram: the vectorscope is a
+    /// click away, not only in the graph's context menu.
+    private func header(_ mode: CameraRawScopeMode) -> some View {
+        HStack(spacing: 6) {
+            Text(mode == .histogram ? "Histogram" : "Vectorscope")
+                .font(.system(size: 13, weight: .semibold))
+            Spacer(minLength: 0)
+            Menu {
+                Button("Histogram") { session.filterEdit?.cameraRawScopeMode = .histogram }
+                Button("Vectorscope") { session.filterEdit?.cameraRawScopeMode = .vectorscope }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Scope options")
+        }
     }
 
     private func clipButton(shadows: Bool) -> some View {
@@ -97,43 +110,12 @@ struct CameraRawControls: View {
                 guard let scope else { return }
                 let peak = scope.peak
                 guard peak > 0 else { return }
-                // Clear of the top edge and the clipping keys, peaks included.
-                let plot = CGRect(x: 0, y: 8, width: size.width, height: size.height - 8)
-                ToneGraph.rgbHistogram(context, red: ToneGraph.smoothed(scope.red), green: ToneGraph.smoothed(scope.green),
-                                       blue: ToneGraph.smoothed(scope.blue), peak: peak, in: plot, light: palette.light)
+                // Clear of the top edge, peaks included.
+                let plot = CGRect(x: 0, y: 2, width: size.width, height: size.height - 2)
+                ToneGraph.rgbLines(context, red: ToneGraph.smoothed(scope.red), green: ToneGraph.smoothed(scope.green),
+                                   blue: ToneGraph.smoothed(scope.blue), peak: peak, in: plot, palette: palette)
             case .vectorscope:
-                // The scope square in the middle of the strip, saturation 1 on its ring, each hue in its own color.
-                let side = min(size.width, size.height) - 8
-                let origin = CGPoint(x: (size.width - side) / 2, y: (size.height - side) / 2)
-                let center = CGPoint(x: size.width / 2, y: size.height / 2), radius = side * 0.48
-                var guides = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-                guides.move(to: CGPoint(x: center.x - radius, y: center.y)); guides.addLine(to: CGPoint(x: center.x + radius, y: center.y))
-                guides.move(to: CGPoint(x: center.x, y: center.y - radius)); guides.addLine(to: CGPoint(x: center.x, y: center.y + radius))
-                context.stroke(guides, with: .color(palette.ink.opacity(0.14)), lineWidth: 1)
-                for sixth in 0..<6 {
-                    let angle = Double(sixth) / 6 * 2 * .pi
-                    let mark = CGPoint(x: center.x + cos(angle) * radius, y: center.y - sin(angle) * radius)
-                    context.fill(Path(ellipseIn: CGRect(x: mark.x - 2.5, y: mark.y - 2.5, width: 5, height: 5)),
-                                 with: .color(Color(hue: Double(sixth) / 6, saturation: 0.85, brightness: palette.light ? 0.8 : 0.95)))
-                }
-                guard let scope else { return }
-                let peak = scope.vectorscope.max() ?? 0
-                guard peak > 0 else { return }
-                let count = CameraRawScope.scopeSide
-                let cell = side / CGFloat(count)
-                for index in scope.vectorscope.indices where scope.vectorscope[index] > 0 {
-                    let column = index % count
-                    let row = index / count
-                    let amount = min(1, scope.vectorscope[index] / peak)
-                    let dx = (Double(column) + 0.5) / Double(count) - 0.5, dy = (Double(row) + 0.5) / Double(count) - 0.5
-                    var hue = atan2(dy, dx) / (2 * .pi)
-                    if hue < 0 { hue += 1 }
-                    let saturation = min(1, hypot(dx, dy) / 0.48)
-                    let color = Color(hue: hue, saturation: 0.2 + 0.7 * saturation, brightness: palette.light ? 0.7 : 1)
-                    let rect = CGRect(x: origin.x + CGFloat(column) * cell, y: origin.y + side - CGFloat(row + 1) * cell,
-                                      width: cell + 0.2, height: cell + 0.2)
-                    context.fill(Path(rect), with: .color(color.opacity(0.3 + 0.7 * sqrt(amount))))
-                }
+                ToneGraph.vectorscope(context, in: size, scope: scope, palette: palette)
             }
         }
         .accessibilityLabel(mode == .histogram ? "RGB histogram" : "Vectorscope")
@@ -455,6 +437,52 @@ struct CameraRawControls: View {
             case .geometry: return .geometry
             case .calibration: return .calibration
             }
+        }
+    }
+}
+
+/// R, G and B of the pixel under the pointer, each in a column of its own so the row keeps its shape as the digits
+/// change. It reads the readout in its own body: the pointer moving over the canvas redraws this row alone, not the
+/// histogram above it.
+private struct CameraRawReadout: View {
+    let session: EditorSession
+
+    var body: some View {
+        let value = session.filterEdit?.cameraRawReadout
+        HStack(spacing: 10) {
+            column("R", value?.red)
+            column("G", value?.green)
+            column("B", value?.blue)
+        }
+        .help("Red, green, and blue of the pixel under the pointer.")
+    }
+
+    private func column(_ name: String, _ value: Int?) -> some View {
+        Text(value.map { "\(name) \($0)" } ?? "\(name) —")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .frame(width: 46, alignment: .leading)
+    }
+}
+
+/// Where the tone under the pointer sits in the histogram, as Capture One marks it: a line across the plot at the
+/// pointer's brightness. It reads the readout in its own body, like the readout row, so moving the pointer redraws
+/// this line alone.
+private struct CameraRawToneCursor: View {
+    let session: EditorSession
+    let mode: CameraRawScopeMode
+
+    var body: some View {
+        if mode == .histogram, let value = session.filterEdit?.cameraRawReadout {
+            Canvas { context, size in
+                let luminance = 0.2126 * Double(value.red) + 0.7152 * Double(value.green) + 0.0722 * Double(value.blue)
+                let x = (luminance / 255 * size.width).rounded()
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: 0))
+                line.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(line, with: .color(Color.accentColor.opacity(0.85)), lineWidth: 1)
+            }
+            .allowsHitTesting(false)
         }
     }
 }

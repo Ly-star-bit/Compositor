@@ -266,6 +266,24 @@ final class EditorSession {
     /// The image file the document began as, opened or dropped into an empty window: until the document is saved as a
     /// project, Export offers that file's name, folder and format, so editing a PNG and writing it back is quick.
     @ObservationIgnored var sourceImageURL: URL?
+    /// What the camera recorded for the picture the document began as, read while that file was open: shown under
+    /// the histogram panel, never saved in a project, so a document opened from disk has none.
+    var exposureInfo: ExposureInfo?
+    /// The status bar's color line: the space the document's pixels are in, and the proof being looked through. An
+    /// HDR layer keeps light brighter than white in extended sRGB; a document has no background of its own, so it is
+    /// always transparent.
+    var colorSpaceSummary: String {
+        let visible = document?.effectiveVisibleIDs ?? []
+        var parts = [document?.layers.contains { visible.contains($0.id) && $0.asset?.isHDR == true } == true
+                     ? String(localized: "Extended sRGB") : "sRGB", String(localized: "Transparent")]
+        // What the canvas is showing through: both when both are on, and neither without a profile to convert
+        // through, as the canvas then draws the document's own colors.
+        if let profile = proofProfile {
+            if proofsColors { parts.append(String(localized: "Proofing \(profile.name)")) }
+            if showsGamutWarning { parts.append(String(localized: "Gamut Warning")) }
+        }
+        return parts.joined(separator: " · ")
+    }
     /// Where the Layers panel is in its window (top-left origin): a layer dragged in the list stays in the list until
     /// the pointer leaves the panel.
     @ObservationIgnored var layersPanelFrame: CGRect = .zero
@@ -731,7 +749,7 @@ final class EditorSession {
         guard !copies.isEmpty else { endEdit(); selectLayers(selection, primary: primary); return }
         transformDuplicate = (Array(copies), selection, primary)
         selectLayers(copies, primary: activeLayerID)
-        beginTransform(persistent: false)
+        beginTransform(persistent: true)
     }
     func commitTransform() {
         snapGuides = ([], [])
@@ -834,7 +852,7 @@ final class EditorSession {
     func nudgeLayer(dx: CGFloat, dy: CGFloat) {
         guard transformEdit?.mesh == nil else { return }
         let alreadyEditing = transformEdit != nil
-        if !alreadyEditing { beginTransform(persistent: false) }
+        if !alreadyEditing { beginTransform(persistent: false) } else { recordTransformStep() }
         guard var value = transformEdit?.draft else { return }
         value.origin.x += dx
         value.origin.y += dy
@@ -924,10 +942,12 @@ final class EditorSession {
         _ = showsBusy
         return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
     }
-    var canUndo: Bool { canUseHistory && (history.canUndo || gradientEdit != nil) }
+    var canUndo: Bool { transformEdit?.history.isEmpty == false || (canUseHistory && (history.canUndo || gradientEdit != nil)) }
     var canRedo: Bool { canUseHistory && history.canRedo }
 
     func undo() {
+        // With the transform box up, Undo takes back the last handle adjustment, as Photoshop's Edit › Undo does.
+        if transformEdit?.history.isEmpty == false { undoTransformStep(); return }
         // A shape color that was only being previewed is not an edit, so it gets out of the way first.
         cancelShapeColorPreview()
         // Like Photoshop, the first Undo discards a pending gradient.
@@ -1228,6 +1248,8 @@ final class EditorSession {
             defer {
                 if startsDocument, document != nil {
                     if projectURL == nil { sourceImageURL = url }
+                    // Read while the file's sandbox grant is still held: this defer runs before the one that drops it.
+                    exposureInfo = ExposureInfo.read(from: url)
                     if !isMovie, let profile = psdProfile ?? CMYK.profile(ofImageAt: url) { proofProfile = CMYK.adopt(profile) }
                 }
             }

@@ -122,13 +122,13 @@ struct LevelsSheet: View {
             let bins = edit?.histogram[settings.channel.index] ?? Array(repeating: 0, count: 256)
             let peak = LevelsHistogramDisplay.scale(for: bins)
             let color = settings.channel == .rgb ? palette.histogram : palette.channel(settings.channel.index)
-            ToneGraph.histogram(context, bins, peak: peak, in: plot, color: color, fill: 0.62, edge: 0.95)
+            ToneGraph.histogramLine(context, ToneGraph.smoothed(bins), peak: peak, in: plot, color: color, width: 1.5)
             // The tones past the input black and white points, which come out as black and white, dimmed, with a line
             // at each point and a dashed one at the midtone.
             let black = current.black / 255 * size.width, white = current.white / 255 * size.width
             let gamma = (current.black + (current.white - current.black) * pow(0.5, current.gamma)) / 255 * size.width
-            context.fill(Path(CGRect(x: 0, y: 0, width: black, height: size.height)), with: .color(palette.clipped))
-            context.fill(Path(CGRect(x: white, y: 0, width: size.width - white, height: size.height)), with: .color(palette.clipped))
+            ToneGraph.hatch(context, in: CGRect(x: 0, y: 0, width: black, height: size.height), color: palette.ink.opacity(0.16))
+            ToneGraph.hatch(context, in: CGRect(x: white, y: 0, width: size.width - white, height: size.height), color: palette.ink.opacity(0.16))
             var marks = Path()
             for x in [black, white] where x > 0.5 && x < size.width - 0.5 {
                 marks.move(to: CGPoint(x: x, y: 0)); marks.addLine(to: CGPoint(x: x, y: size.height))

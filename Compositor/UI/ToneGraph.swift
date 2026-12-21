@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// What the tone graphs share, Curves, Levels and Camera Raw's histogram and curve, so they read as one family: a
-/// rounded well a shade deeper than the panel, a faint grid, the histogram as a soft area under a crisp edge, and the
-/// curve's points as rings.
+/// rounded well a shade deeper than the panel, a faint grid, the histogram as a thin line with nothing filled under it,
+/// and the curve's points as rings.
 enum ToneGraph {
     static let cornerRadius: CGFloat = 6
     /// How far a curve's plot sits inside its well: a point at either end draws whole, not cut in half by the edge.
@@ -32,10 +32,8 @@ enum ToneGraph {
         /// The straight line a curve starts as.
         var baseline: Color { light ? .black.opacity(0.2) : .white.opacity(0.2) }
         /// A histogram behind a curve, or Levels' on RGB.
-        var histogram: Color { light ? Color(white: 0.5) : Color(white: 0.68) }
+        var histogram: Color { light ? Color(white: 0.42) : Color(white: 0.68) }
         var ink: Color { light ? Color(white: 0.1) : Color(white: 0.96) }
-        /// The tones Levels clips, dimmed.
-        var clipped: Color { light ? .white.opacity(0.6) : .black.opacity(0.5) }
 
         /// A channel's color: RGB in ink, then red, green and blue, deeper in Light to stand out on its paler well.
         func channel(_ index: Int) -> Color {
@@ -69,6 +67,24 @@ enum ToneGraph {
         context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
     }
 
+    /// Diagonal hatching over `rect`, for the tones a graph cuts off: it reads as set aside without darkening the
+    /// histogram drawn under it, as a fill did.
+    static func hatch(_ context: GraphicsContext, in rect: CGRect, color: Color, spacing: CGFloat = 7) {
+        guard rect.width > 0, rect.height > 0 else { return }
+        var path = Path()
+        var x = rect.minX - rect.height
+        while x < rect.maxX {
+            // Each stroke climbs the rect at 45°; it starts and ends where it meets the rect's sides.
+            let start = max(0, (rect.minX - x) / rect.height), end = min(1, (rect.maxX - x) / rect.height)
+            if start < end {
+                path.move(to: CGPoint(x: x + start * rect.height, y: rect.maxY - start * rect.height))
+                path.addLine(to: CGPoint(x: x + end * rect.height, y: rect.maxY - end * rect.height))
+            }
+            x += spacing
+        }
+        context.stroke(path, with: .color(color), lineWidth: 1)
+    }
+
     /// Each bin evened with its neighbors, for a histogram drawn behind something else, where its shape matters more
     /// than any one level.
     static func smoothed(_ bins: [Double]) -> [Double] {
@@ -84,15 +100,29 @@ enum ToneGraph {
         bins.map { peak > 0 && $0.isFinite ? CGFloat(min(1, max(0, $0 / peak))) : 0 }
     }
 
+    /// `bins` across `columns` when a graph is narrower than the bins' count: each column takes the highest of the
+    /// bins it covers, so a narrow graph loses no peak. A graph at least as wide as the bins keeps them as they are.
+    static func resampled(_ bins: [Double], columns: Int) -> [Double] {
+        guard columns > 0, columns < bins.count else { return bins }
+        return (0..<columns).map { column in
+            let lower = Int(Double(column) * Double(bins.count) / Double(columns))
+            let upper = min(bins.count, max(lower + 1, Int((Double(column + 1) * Double(bins.count) / Double(columns)).rounded(.up))))
+            return bins[lower..<upper].max() ?? 0
+        }
+    }
+
     /// The x of bin `index`'s center, of `count`, across `plot`.
     private static func x(_ index: Int, of count: Int, in plot: CGRect) -> CGFloat {
         plot.minX + (CGFloat(index) + 0.5) / CGFloat(max(1, count)) * plot.width
     }
 
-    /// A histogram as an area, filled in `color` fading toward the foot, under a line along its top.
-    static func histogram(_ context: GraphicsContext, _ bins: [Double], peak: Double, in plot: CGRect, color: Color,
-                          fill: Double = 0.5, edge: Double = 0.9) {
-        let heights = heights(bins, peak: peak)
+    /// A histogram as a line along its top, `color` at `opacity`, with nothing filled under it: each channel's shape
+    /// reads through the ones drawn over it, as Capture One's histogram shows them. Bins past `peak` draw at the top,
+    /// where a spike and a full well look alike, so they are ticked along the rim: their real height is above the graph.
+    static func histogramLine(_ context: GraphicsContext, _ bins: [Double], peak: Double, in plot: CGRect, color: Color,
+                              width: CGFloat = 1.25, opacity: Double = 1) {
+        let values = resampled(bins, columns: max(1, Int(plot.width.rounded())))
+        let heights = heights(values, peak: peak)
         guard !heights.isEmpty, heights.contains(where: { $0 > 0 }) else { return }
         var top = Path()
         for (index, height) in heights.enumerated() {
@@ -103,85 +133,62 @@ enum ToneGraph {
             top.addLine(to: point)
         }
         top.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY - (heights.last ?? 0) * plot.height))
-        var area = top
-        area.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY))
-        area.addLine(to: CGPoint(x: plot.minX, y: plot.maxY))
-        area.closeSubpath()
-        context.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(fill), color.opacity(fill * 0.45)]),
-                                                 startPoint: CGPoint(x: 0, y: plot.minY), endPoint: CGPoint(x: 0, y: plot.maxY)))
-        if edge > 0 { context.stroke(top, with: .color(color.opacity(edge)), lineWidth: 1) }
+        context.stroke(top, with: .color(color.opacity(opacity)),
+                       style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+        guard peak > 0 else { return }
+        var marks = Path()
+        for index in bins.indices where bins[index].isFinite && bins[index] > peak {
+            let left = plot.minX + CGFloat(index) / CGFloat(bins.count) * plot.width
+            let right = plot.minX + CGFloat(index + 1) / CGFloat(bins.count) * plot.width
+            marks.move(to: CGPoint(x: left, y: plot.minY + 1))
+            marks.addLine(to: CGPoint(x: max(right, left + 1), y: plot.minY + 1))
+        }
+        context.stroke(marks, with: .color(color.opacity(opacity)), style: StrokeStyle(lineWidth: 2, lineCap: .butt))
     }
 
-    /// Red, green and blue histograms together, as Camera Raw and Lightroom show them: where two overlap, their mix
-    /// (yellow, cyan or magenta), and where all three do, gray, rather than three colors muddied over one another.
-    static func rgbHistogram(_ context: GraphicsContext, red: [Double], green: [Double], blue: [Double], peak: Double,
-                             in plot: CGRect, light: Bool) {
-        let regions = overlaps([heights(red, peak: peak), heights(green, peak: peak), heights(blue, peak: peak)])
-        // From the foot up, each region reaching a little down over the one below where it shows, so no seam of the
-        // background shows between them.
-        for mask in [7, 3, 5, 6, 1, 2, 4] {
-            guard let region = regions[mask] else { continue }
-            let count = region.lower.count
-            var path = Path()
-            for index in 0..<count {
-                let point = CGPoint(x: x(index, of: count, in: plot), y: plot.maxY - region.upper[index] * plot.height)
-                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-            }
-            for index in (0..<count).reversed() {
-                let overlap: CGFloat = mask != 7 && region.upper[index] > region.lower[index] ? 0.75 : 0
-                path.addLine(to: CGPoint(x: x(index, of: count, in: plot), y: plot.maxY - region.lower[index] * plot.height + overlap))
-            }
-            path.closeSubpath()
-            context.fill(path, with: .color(mix(mask, light: light)))
-        }
+    /// Red, green and blue as three lines over one another, blue lowest: where they cross, each keeps its own color.
+    static func rgbLines(_ context: GraphicsContext, red: [Double], green: [Double], blue: [Double], peak: Double,
+                         in plot: CGRect, palette: Palette) {
+        histogramLine(context, blue, peak: peak, in: plot, color: palette.channel(3))
+        histogramLine(context, green, peak: peak, in: plot, color: palette.channel(2))
+        histogramLine(context, red, peak: peak, in: plot, color: palette.channel(1))
     }
 
-    /// How three histograms' heights stack, bin by bin, keyed by which channels show there (bits 1, 2, 4: red, green,
-    /// blue): all three from the foot up to the lowest; the two highest from there up to the middle one; the highest
-    /// alone from there up to itself. A region absent from a bin has its foot and top together; one absent from every
-    /// bin is left out.
-    static func overlaps(_ channels: [[CGFloat]]) -> [Int: (lower: [CGFloat], upper: [CGFloat])] {
-        let count = channels.count == 3 ? channels.map(\.count).min() ?? 0 : 0
-        guard count > 0 else { return [:] }
-        var lower = [Int: [CGFloat]](), upper = [Int: [CGFloat]]()
-        for mask in [1, 2, 3, 4, 5, 6, 7] {
-            lower[mask] = [CGFloat](repeating: 0, count: count); upper[mask] = lower[mask]
+    /// Hue around the wheel, saturation outward from the center: the vectorscope, shown in place of the histogram.
+    /// The scope square sits in the middle of the strip, saturation 1 on its ring, each hue in its own color.
+    static func vectorscope(_ context: GraphicsContext, in size: CGSize, scope: CameraRawScope?, palette: Palette) {
+        let side = min(size.width, size.height) - 8
+        // Nothing to draw in a strip too small to hold the ring.
+        guard side > 0 else { return }
+        let origin = CGPoint(x: (size.width - side) / 2, y: (size.height - side) / 2)
+        let center = CGPoint(x: size.width / 2, y: size.height / 2), radius = side * 0.48
+        var guides = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        guides.move(to: CGPoint(x: center.x - radius, y: center.y)); guides.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+        guides.move(to: CGPoint(x: center.x, y: center.y - radius)); guides.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+        context.stroke(guides, with: .color(palette.ink.opacity(0.14)), lineWidth: 1)
+        for sixth in 0..<6 {
+            let angle = Double(sixth) / 6 * 2 * .pi
+            let mark = CGPoint(x: center.x + cos(angle) * radius, y: center.y - sin(angle) * radius)
+            context.fill(Path(ellipseIn: CGRect(x: mark.x - 2.5, y: mark.y - 2.5, width: 5, height: 5)),
+                         with: .color(Color(hue: Double(sixth) / 6, saturation: 0.85, brightness: palette.light ? 0.8 : 0.95)))
         }
-        for index in 0..<count {
-            let values = (0..<3).map { channels[$0][index] }
-            let order = (0..<3).sorted { values[$0] < values[$1] }
-            let low = values[order[0]], middle = values[order[1]], high = values[order[2]]
-            let pair = (1 << order[1]) | (1 << order[2]), single = 1 << order[2]
-            for mask in 1...7 {
-                let (foot, top): (CGFloat, CGFloat) = mask == 7 ? (0, low) : mask == pair ? (low, middle)
-                    : mask == single ? (middle, high) : (middle, middle)
-                lower[mask]![index] = foot; upper[mask]![index] = top
-            }
-        }
-        var regions = [Int: (lower: [CGFloat], upper: [CGFloat])]()
-        for mask in 1...7 where zip(lower[mask]!, upper[mask]!).contains(where: { $1 > $0 }) {
-            regions[mask] = (lower[mask]!, upper[mask]!)
-        }
-        return regions
-    }
-
-    /// The color for the channels in `mask` (bits 1, 2, 4: red, green, blue) seen together.
-    private static func mix(_ mask: Int, light: Bool) -> Color {
-        switch (mask, light) {
-        case (1, false): Color(red: 0.92, green: 0.29, blue: 0.27)
-        case (2, false): Color(red: 0.3, green: 0.78, blue: 0.36)
-        case (4, false): Color(red: 0.3, green: 0.5, blue: 1)
-        case (3, false): Color(red: 0.9, green: 0.82, blue: 0.3)
-        case (6, false): Color(red: 0.3, green: 0.78, blue: 0.86)
-        case (5, false): Color(red: 0.78, green: 0.4, blue: 0.92)
-        case (_, false): Color(white: 0.72)
-        case (1, true): Color(red: 0.9, green: 0.3, blue: 0.28)
-        case (2, true): Color(red: 0.25, green: 0.68, blue: 0.32)
-        case (4, true): Color(red: 0.25, green: 0.45, blue: 0.95)
-        case (3, true): Color(red: 0.88, green: 0.74, blue: 0.18)
-        case (6, true): Color(red: 0.2, green: 0.66, blue: 0.78)
-        case (5, true): Color(red: 0.7, green: 0.32, blue: 0.84)
-        case (_, true): Color(white: 0.58)
+        guard let scope else { return }
+        let peak = scope.vectorscope.max() ?? 0
+        guard peak > 0 else { return }
+        let count = CameraRawScope.scopeSide
+        let cell = side / CGFloat(count)
+        for index in scope.vectorscope.indices where scope.vectorscope[index] > 0 {
+            let column = index % count
+            let row = index / count
+            let amount = min(1, scope.vectorscope[index] / peak)
+            let dx = (Double(column) + 0.5) / Double(count) - 0.5, dy = (Double(row) + 0.5) / Double(count) - 0.5
+            var hue = atan2(dy, dx) / (2 * .pi)
+            if hue < 0 { hue += 1 }
+            let saturation = min(1, hypot(dx, dy) / 0.48)
+            let color = Color(hue: hue, saturation: 0.2 + 0.7 * saturation, brightness: palette.light ? 0.7 : 1)
+            let rect = CGRect(x: origin.x + CGFloat(column) * cell, y: origin.y + side - CGFloat(row + 1) * cell,
+                              width: cell + 0.2, height: cell + 0.2)
+            context.fill(Path(rect), with: .color(color.opacity(0.3 + 0.7 * sqrt(amount))))
         }
     }
 

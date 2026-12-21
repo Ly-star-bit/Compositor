@@ -161,7 +161,7 @@ struct HistoryTests {
         let url = try ImageImportTests().fixture(.png)
         defer { try? FileManager.default.removeItem(at: url) }
         let asset = try await ImageImporter.shared.decode(url)
-        let history = DocumentHistory(entryLimit: 2, retainedByteLimit: 0)
+        let history = DocumentHistory(entryLimit: 2, retainedByteLimit: 0, retainedEntryFloor: 0)
         var doc = CanvasDocument(width: 64, height: 32)
         doc.layers = [ImageLayer(asset: asset, origin: .zero)]
         for name in ["A", "B", "C"] {
@@ -176,5 +176,52 @@ struct HistoryTests {
         history.end(document: doc, selection: nil)
         #expect(history.undoCount == 0)
         #expect(history.retainedBytes(current: doc) == 0)
+    }
+
+    /// A painted layer's undo entry costs the patches its stroke left, not the whole layer they sit in: charged by
+    /// the rows of the view over them, one stroke on a 48 MB layer filled the history's budget and left one step.
+    @Test func paintedSnapshotsAreChargedForTheirPatches() throws {
+        let whole = CGRect(x: 0, y: 0, width: 4000, height: 3000)
+        let baseContext = try BrushRaster.context(width: 4000, height: 3000, mask: false)
+        let base = try #require(baseContext.makeImage())
+        let tileContext = try BrushRaster.context(width: 256, height: 256, mask: false)
+        let tile = try #require(tileContext.makeImage())
+        var doc = CanvasDocument(width: 4000, height: 3000)
+        doc.layers = [ImageLayer(asset: ImportedImage(image: base, thumbnail: try PixelAdjust.thumbnail(of: base), name: "Photo"),
+                                 origin: .zero)]
+        let history = DocumentHistory(entryLimit: 100, retainedByteLimit: 64 * 1024 * 1024)
+        for index in 0..<10 {
+            history.begin("Brush Stroke", document: doc, selection: doc.layers[0].id)
+            let raster = RasterSnapshot.replacing(source: doc.layers[0].asset, sourceRect: whole,
+                patches: [BrushPatch(rect: CGRect(x: CGFloat(index) * 256, y: 0, width: 256, height: 256), image: tile)], crop: whole)
+            doc.layers[0].asset = ImportedImage(image: try raster.makeImage(), thumbnail: try raster.thumbnail(),
+                                                name: "Photo", raster: raster)
+            history.end(document: doc, selection: doc.layers[0].id)
+        }
+        #expect(history.undoCount == 10)
+        #expect(history.retainedBytes(current: doc) < 8 * 1024 * 1024)
+    }
+
+    /// An edit that leaves a whole layer behind costs more than the byte budget holds: the newest step stays undoable,
+    /// and the steps before it go, counted as dropped for memory.
+    @Test func theNewestStepOutlivesTheByteBudget() throws {
+        var doc = CanvasDocument(width: 64, height: 64)
+        func asset() throws -> ImportedImage {
+            let context = try BrushRaster.context(width: 64, height: 64, mask: false)
+            return ImportedImage(image: try #require(context.makeImage()), thumbnail: try #require(context.makeImage()), name: "Photo")
+        }
+        doc.layers = [ImageLayer(asset: try asset(), origin: .zero)]
+        let history = DocumentHistory(entryLimit: 100, retainedByteLimit: 1024, retainedEntryFloor: 1)
+        for _ in 0..<3 {
+            history.begin("Edit", document: doc, selection: doc.layers[0].id)
+            doc.layers[0].asset = try asset()
+            history.end(document: doc, selection: doc.layers[0].id)
+        }
+        #expect(history.undoCount == 1)
+        #expect(history.trimmedForMemory == 2)
+        #expect(history.canUndo)
+        history.undo()
+        #expect(!history.canUndo)
+        #expect(history.trimmedForMemory == 2)
     }
 }

@@ -164,24 +164,37 @@ extension EditorSession {
 
 extension EditorSession {
     /// `sixteenBit`: into a 16-bit context (a merge with a 16-bit layer), adjustments and clipping stacks keep 16 bits;
-    /// with `hdr` (a merge with an HDR layer), they keep light brighter than white too.
+    /// with `hdr` (a merge with an HDR layer), they keep light brighter than white too. `previews` draws what a color
+    /// adjustment or filter is previewing in place of a layer's own pixels, as the canvas does; anything that writes
+    /// pixels out wants the committed picture and leaves it off.
     func drawLiveComposite(_ document: CanvasDocument, in context: CGContext, onSurface: Bool = false, sixteenBit: Bool = false,
-                           hdr: Bool = false) {
+                           hdr: Bool = false, previews: Bool = false) {
         if !onSurface, document.layers.contains(where: { $0.adjustment != nil }) {
             AdjustmentSurface.draw(in: context, sixteenBit: sixteenBit, hdr: hdr) {
-                self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr)
+                self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr, previews: previews)
             }
             return
         }
+        // What the context is drawn at: its own pixels for each of the document's, 1 for a full-size render and less
+        // for a copy made smaller (the histogram panel's, a Clone Stamp preview's). Everything worked out in pixels
+        // along the way — a clipping stack's surface, an adjustment's blur, a layer's effects — has to follow it, or
+        // it comes out as though the picture were that much bigger, and costs a whole picture's worth of memory.
+        let scale = LayerRenderer.deviceScale(of: context)
         let records = Dictionary(uniqueKeysWithValues: document.layers.map { ($0.id, $0) })
         let live = LiveMaskRenderer(bounds: context.boundingBoxOfClipPath, source: { records[$0]?.maskSourceID }) { id, ctx in
             guard let layer = records[id] else { return }
-            let displayed = self.displayedLayer(for: layer)
+            let transform = self.displayedTransform(for: layer)
+            // The frame a movie is showing stands in for its layer's pixels, as it does on the canvas.
+            let committed = self.displayedLayer(for: layer, onCanvas: previews)
+            // What a color adjustment or filter is previewing, in place of the layer's own pixels, as the canvas draws it.
+            let displayed = previews ? (self.colorPreviewLayer(for: committed, transform: transform) ?? committed) : committed
             guard let image = displayed.asset?.image else { return }
             let opacity = layer.effectiveOpacity(in: records)
-            let transform = self.displayedTransform(for: layer)
-            let mask = displayed.mask?.clipImage(placement: self.displayedMaskPlacement(for: layer), over: transform, width: image.width, height: image.height)
-            let effects = LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects)
+            let mask = displayed.mask?.clipImage(placement: self.displayedMaskPlacement(for: layer), over: transform,
+                                                 width: image.width, height: image.height,
+                                                 limit: scale < 1 ? CGFloat(max(image.width, image.height)) * scale : nil)
+            let effects = scale < 1 ? LayerEffectsRenderer.reduced(image, mask: mask, effects: displayed.effects, scale: scale)
+                                    : LayerEffectsRenderer.cached(image, mask: mask, effects: displayed.effects)
             func drawLayer(_ mode: LayerBlendMode, _ target: CGContext) {
                 if let effects {
                     let grown = LayerEffectsRenderer.placed(transform, image: effects.image, inset: effects.inset)
@@ -199,6 +212,11 @@ extension EditorSession {
         }
         live.sixteenBit = sixteenBit
         live.hdr = hdr
+        // The surfaces made along the way, and the adjustments worked out on them, are as small as what they are
+        // drawn into; `bounds` is already in the document's own pixels, so nothing maps it there.
+        live.resolution = scale
+        live.adjustmentScale = scale
+        live.adjustmentDocument = document.size
         live.adjustment = { records[$0]?.adjustment }
         live.adjustmentOpacity = { records[$0]?.effectiveOpacity(in: records) ?? 1 }
         live.adjustmentClip = { id, ctx in

@@ -693,6 +693,8 @@ final class FilterEdit {
     var histogram: [[Double]]?
     /// RGB of the pixel under the pointer, in the adjusted preview.
     var cameraRawReadout: (red: Int, green: Int, blue: Int)?
+    /// The preview pixel the readout was measured from, so the pointer moving within it measures nothing again.
+    @ObservationIgnored var cameraRawReadoutSample: (image: CGImage, rect: CGRect)?
     /// Vignette on an empty layer: the canvas it frames and fills.
     @ObservationIgnored var canvas: CGRect?
     /// The layer had no pixels yet (an empty layer); the filter started it from clear ones.

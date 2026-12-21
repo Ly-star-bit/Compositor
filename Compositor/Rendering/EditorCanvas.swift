@@ -93,6 +93,8 @@ final class CanvasView: NSView {
     private var transformDrag: TransformDrag? {
         didSet { if transformDrag == nil { releaseDragCursor() } }
     }
+    /// What a handle drag does with no modifier key held, as the box's menu last chose it. A fresh transform starts free.
+    private var transformGesture: TransformGesture = .free
     private var dragCursor: NSCursor?
     private weak var cursorLockWindow: NSWindow?
     private var cropDrag: CropDrag? {
@@ -1921,7 +1923,7 @@ final class CanvasView: NSView {
     }
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseExited(with event: NSEvent) {
-        session.filterEdit?.cameraRawReadout = nil
+        session.clearCameraRawReadout()
         if transformDrag == nil, !session.distanceLines.isEmpty { session.distanceLines = []; transformOverlay.needsDisplay = true }
         brushPointer = nil
         updateBrushCursor()
@@ -2005,21 +2007,27 @@ final class CanvasView: NSView {
         guard !session.isProjectBusy, !session.isImporting else { return .arrow }
         if let mesh = session.transformEdit?.mesh {
             guard let target = transformOverlay.meshHit(point) else { return .arrow }
-            if case .control(let i) = target, mesh.pins.contains(i), !flags.contains(.option) {
-                return .operationNotAllowed
+            if case .control(let i) = target {
+                // A pinned anchor and its handles hold: Option-click takes the pin out, so the arrow is only
+                // refused where the click would do nothing.
+                let pinned = mesh.pins.contains(i < 16 ? i : WarpMesh.anchor(of: i))
+                if pinned, i >= 16 || !flags.contains(.option) { return .operationNotAllowed }
             }
             return Self.distortCursor
         }
         let duplicate = flags.contains(.option)
-        if let geometry = transformOverlay.geometry, let hit = geometry.hit(point) {
+        if session.transformEdit != nil, transformOverlay.geometry?.pivotHit(point) == true { return Self.moveCursor }
+        if let geometry = transformOverlay.geometry, let hit = geometry.hit(point, rotateAnywhereOutside: session.transformEdit != nil) {
             switch hit {
             case .resize(let index):
-                // Distorting (Cmd held, or already distorted) moves corners freely: the white arrow says so.
-                let distorting = session.transformEdit?.corners != nil || flags.contains(.command)
+                // Distorting (Cmd held, already distorted, or a gesture the menu chose) moves corners freely: the white
+                // arrow says so.
+                let distorting = session.transformEdit?.corners != nil || flags.contains(.command) || transformGesture != .free
                 return distorting ? Self.distortCursor : geometry.resizeCursor(for: index)
             case .rotate: return Self.rotationCursor(angle: geometry.rotationAngle(at: point))
             case .move: return duplicate ? Self.duplicateCursor : Self.moveCursor
-            case .distort: return Self.distortCursor
+            case .distort, .skew, .perspective: return Self.distortCursor
+            case .pivot: return Self.moveCursor
             }
         }
         if let guide = session.hitGuide(at: point) {
@@ -2075,10 +2083,70 @@ final class CanvasView: NSView {
         if picks, autoSelect, let underPointer { return (underPointer, true) }
         return active.map { ($0.id, false) }
     }
+    /// The menu inside the transform box: which gesture a handle drag makes, and the turns and flips applied about
+    /// the reference point. Nil when the pointer is not on a transform box.
+    private func transformMenu(for event: NSEvent) -> NSMenu? {
+        guard let geometry = transformOverlay.geometry, session.transformEdit?.mesh == nil else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        guard geometry.box.contains(point) || session.transformEdit != nil else { return nil }
+        let menu = NSMenu()
+        for (gesture, title) in [(TransformGesture.free, "Scale"), (.rotate, "Rotate"), (.skew, "Skew"),
+                                 (.distort, "Distort"), (.perspective, "Perspective")] {
+            let item = NSMenuItem(title: String(localized: String.LocalizationValue(title)), action: #selector(chooseTransformGesture(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = gesture.rawValue as NSString
+            item.state = transformGesture == gesture ? .on : .off
+            menu.addItem(item)
+        }
+        let warp = NSMenuItem(title: String(localized: "Warp"), action: #selector(chooseWarp(_:)), keyEquivalent: "")
+        warp.target = self
+        warp.isEnabled = session.canStartWarp
+        menu.addItem(warp)
+        menu.addItem(.separator())
+        for (title, degrees) in [("Rotate 180°", 180.0), ("Rotate 90° Clockwise", 90.0), ("Rotate 90° Counterclockwise", -90.0)] {
+            let item = NSMenuItem(title: String(localized: String.LocalizationValue(title)), action: #selector(turnTransform(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = NSNumber(value: degrees)
+            menu.addItem(item)
+        }
+        for (title, horizontal) in [("Flip Horizontal", true), ("Flip Vertical", false)] {
+            let item = NSMenuItem(title: String(localized: String.LocalizationValue(title)), action: #selector(flipTransform(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = NSNumber(value: horizontal)
+            menu.addItem(item)
+        }
+        return menu
+    }
+    @objc private func chooseTransformGesture(_ sender: NSMenuItem) {
+        transformGesture = TransformGesture(rawValue: sender.representedObject as? String ?? "") ?? .free
+    }
+    @objc private func chooseWarp(_ sender: NSMenuItem) { session.beginWarp() }
+    @objc private func turnTransform(_ sender: NSMenuItem) {
+        beginTransformForMenu()
+        session.rotateTransform(by: CGFloat((sender.representedObject as? NSNumber)?.doubleValue ?? 0))
+        transformOverlay.needsDisplay = true
+        synchronizeDisplay()
+    }
+    @objc private func flipTransform(_ sender: NSMenuItem) {
+        beginTransformForMenu()
+        session.flipTransform(horizontal: (sender.representedObject as? NSNumber)?.boolValue ?? true)
+        transformOverlay.needsDisplay = true
+        synchronizeDisplay()
+    }
+    /// The turns and flips act on a transform: with only the box showing, the menu starts one.
+    private func beginTransformForMenu() {
+        if session.transformEdit == nil { session.beginTransform(persistent: true) }
+    }
+
     /// Right-drag with a brush tool: left and right resize the brush from its size at the press, or with Shift
     /// change its hardness. The brush circle stays where the press was.
     private var brushTipDrag: (start: CGPoint, diameter: CGFloat, hardness: CGFloat, hardnessShown: Bool)?
     override func rightMouseDown(with event: NSEvent) {
+        // On the transform box: the menu of transform commands, as Photoshop's right-click (Control-click) menu.
+        if session.tool == .move, let menu = transformMenu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
         guard session.tool.isBrushTool, session.brushStroke == nil, session.warpStroke == nil, !spaceHeld else {
             super.rightMouseDown(with: event); return
         }
@@ -2245,6 +2313,13 @@ final class CanvasView: NSView {
         } else if session.tool == .crop {
             beginCropDrag(at: point)
         } else if session.tool == .move {
+            // With the box up, a click outside the canvas applies the transform, as in Photoshop.
+            if session.transformEdit?.persistent == true, let document = session.document {
+                let origin = session.viewport.viewPoint(from: .zero, documentSize: document.size)
+                let canvas = CGRect(origin: origin, size: CGSize(width: document.size.width * session.viewport.pointsPerPixel,
+                                                                 height: document.size.height * session.viewport.pointsPerPixel))
+                if !canvas.contains(point) { session.commitTransform(); return }
+            }
             if session.transformEdit?.mesh != nil {
                 beginTransformDrag(at: point, modifiers: event.modifierFlags)
                 return
@@ -2390,12 +2465,21 @@ final class CanvasView: NSView {
         if let drag = transformDrag, let document = session.document {
             dragCursor?.set()
             let pixel = session.viewport.documentPoint(from: point, documentSize: document.size)
+            // The reference point follows the pointer, in the box's own coordinates.
+            if case .pivot = drag.mode {
+                session.transformEdit?.pivot = drag.original.unit(pixel)
+                transformOverlay.needsDisplay = true
+                needsDisplay = true
+                return
+            }
             if let warp = drag.meshDrag {
                 var delta = WarpMesh.Vector(pixel.x - drag.start.x, pixel.y - drag.start.y)
                 if event.modifierFlags.contains(.shift) {
                     if abs(delta.x) > abs(delta.y) { delta.y = 0 } else { delta.x = 0 }
                 }
-                session.transformEdit?.mesh = warp.mesh.moved(warp.target, by: delta)
+                // Option bends one handle alone; without it the handle opposite keeps its line smooth.
+                session.transformEdit?.mesh = warp.mesh.moved(warp.target, by: delta, in: drag.original,
+                                                             unified: !event.modifierFlags.contains(.option))
                 transformOverlay.needsDisplay = true
                 needsDisplay = true
                 return
@@ -3122,8 +3206,9 @@ final class CanvasView: NSView {
         // Pixels still being lifted for an earlier press: this one would work on what they are leaving.
         if selectionLift.lifting { return true }
         guard session.canMoveSelectedPixels, let document = session.document else { return false }
-        if transformOverlay.geometry?.hit(point) != nil {
+        if transformOverlay.geometry?.hit(point, rotateAnywhereOutside: session.transformEdit != nil) != nil {
             selectionLift = (true, true)
+            let pressed = session.viewport.documentPoint(from: point, documentSize: document.size)
             Task {
                 await session.beginSelectionTransform()
                 let held = selectionLift.held
@@ -3131,7 +3216,7 @@ final class CanvasView: NSView {
                 synchronizeDisplay()
                 // The button may have come up while the pixels were lifted: the box then waits for the next drag.
                 guard held, session.transformEdit?.floating != nil else { return }
-                beginTransformDrag(at: point, modifiers: modifiers)
+                beginTransformDrag(at: point, modifiers: modifiers, pressedPixel: pressed)
             }
             return true
         }
@@ -3143,11 +3228,15 @@ final class CanvasView: NSView {
         return true
     }
 
-    private func beginTransformDrag(at point: CGPoint, modifiers: NSEvent.ModifierFlags) {
+    /// `pressedPixel` is where the press landed in the document, for a drag that starts after the press — once the
+    /// selected pixels are lifted — when the view may have been laid out again and the press's view point would read
+    /// as somewhere else. What the handles are hit with is then where that document position is drawn now.
+    private func beginTransformDrag(at point: CGPoint, modifiers: NSEvent.ModifierFlags, pressedPixel: CGPoint? = nil) {
         guard session.canEditLayers || session.transformEdit != nil, let document = session.document else { return }
-        let pixel = session.viewport.documentPoint(from: point, documentSize: document.size)
+        let pixel = pressedPixel ?? session.viewport.documentPoint(from: point, documentSize: document.size)
+        let spot = pressedPixel.map { session.viewport.viewPoint(from: $0, documentSize: document.size) } ?? point
         if let edit = session.transformEdit, var mesh = edit.mesh {
-            guard var target = transformOverlay.meshHit(point) else { return }
+            guard var target = transformOverlay.meshHit(spot) else { return }
             if mesh.usesPuppet {
                 switch target {
                 case .puppet(let i) where modifiers.contains(.option):
@@ -3172,13 +3261,27 @@ final class CanvasView: NSView {
                     transformOverlay.needsDisplay = true
                     return
                 }
-                guard !mesh.pins.contains(i) else { return }
+                guard !mesh.pins.contains(i < 16 ? i : WarpMesh.anchor(of: i)) else { return }
             }
+            // Each adjustment of the grid is a step of its own, so Undo takes back the last one.
+            session.recordTransformStep()
             transformDrag = TransformDrag(original: edit.draft, start: pixel, mode: .move, meshDrag: (mesh, target))
             dragCursor = Self.distortCursor
             return
         }
-        var mode = transformOverlay.geometry?.hit(point)
+        let pending = session.transformEdit != nil
+        let pivot = session.transformEdit?.pivot ?? CGPoint(x: 0.5, y: 0.5)
+        // With a transform under way, the reference point can be dragged somewhere else.
+        if pending, transformOverlay.geometry?.pivotHit(spot) == true, let transform = session.transformEdit?.draft {
+            session.recordTransformStep()
+            transformDrag = TransformDrag(original: transform, start: pixel, mode: .pivot, pivot: pivot)
+            dragCursor = Self.moveCursor
+            cursorLockWindow = window
+            cursorLockWindow?.disableCursorRects()
+            dragCursor?.set()
+            return
+        }
+        var mode = transformOverlay.geometry?.hit(spot, rotateAnywhereOutside: pending)
         if mode == nil, let target = transformPressLayer(at: pixel, flags: modifiers) {
             // Cmd-Shift-click adds the layer under the pointer to the selection (and takes it out again); Cmd-click
             // on its own selects just that one.
@@ -3194,19 +3297,41 @@ final class CanvasView: NSView {
         else { duplicatesTransformOnDrag = false }
         // A value the Move bar's fields were still changing is applied first: this drag is an edit of its own.
         if session.transformEdit?.fromFields == true { session.commitTransform() }
-        if session.transformEdit == nil { session.beginTransform(persistent: false) }
-        // Cmd-dragging a handle distorts, as in Photoshop; once distorted, handles keep distorting.
-        if case .resize(let index) = mode, modifiers.contains(.command) || session.transformEdit?.corners != nil {
-            session.beginDistort()
-            if session.transformEdit?.corners != nil { mode = .distort(index) }
+        // A drag stays in transform until Return, as in Photoshop: the box waits for more adjustments, or for Esc.
+        if session.transformEdit == nil { session.beginTransform(persistent: true); transformGesture = .free }
+        session.recordTransformStep()
+        // Which gesture the drag is: what the keys held ask for, else what the box's menu chose; a shape already
+        // distorted keeps distorting, as it always has.
+        let command = modifiers.contains(.command), shift = modifiers.contains(.shift), option = modifiers.contains(.option)
+        var gesture = transformGesture
+        if command, option, shift { gesture = .perspective }
+        else if command, shift { gesture = .skew }
+        else if command { gesture = .distort }
+        else if session.transformEdit?.corners != nil, gesture == .free { gesture = .distort }
+        if case .resize(let index) = mode {
+            let isCorner = index.isMultiple(of: 2)
+            var wanted: TransformDrag.Mode?
+            switch gesture {
+            case .free: wanted = nil
+            case .rotate: wanted = .rotate
+            case .distort: wanted = .distort(index)
+            case .skew: wanted = isCorner ? nil : .skew(index)
+            case .perspective: wanted = isCorner ? .perspective(index) : nil
+            }
+            if wanted == nil, session.transformEdit?.corners != nil { wanted = .distort(index) }
+            if let wanted {
+                if wanted != .rotate { session.beginDistort() }
+                if session.transformEdit?.corners != nil || wanted == .rotate { mode = wanted }
+            }
         }
         guard let transform = session.transformEdit?.draft else { return }
-        transformDrag = TransformDrag(original: transform, start: pixel, mode: mode, originalCorners: session.transformEdit?.corners)
+        transformDrag = TransformDrag(original: transform, start: pixel, mode: mode, originalCorners: session.transformEdit?.corners, pivot: pivot)
         switch mode {
         case .resize(let index): dragCursor = transformOverlay.geometry?.resizeCursor(for: index) ?? .arrow
-        case .rotate: dragCursor = transformOverlay.geometry.map { Self.rotationCursor(angle: $0.rotationAngle(at: point)) } ?? .arrow
+        case .rotate: dragCursor = transformOverlay.geometry.map { Self.rotationCursor(angle: $0.rotationAngle(at: spot)) } ?? .arrow
         case .move: dragCursor = duplicatesTransformOnDrag ? Self.duplicateCursor : Self.moveCursor
-        case .distort: dragCursor = Self.distortCursor
+        case .distort, .skew, .perspective: dragCursor = Self.distortCursor
+        case .pivot: dragCursor = Self.moveCursor
         }
         cursorLockWindow = window
         cursorLockWindow?.disableCursorRects()
@@ -3429,6 +3554,14 @@ extension CanvasView {
         let ids = document.renderLayers.map(\.id)
         // With an HDR layer, what an adjustment works on may be brighter than white (`GPUAdjustment.apply`).
         let hasHDR = document.layers.contains { $0.asset?.isHDR == true }
+        // Whether an adjustment drawn above `layer` re-colors it. Only then does the canvas need its 16-bit or HDR
+        // pixels, to preview as the export will be; with nothing of the kind over it, its dithered 8-bit copy shows the
+        // same picture at a fraction of the memory — a 40-megapixel 16-bit layer's own pixels run to hundreds of
+        // megabytes a version.
+        func recoloredAbove(_ layer: ImageLayer) -> Bool {
+            guard let index = ids.firstIndex(of: layer.id) else { return document.layers.contains { $0.adjustment != nil } }
+            return ids.dropFirst(index + 1).contains { byID[$0]?.adjustment != nil }
+        }
         // Clipping stacks, as `LiveMaskRenderer.prepareStacks` finds them.
         var stacks: [UUID: [UUID]] = [:], stacked = Set<UUID>()
         for (index, base) in ids.enumerated() where byID[base]?.maskSourceID == nil && byID[base]?.adjustment == nil {
@@ -3763,7 +3896,7 @@ extension CanvasView {
                 placed = placement.place(shaped, transform: transform)
             } else if let asset = displayedAsset, session.hueSaturation?.previewImage(for: layer.id) == nil,
                       session.levels?.previewImage(for: layer.id) == nil, session.filterEdit?.previewImage(for: layer.id) == nil,
-                      let full = DeepLayer.canvasImage(asset) {
+                      recoloredAbove(layer), let full = DeepLayer.canvasImage(asset) {
                 // A 16-bit or HDR layer from its own pixels, so an adjustment over it previews as it will export: smooth,
                 // and bringing HDR highlights into view. The screen still shows anything brighter than white as white.
                 placed = placement.place(full, transform: transform)

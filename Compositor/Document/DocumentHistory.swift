@@ -24,10 +24,15 @@ final class DocumentHistory {
     private var depth = 0
     let entryLimit: Int
     let retainedByteLimit: Int
+    /// The newest entries kept whatever they cost, as the byte budget alone would drop them.
+    let retainedEntryFloor: Int
+    /// Steps dropped to stay within the byte budget, since the document's history began.
+    private(set) var trimmedForMemory = 0
 
-    init(entryLimit: Int = 100, retainedByteLimit: Int = 256 * 1024 * 1024) {
+    init(entryLimit: Int = 100, retainedByteLimit: Int = 256 * 1024 * 1024, retainedEntryFloor: Int = 1) {
         self.entryLimit = max(0, entryLimit)
         self.retainedByteLimit = max(0, retainedByteLimit)
+        self.retainedEntryFloor = max(0, retainedEntryFloor)
         savedRevision = revision
     }
 
@@ -49,6 +54,7 @@ final class DocumentHistory {
         depth = 0
         revision = UUID()
         savedRevision = revision
+        trimmedForMemory = 0
     }
 
     func begin(_ name: String, document: CanvasDocument?, selection: UUID?) {
@@ -75,6 +81,7 @@ final class DocumentHistory {
         guard before.document != nil else {
             past.removeAll()
             future.removeAll()
+            trimmedForMemory = 0
             return
         }
         past.append(Entry(name: pendingName, before: before,
@@ -99,22 +106,30 @@ final class DocumentHistory {
         return entry.after
     }
 
-    /// Every image an asset holds: a 16-bit layer's 16-bit pixels too, twice the size of its 8-bit copy.
-    private static func images(of asset: ImportedImage) -> [CGImage] {
-        [asset.image, asset.thumbnail] + (asset.deep.map { [$0] } ?? [])
+    /// What an asset keeps alive, each piece under an identity the caller counts once: its images by their rows — a
+    /// 16-bit layer's 16-bit pixels too, twice the size of its 8-bit copy — or, once it's painted, the pieces its
+    /// raster is made of. A painted asset's `image` is a view over that raster: grid-sized, but holding nothing of
+    /// its own until something reads it, so charging its rows would bill a stroke for the whole layer.
+    private static func retained(of asset: ImportedImage) -> [(id: ObjectIdentifier, bytes: Int)] {
+        var result: [(ObjectIdentifier, Int)] = []
+        func add(_ image: CGImage) { result.append((ObjectIdentifier(image), image.bytesPerRow * image.height)) }
+        add(asset.thumbnail)
+        if let deep = asset.deep { add(deep) }
+        if let raster = asset.raster { result += raster.retained } else { add(asset.image) }
+        return result
     }
 
     private static func assets(of layer: ImageLayer) -> [ImportedImage] {
         [layer.asset, layer.mask?.asset].compactMap { $0 } + Array(layer.gifAnimation?.framePixels.values ?? [:].values)
     }
 
-    /// Bytes retained only by history, excluding images in the live document.
+    /// Bytes retained only by history, excluding what the live document holds.
     func retainedBytes(current: CanvasDocument?) -> Int {
         var seen = Set<ObjectIdentifier>()
         var seenSources = Set<ObjectIdentifier>()
         for layer in current?.layers ?? [] {
             for asset in Self.assets(of: layer) {
-                for image in Self.images(of: asset) { seen.insert(ObjectIdentifier(image)) }
+                for piece in Self.retained(of: asset) { seen.insert(piece.id) }
             }
             if let source = layer.gifAnimation?.source {
                 seenSources.insert(ObjectIdentifier(source))
@@ -126,8 +141,8 @@ final class DocumentHistory {
             for snapshot in [entry.before, entry.after] {
                 for layer in snapshot.document?.layers ?? [] {
                     for asset in Self.assets(of: layer) {
-                        for image in Self.images(of: asset) where seen.insert(ObjectIdentifier(image)).inserted {
-                            bytes += image.bytesPerRow * image.height
+                        for piece in Self.retained(of: asset) where seen.insert(piece.id).inserted {
+                            bytes += piece.bytes
                         }
                     }
                     if let source = layer.gifAnimation?.source {
@@ -142,11 +157,19 @@ final class DocumentHistory {
         return bytes
     }
 
+    /// Drops the oldest entries: past the entry limit, or — past `retainedEntryFloor` — past the byte budget, which
+    /// counts what only history holds. The newest entries stay whatever they cost, so an edit that leaves a whole
+    /// 16-bit layer behind on a large canvas can still be undone instead of taking the steps before it with it.
     private func trim(current: CanvasDocument?) {
-        while past.count + future.count > entryLimit || retainedBytes(current: current) > retainedByteLimit {
+        while true {
+            let count = past.count + future.count
+            let overEntries = count > entryLimit
+            let overBytes = count > retainedEntryFloor && retainedBytes(current: current) > retainedByteLimit
+            guard overEntries || overBytes else { break }
             if !past.isEmpty { past.removeFirst() }
             else if !future.isEmpty { future.removeFirst() }
             else { break }
+            if overBytes && !overEntries { trimmedForMemory += 1 }
         }
     }
 }

@@ -1,7 +1,9 @@
 import AppKit
 
-/// Offsets in document pixels. Four corners carry the surface, eight tangents bend its
-/// edges, and each intersection can move locally without disturbing the other nodes.
+/// A 3 × 3 grid of cells: sixteen anchors, each carrying the Bézier handles of the two grid lines through it, as
+/// Photoshop's Warp draws it. An anchor moves on its own and its handles go with it; a handle bends the lines through
+/// its anchor; a drag on the picture itself carries the anchors round it along. Anchor offsets are in document
+/// pixels; handles are in the box's own units, so they travel with the box and with their anchor.
 nonisolated struct WarpMesh: Equatable {
     typealias Vector = SIMD2<Double>
     enum DragTarget { case control(Int), surface(CGPoint), puppet(Int) }
@@ -11,11 +13,50 @@ nonisolated struct WarpMesh: Equatable {
         var offset: Vector
     }
     static let corners = [0, 3, 12, 15]
-    static let anchors = [0, 3, 12, 15, 0, 12, 3, 15]
-    static let ends = [3, 0, 15, 12, 12, 0, 15, 3]
+    /// An anchor's four handles, in this order: toward the anchor before it along its row, toward the one after it,
+    /// then before it along its column, and after it. Controls 16…79 of `controls(_:)`.
+    static func handle(_ anchor: Int, _ kind: Int) -> Int { 16 + anchor * 4 + kind }
+    /// The same handle's place among the handles themselves, which are kept without the anchors' sixteen.
+    private static func slot(_ anchor: Int, _ kind: Int) -> Int { anchor * 4 + kind }
+    static func anchor(of index: Int) -> Int { (index - 16) / 4 }
+    static func kind(of index: Int) -> Int { (index - 16) % 4 }
+    /// Whether a control index is one a drag can take: an anchor, or a handle that points into the box — the ones at
+    /// the ends of a grid line have no neighbor to reach toward.
+    static func exists(_ index: Int) -> Bool {
+        if index < 16 { return index >= 0 }
+        guard index < 80 else { return false }
+        let anchor = anchor(of: index)
+        switch kind(of: index) {
+        case 0: return anchor % 4 > 0
+        case 1: return anchor % 4 < 3
+        case 2: return anchor / 4 > 0
+        default: return anchor / 4 < 3
+        }
+    }
+    /// The handle opposite `index` on the same line — the one that keeps that line smooth through the anchor — or
+    /// nil where the line ends at the box's edge.
+    static func opposite(_ index: Int) -> Int? {
+        guard index >= 16, index < 80 else { return nil }
+        let anchor = anchor(of: index)
+        switch kind(of: index) {
+        case 0: return anchor % 4 < 3 ? handle(anchor, 1) : nil
+        case 1: return anchor % 4 > 0 ? handle(anchor, 0) : nil
+        case 2: return anchor / 4 < 3 ? handle(anchor, 3) : nil
+        default: return anchor / 4 > 0 ? handle(anchor, 2) : nil
+        }
+    }
+    /// A third of the way to the next anchor, which is a third of the box away: the grid as it starts, straight.
+    private static let reach = 1.0 / 9
+    private static let plain: [Vector] = (0..<16).flatMap { anchor -> [Vector] in
+        let column = anchor % 4, row = anchor / 4
+        return [Vector(column > 0 ? -reach : 0, 0), Vector(column < 3 ? reach : 0, 0),
+                Vector(0, row > 0 ? -reach : 0), Vector(0, row < 3 ? reach : 0)]
+    }
+    /// How far from the grabbed place an anchor still follows a drag on the picture, in the box's units: most of
+    /// two cells.
+    private static let falloff = 0.6
     private var nodes = Array(repeating: Vector.zero, count: 16)
-    private var bends = Array(repeating: Vector.zero, count: 8)
-    private var surface = Array(repeating: Vector.zero, count: 4)
+    private var grips = WarpMesh.plain
     var pins: Set<Int> = []
     /// Puppet pins, over whatever the grid has done: a pin dragged carries the picture round it, the other pins hold their
     /// places, and everything between follows as rigidly as it can — turning and shifting, never stretching more than it
@@ -24,109 +65,118 @@ nonisolated struct WarpMesh: Equatable {
     /// Whether a click places a puppet pin and a drag moves one, instead of bending the grid.
     var usesPuppet = false
     var changed: Bool {
-        nodes.contains { $0 != .zero } || bends.contains { $0 != .zero } || surface.contains { $0 != .zero }
-            || puppet.contains { $0.offset != .zero }
+        nodes.contains { $0 != .zero } || grips != Self.plain || puppet.contains { $0.offset != .zero }
     }
 
-    /// The corner patch, its four edge curves, and the smooth interior bend.
-    private func base(_ u: Double, _ v: Double) -> Vector {
-        func curve(_ i: Int, _ t: Double) -> Vector {
-            (bends[i] * (1 - t) + bends[i + 1] * t) * (3 * t * (1 - t))
+    private static func bezier(_ a: Vector, _ b: Vector, _ c: Vector, _ d: Vector, _ t: Double) -> Vector {
+        let r: Double = 1 - t
+        let w0: Double = r * r * r, w1: Double = 3 * r * r * t, w2: Double = 3 * r * t * t, w3: Double = t * t * t
+        return a * w0 + b * w1 + c * w2 + d * w3
+    }
+
+    /// A document offset in the box's own units: `LayerTransform` is affine, so one point's difference is every point's.
+    private static func unit(_ delta: Vector, in transform: LayerTransform) -> Vector {
+        let from = transform.unit(.zero), to = transform.unit(CGPoint(x: delta.x, y: delta.y))
+        return Vector(to.x - from.x, to.y - from.y)
+    }
+
+    private func anchors(_ transform: LayerTransform) -> [Vector] {
+        nodes.indices.map { i in
+            let p = transform.point(CGPoint(x: Double(i % 4) / 3, y: Double(i / 4) / 3))
+            return Vector(p.x + nodes[i].x, p.y + nodes[i].y)
         }
-        let top = nodes[0] * (1 - u) + nodes[3] * u
-        let bottom = nodes[12] * (1 - u) + nodes[15] * u
-        // A tangent bends its full edge, with cubic falloff toward the opposite edge.
-        func falloff(_ t: Double) -> Double { t * t * t }
-        let edges = top * (1 - v) + bottom * v
-            + curve(0, u) * falloff(1 - v) + curve(2, u) * falloff(v)
-            + curve(4, v) * falloff(1 - u) + curve(6, v) * falloff(u)
-        return edges + Self.surfaceOffset(surface, u, v)
     }
 
-    /// The four interior control weights of a bicubic Bézier patch vanish on the perimeter.
-    private static func surfaceWeights(_ u: Double, _ v: Double) -> SIMD4<Double> {
-        let envelope = 9 * u * (1 - u) * v * (1 - v)
-        return SIMD4((1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v) * envelope
+    /// Each handle's reach from its anchor, in document pixels.
+    private func reaches(_ transform: LayerTransform) -> [Vector] {
+        let origin = transform.point(.zero)
+        return grips.map { grip in
+            let p = transform.point(CGPoint(x: grip.x, y: grip.y))
+            return Vector(p.x - origin.x, p.y - origin.y)
+        }
     }
 
-    private static func surfaceOffset(_ offsets: [Vector], _ u: Double, _ v: Double) -> Vector {
-        let w = surfaceWeights(u, v)
-        let top = offsets[0] * w.x + offsets[1] * w.y
-        let bottom = offsets[2] * w.z + offsets[3] * w.w
-        return top + bottom
+    /// Where (u, v) lands by the grid alone, before the puppet pins: the cell's four edges as cubic Béziers, blended
+    /// across it (a Coons patch). Neighboring cells share an edge's curve and its handles, so the surface stays smooth
+    /// across it.
+    private func meshed(_ u: Double, _ v: Double, anchors: [Vector], reaches: [Vector]) -> Vector {
+        let u = min(1, max(0, u)), v = min(1, max(0, v))
+        let x = min(2, Int(u * 3)), y = min(2, Int(v * 3))
+        let s: Double = u * 3 - Double(x), t: Double = v * 3 - Double(y)
+        let s1: Double = 1 - s, t1: Double = 1 - t
+        let i = y * 4 + x
+        func edge(_ a: Int, _ b: Int, _ leaving: Int, _ arriving: Int, _ p: Double) -> Vector {
+            let from = anchors[a], to = anchors[b]
+            return Self.bezier(from, from + reaches[Self.slot(a, leaving)], to + reaches[Self.slot(b, arriving)], to, p)
+        }
+        let top = edge(i, i + 1, 1, 0, s), bottom = edge(i + 4, i + 5, 1, 0, s)
+        let left = edge(i, i + 4, 3, 2, t), right = edge(i + 1, i + 5, 3, 2, t)
+        let c00 = anchors[i] * (s1 * t1), c10 = anchors[i + 1] * (s * t1)
+        let c01 = anchors[i + 4] * (s1 * t), c11 = anchors[i + 5] * (s * t)
+        var point = top * t1 + bottom * t
+        point += left * s1 + right * s
+        point -= c00 + c10 + c01 + c11
+        return point
     }
 
-    private func residuals() -> [Vector] {
-        nodes.indices.map { nodes[$0] - base(Double($0 % 4) / 3, Double($0 / 4) / 3) }
-    }
-
-    /// Indices 0…15 are intersections, 16…23 are tangent grips. Show grips halfway
-    /// to their control points so they don't sit on the intersections of a straight grid.
-    func moved(_ index: Int, by delta: Vector) -> Self {
-        guard !pins.contains(index) else { return self }
+    /// A control dragged by `delta` (document pixels). An anchor carries its handles with it; a handle bends the line
+    /// through its anchor, and with `unified` its opposite turns and stretches with it, so the line stays smooth
+    /// through the anchor.
+    func moved(_ index: Int, by delta: Vector, in transform: LayerTransform, unified: Bool = true) -> Self {
         var result = self
-        if index < 16 { result.nodes[index] += delta }
-        else { result.bends[index - 16] += delta * 2 }
-        if index >= 16 || Self.corners.contains(index) {
-            let local = residuals()
-            for i in nodes.indices where !Self.corners.contains(i) && !pins.contains(i) {
-                result.nodes[i] = result.base(Double(i % 4) / 3, Double(i / 4) / 3) + local[i]
-            }
+        if index < 16 {
+            guard !pins.contains(index) else { return self }
+            result.nodes[index] += delta
+            return result
         }
+        guard Self.exists(index), !pins.contains(Self.anchor(of: index)) else { return self }
+        result.grips[index - 16] += Self.unit(delta, in: transform)
+        if unified, let other = Self.opposite(index) { result.grips[other - 16] = -result.grips[index - 16] }
         return result
     }
 
+    /// The sixteen anchors, then each anchor's four handle tips.
     func controls(_ transform: LayerTransform) -> [CGPoint] {
-        var points = nodes.indices.map { i in
-            let p = transform.point(CGPoint(x: Double(i % 4) / 3, y: Double(i / 4) / 3))
-            return CGPoint(x: p.x + nodes[i].x, y: p.y + nodes[i].y)
-        }
-        for i in bends.indices {
-            let a = points[Self.anchors[i]], b = points[Self.ends[i]]
-            points.append(CGPoint(x: a.x + (b.x - a.x) / 6 + bends[i].x / 2,
-                                  y: a.y + (b.y - a.y) / 6 + bends[i].y / 2))
+        let anchors = anchors(transform), reaches = reaches(transform)
+        var points = anchors.map { CGPoint(x: $0.x, y: $0.y) }
+        points.reserveCapacity(80)
+        for anchor in anchors.indices {
+            for kind in 0..<4 {
+                let reach = reaches[Self.slot(anchor, kind)]
+                points.append(CGPoint(x: anchors[anchor].x + reach.x, y: anchors[anchor].y + reach.y))
+            }
         }
         return points
     }
 
-    func moved(_ target: DragTarget, by delta: Vector) -> Self {
+    func moved(_ target: DragTarget, by delta: Vector, in transform: LayerTransform, unified: Bool = true) -> Self {
         switch target {
-        case .control(let index): return moved(index, by: delta)
+        case .control(let index): return moved(index, by: delta, in: transform, unified: unified)
         case .puppet(let index):
             guard puppet.indices.contains(index) else { return self }
             var result = self
             result.puppet[index].offset += delta
             return result
-        case .surface(let unit):
-            let u = unit.x, v = unit.y
-            let edges: [(bend: Int, along: Double, toward: Double, first: Int, second: Int)] = [
-                (0, u, 1 - v, 0, 1), (2, u, v, 2, 3), (4, v, 1 - u, 0, 2), (6, v, u, 1, 3)
-            ]
-            let shares = edges.map { Self.smooth(max(0, 2 * $0.toward - 1)) }
-            let edgeShare = shares.reduce(0, +)
-            let weights = Self.surfaceWeights(u, v)
-            // Follow the grab point through the interior and blend toward an edge bend near the perimeter.
-            let strength = max((weights * weights).sum(), 1.0 / 32)
+        case .surface(let spot):
+            let u = min(1, max(0, Double(spot.x))), v = min(1, max(0, Double(spot.y)))
+            // The anchors round the grabbed place follow it, the nearest most, and the place itself goes the whole way.
+            var weights = [Double](repeating: 0, count: 16)
+            for i in nodes.indices where !pins.contains(i) {
+                let dx = Double(i % 4) / 3 - u, dy = Double(i / 4) / 3 - v
+                let far = (dx * dx + dy * dy) / (Self.falloff * Self.falloff)
+                weights[i] = far < 1 ? (1 - far) * (1 - far) : 0
+            }
+            guard weights.contains(where: { $0 > 0 }) else { return self }
+            let before = meshed(u, v, anchors: anchors(transform), reaches: reaches(transform))
             var result = self
-            for i in result.surface.indices {
-                result.surface[i] += delta * (max(0, 1 - edgeShare) * weights[i] / strength)
-            }
-            for ((bend, along, toward, first, second), share) in zip(edges, shares) where share > 0 {
-                let curve = 3 * along * (1 - along)
-                // Move the two tangents and the adjacent interior controls together.
-                let profile = toward * toward * (toward + 6 * (1 - toward))
-                let weights = SIMD2(1 - along, along)
-                let gain = share / (max(1, edgeShare) * max(curve * profile * (weights * weights).sum(), 1.0 / 8))
-                let a = delta * (gain * weights.x), b = delta * (gain * weights.y)
-                result.bends[bend] += a
-                result.bends[bend + 1] += b
-                result.surface[first] += a * 2
-                result.surface[second] += b * 2
-            }
-            let local = residuals()
-            for i in nodes.indices where !Self.corners.contains(i) && !pins.contains(i) {
-                result.nodes[i] = result.base(Double(i % 4) / 3, Double(i / 4) / 3) + local[i]
-            }
+            for i in nodes.indices { result.nodes[i] += delta * weights[i] }
+            let after = result.meshed(u, v, anchors: result.anchors(transform), reaches: result.reaches(transform))
+            let raw = after - before, length = (raw * raw).sum()
+            guard length > 1e-12 else { return self }
+            // Scaled so the grabbed place lands under the pointer, however far the anchors had to go for it.
+            let gain = min(4, max(0, (delta * raw).sum() / length))
+            result = self
+            for i in nodes.indices { result.nodes[i] += delta * (weights[i] * gain) }
             return result
         }
     }
@@ -160,45 +210,35 @@ nonisolated struct WarpMesh: Equatable {
         return nil
     }
 
-    private static func smooth(_ t: Double) -> Double { t * t * (3 - 2 * t) }
-
-    /// Smoothstep gives local edits a zero slope at cell boundaries, preserving the
-    /// tangents of the underlying patch. The overlay and raster sample this same surface.
+    /// The overlay and the raster sample this same surface.
     func grid(_ transform: LayerTransform, divisions: Int) -> [CGPoint] {
-        let local = residuals(), pulls = handles(transform, local: local)
         var points: [CGPoint] = []
         points.reserveCapacity((divisions + 1) * (divisions + 1))
+        // Untouched, the grid is the box itself: its points exactly, with no arithmetic to drift.
+        if !changed {
+            for row in 0...divisions {
+                for column in 0...divisions {
+                    points.append(transform.point(CGPoint(x: Double(column) / Double(divisions), y: Double(row) / Double(divisions))))
+                }
+            }
+            return points
+        }
+        let anchors = anchors(transform), reaches = reaches(transform)
+        let pulls = pulls(anchors: anchors, reaches: reaches)
         for row in 0...divisions {
             let v = Double(row) / Double(divisions)
             for column in 0...divisions {
-                points.append(placed(Double(column) / Double(divisions), v, transform: transform, local: local, handles: pulls))
+                let moved = Self.puppetMoved(meshed(Double(column) / Double(divisions), v, anchors: anchors, reaches: reaches), pulls)
+                points.append(CGPoint(x: moved.x, y: moved.y))
             }
         }
         return points
     }
 
-    /// Where the unit point (u, v) of the box lands on the surface; `local` is `residuals()` and `handles` the pins' pulls
-    /// (`handles(_:local:)`), each worked out once for many points.
-    private func placed(_ u: Double, _ v: Double, transform: LayerTransform, local: [Vector], handles: [(from: Vector, to: Vector)]) -> CGPoint {
-        let moved = Self.puppetMoved(meshed(u, v, transform: transform, local: local), handles)
-        return CGPoint(x: moved.x, y: moved.y)
-    }
-
-    /// Where (u, v) lands by the grid alone, before the puppet pins.
-    private func meshed(_ u: Double, _ v: Double, transform: LayerTransform, local: [Vector]) -> Vector {
-        let y = min(2, Int(v * 3)), x = min(2, Int(u * 3))
-        let t = Self.smooth(v * 3 - Double(y)), s = Self.smooth(u * 3 - Double(x)), i = y * 4 + x
-        let top = local[i] * (1 - s) + local[i + 1] * s
-        let bottom = local[i + 4] * (1 - s) + local[i + 5] * s
-        let offset = base(u, v) + top * (1 - t) + bottom * t
-        let p = transform.point(CGPoint(x: u, y: v))
-        return Vector(p.x + offset.x, p.y + offset.y)
-    }
-
     /// The pins as pulls: where each one's place lies by the grid, and where it has been dragged to.
-    private func handles(_ transform: LayerTransform, local: [Vector]) -> [(from: Vector, to: Vector)] {
+    private func pulls(anchors: [Vector], reaches: [Vector]) -> [(from: Vector, to: Vector)] {
         puppet.map { pin in
-            let from = meshed(min(1, max(0, Double(pin.unit.x))), min(1, max(0, Double(pin.unit.y))), transform: transform, local: local)
+            let from = meshed(Double(pin.unit.x), Double(pin.unit.y), anchors: anchors, reaches: reaches)
             return (from, from + pin.offset)
         }
     }
@@ -241,15 +281,16 @@ nonisolated struct WarpMesh: Equatable {
 
     /// Where each puppet pin is now, in document pixels.
     func puppetPoints(_ transform: LayerTransform) -> [CGPoint] {
-        handles(transform, local: residuals()).map { CGPoint(x: $0.to.x, y: $0.to.y) }
+        let anchors = anchors(transform), reaches = reaches(transform)
+        return pulls(anchors: anchors, reaches: reaches).map { CGPoint(x: $0.to.x, y: $0.to.y) }
     }
 
     /// A pin put on the surface at `unit` (a place in the box, as `surfacePoint` finds it under the pointer), holding that
     /// place where it lies now: placing a pin moves nothing. Its index.
     @discardableResult mutating func addPuppetPin(at unit: CGPoint, transform: LayerTransform) -> Int {
-        let local = residuals()
-        let from = meshed(min(1, max(0, Double(unit.x))), min(1, max(0, Double(unit.y))), transform: transform, local: local)
-        let now = Self.puppetMoved(from, handles(transform, local: local))
+        let anchors = anchors(transform), reaches = reaches(transform)
+        let from = meshed(Double(unit.x), Double(unit.y), anchors: anchors, reaches: reaches)
+        let now = Self.puppetMoved(from, pulls(anchors: anchors, reaches: reaches))
         puppet.append(PuppetPin(unit: unit, offset: now - from))
         return puppet.count - 1
     }
@@ -265,13 +306,15 @@ nonisolated struct WarpMesh: Equatable {
     /// runs are carried as short steps, so they bend with the mesh as the pixels beside them do.
     func mapPath(_ path: CGPath, pixelToDocument: CGAffineTransform, pixelSize: CGSize, transform: LayerTransform) -> CGPath? {
         guard pixelSize.width > 0, pixelSize.height > 0 else { return nil }
-        let toPixels = pixelToDocument.inverted(), local = residuals(), pulls = handles(transform, local: local)
+        let toPixels = pixelToDocument.inverted()
+        let anchors = anchors(transform), reaches = reaches(transform), pulls = pulls(anchors: anchors, reaches: reaches)
         func carry(_ point: CGPoint) -> CGPoint {
             let pixel = point.applying(toPixels)
             var u = Double(pixel.x / pixelSize.width), v = Double(pixel.y / pixelSize.height)
             if transform.flipX { u = 1 - u }
             if transform.flipY { v = 1 - v }
-            return placed(min(1, max(0, u)), min(1, max(0, v)), transform: transform, local: local, handles: pulls)
+            let moved = Self.puppetMoved(meshed(u, v, anchors: anchors, reaches: reaches), pulls)
+            return CGPoint(x: moved.x, y: moved.y)
         }
         // A forty-eighth of the box at most between points: the mesh's own cells are a third of it.
         let step = max(1, max(pixelSize.width, pixelSize.height) / 48)

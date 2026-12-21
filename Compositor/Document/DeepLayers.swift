@@ -57,20 +57,32 @@ nonisolated enum DeepLayer {
         let width = raster.width, height = raster.height, hdr = isHDR(deep)
         let whole = try context(width: width, height: height, hdr: hdr)
         BrushRaster.draw(deep, in: raster.baseRect, mask: false, context: whole)
-        // Paint is wherever the layer's 8-bit pixels differ from its 8-bit base alone (`deep_take_painted`).
-        let painted = try BrushRaster.copy(asset.image)
-        let unpainted = try BrushRaster.context(width: width, height: height, mask: false)
-        BrushRaster.draw(base, in: raster.baseRect, mask: false, context: unpainted)
-        guard painted.width == width, painted.height == height, let wholeData = whole.data, let paintedData = painted.data,
-              let unpaintedData = unpainted.data else { throw ExportError.render }
-        withExtendedLifetime((painted, unpainted)) {
-            let paintedBytes = paintedData.assumingMemoryBound(to: UInt8.self), unpaintedBytes = unpaintedData.assumingMemoryBound(to: UInt8.self)
-            if hdr {
-                deep_take_painted_hdr(wholeData.assumingMemoryBound(to: UInt16.self), whole.bytesPerRow, paintedBytes, unpaintedBytes,
-                                      painted.bytesPerRow, width, height)
-            } else {
-                deep_take_painted(wholeData.assumingMemoryBound(to: UInt16.self), whole.bytesPerRow, paintedBytes, unpaintedBytes,
-                                  painted.bytesPerRow, width, height)
+        // Paint is wherever the layer's 8-bit pixels differ from its 8-bit base alone (`deep_take_painted`). Only a
+        // patch can differ, so each is compared over its own rect: the layer is never laid out at 8 bits twice, and its
+        // raster is never read whole — which would keep its full grid in memory for as long as the layer lives.
+        guard let wholeData = whole.data else { throw ExportError.render }
+        let grid = CGRect(x: 0, y: 0, width: width, height: height)
+        for patch in raster.patches {
+            let rect = patch.rect.integral.intersection(grid)
+            guard !rect.isNull, rect.width >= 1, rect.height >= 1 else { continue }
+            let w = Int(rect.width), h = Int(rect.height)
+            let painted = try BrushRaster.context(width: w, height: h, mask: false)
+            BrushRaster.draw(patch.image, in: CGRect(origin: .zero, size: rect.size), mask: false, context: painted)
+            let unpainted = try BrushRaster.context(width: w, height: h, mask: false)
+            BrushRaster.draw(base, in: raster.baseRect.offsetBy(dx: -rect.minX, dy: -rect.minY), mask: false, context: unpainted)
+            guard let paintedData = painted.data, let unpaintedData = unpainted.data,
+                  painted.bytesPerRow == unpainted.bytesPerRow else { throw ExportError.render }
+            // Held to the end of the call: optimized, Swift may free a context right after its last use, its `data`.
+            withExtendedLifetime((painted, unpainted)) {
+                let paintedBytes = paintedData.assumingMemoryBound(to: UInt8.self), unpaintedBytes = unpaintedData.assumingMemoryBound(to: UInt8.self)
+                let into = wholeData.advanced(by: Int(rect.minY) * whole.bytesPerRow + Int(rect.minX) * 8)
+                if hdr {
+                    deep_take_painted_hdr(into.assumingMemoryBound(to: UInt16.self), whole.bytesPerRow, paintedBytes, unpaintedBytes,
+                                          painted.bytesPerRow, w, h)
+                } else {
+                    deep_take_painted(into.assumingMemoryBound(to: UInt16.self), whole.bytesPerRow, paintedBytes, unpaintedBytes,
+                                      painted.bytesPerRow, w, h)
+                }
             }
         }
         guard let result = whole.makeImage() else { throw ExportError.render }
@@ -133,11 +145,20 @@ nonisolated enum DeepLayer {
         canvasLock.withLock {
             // The source is held, so its identifier can't be reused by another image while the copy is kept.
             canvasImages.insert((key, asset.image, made), at: 0)
+            // One version of a big layer is hundreds of megabytes, so they are kept within a budget rather than by
+            // count alone: the newest stays whatever it costs, the ones behind it only while they fit.
+            var bytes = canvasImages.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
+            while canvasImages.count > 1, bytes > canvasBudget {
+                let dropped = canvasImages.removeLast()
+                bytes -= dropped.image.bytesPerRow * dropped.image.height
+            }
             if canvasImages.count > 6 { canvasImages.removeLast() }
         }
         return made
     }
     private static let canvasLock = NSLock()
+    /// What the kept canvas images may come to, in bytes.
+    private static let canvasBudget = 1 << 30
     nonisolated(unsafe) private static var canvasImages: [(key: ObjectIdentifier, source: CGImage, image: CGImage)] = []
 
     /// An HDR layer's pixels at the size of `preview` (an 8-bit copy a panel previews from), for the panel to preview
