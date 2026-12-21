@@ -735,7 +735,7 @@
 "HDR layer: keeps light brighter than white, shown as white" = "HDR 图层：保留比白色更亮的光，显示为白色";
 "How far the light wraps round before it gives way to shadow" = "光绕过形体多远才过渡到阴影";
 "How far in front of the picture the light stands: close, its rays fan out and it falls off quickly; far, they come nearly parallel" = "光源在画面前方多远：近时光线发散、衰减快；远时接近平行光";
-"How fast the light dims with distance: none, as if it stood far away, to strong, so what is far from it is lit much less" = "光随距离变暗的速度：无（如同光源在很远）到强，远离光源的部分受光少得多";
+"How fast the light's effect fades with distance: none lights the whole picture alike; strong leaves what is far from it nearly as it was" = "光的效果随距离减弱的速度：为 0 时整张图同样受光；越强，离光源远的部分越接近原样";
 "Grow or shrink the subject mask: above 0 reaches past the subject's outline, below pulls it in, and the edge softens as it moves" = "扩大或收缩主体遮罩：大于 0 越过主体轮廓向外扩，小于 0 向内收，移动时边缘随之变柔";
 "A look to start from: Natural, Warm Light, Subject Only or Sculpted Portrait, after Camera Raw's lighting masks" = "起点样式：自然、暖光、仅主体或雕塑人像，参照 Camera Raw 的光照蒙版";
 "How much brighter what faces the light becomes" = "朝向光的部分变亮多少";

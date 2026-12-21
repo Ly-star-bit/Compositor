@@ -456,7 +456,7 @@ struct FilterSheet: View {
         control("Height", \.relight.height, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How far in front of the picture the light stands: close, its rays fan out and it falls off quickly; far, they come nearly parallel")
         control("Falloff", \.relight.falloff, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
-            .help("How fast the light dims with distance: none, as if it stood far away, to strong, so what is far from it is lit much less")
+            .help("How fast the light's effect fades with distance: none lights the whole picture alike; strong leaves what is far from it nearly as it was")
         control("Strength", \.relight.strength, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How much brighter what faces the light becomes")
         control("Shadows", \.relight.shadows, range: 0...100, unit: "%", decimals: 0, logarithmic: false)

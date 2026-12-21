@@ -25,7 +25,7 @@ nonisolated final class MetalRelight: @unchecked Sendable {
         /// How far the light wraps round, 0–1, and how dark the shadow is where none reaches, 0–1.
         var wrap: Float = 0
         var shadow: Float = 0
-        /// How fast the light falls off, as a multiplier on (distance across the picture / height)².
+        /// How fast the light's change fades, as a multiplier on (distance across the picture / height)².
         var falloff: Float = 0
         /// The image's longer side, in pixels.
         var side: Float = 1
@@ -108,14 +108,15 @@ kernel void relight(texture2d<float, access::read> image [[texture(0)]],
     float3 ray = toward / range;
     float lit = clamp((dot(normal, ray) + p.wrap) / (1.0 + p.wrap), 0.0, 1.0);
     // Against a surface facing the camera, which keeps its brightness: what turns toward the light gains and what turns
-    // away loses, down to 1 - shadow where none reaches. The light falls off with distance from the light's own height,
-    // so a lamp held close lights a pool and one far off lights evenly — nothing is taken from what stands under it. A
-    // surface's brightness is its color times the light on it, so each is multiplied by how much more or less it has.
+    // away loses, down to 1 - shadow where none reaches. With distance across the picture that change fades, rather
+    // than the light being taken away: what stands far from a lamp held close keeps nearly the light it has, and the
+    // picture never darkens as a whole. A surface's brightness is its color times the light on it, so each is
+    // multiplied by how much more or less it has.
     float flat = clamp((ray.z + p.wrap) / (1.0 + p.wrap), 0.0, 1.0);
-    // Its distance across the picture, against its own height: what stands right under it keeps all of it.
+    // Its distance across the picture, against its own height: what stands right under it is lit fully.
     float apart = length(toward.xy) / p.side / max(p.light.z, 0.05);
     float reach = 1.0 / (1.0 + p.falloff * apart * apart);
-    float difference = lit * reach - flat;
+    float difference = (lit - flat) * reach;
     float3 base = color.rgb / color.a, relit;
     if (difference > 0) {
         float3 gain = 1.0 + p.color.rgb * difference;

@@ -112,17 +112,23 @@ struct RelightTests {
         #expect(near < far - 6, "near \(near), far \(far)")
     }
 
-    /// Falloff takes the light away from what stands far across the picture from the lamp, and leaves what is right
-    /// under it as it was.
-    @Test func aLightThatFallsOffLightsWhatIsFarFromItLess() throws {
+    /// Falloff fades the light's change with distance across the picture: what is far from the lamp brightens and
+    /// darkens less, nearer to how it was, while what is right under it changes as it did; and it never darkens the
+    /// picture as a whole, so a flat place far from the lamp stays as it was.
+    @Test func aLightThatFallsOffChangesWhatIsFarFromItLess() throws {
         let shape = dome()
         let lamp = CGPoint(x: 0.15, y: 0.45)
+        let plain = try levels(gray())
         let even = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(height: 30, falloff: 0, shadows: 100), light: lamp))
         let falling = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(height: 30, falloff: 100, shadows: 100), light: lamp))
         let nearEven = mean(even, x: 0.2, y: 0.45), nearFalling = mean(falling, x: 0.2, y: 0.45)
-        let farEven = mean(even, x: 0.75, y: 0.45), farFalling = mean(falling, x: 0.75, y: 0.45)
         #expect(abs(nearEven - nearFalling) < 10, "under the lamp: \(nearEven) even, \(nearFalling) falling")
-        #expect(farFalling < farEven - 10, "far from it: \(farEven) even, \(farFalling) falling")
+        // The dome's far side, turned away from the lamp: darkened with no falloff, much less with it.
+        let unlit = mean(plain, x: 0.75, y: 0.45), farEven = mean(even, x: 0.75, y: 0.45), farFalling = mean(falling, x: 0.75, y: 0.45)
+        #expect(farEven < unlit - 10, "turned away, with no falloff: \(farEven), unlit \(unlit)")
+        #expect(abs(farFalling - unlit) < abs(farEven - unlit) - 10, "far from it: \(farEven) even, \(farFalling) falling, unlit \(unlit)")
+        // Flat and far from the lamp: as it was.
+        #expect(abs(mean(falling, x: 0.9, y: 0.9, size: 0.05) - mean(plain, x: 0.9, y: 0.9, size: 0.05)) < 1)
     }
 
     /// The presets are looks the sliders start from: each is already normalized, keeps the lamp where it stands, and reads
@@ -264,9 +270,8 @@ struct RelightTests {
     /// 16-bit, and the light is on the side it was put; with neither Strength nor Shadows, OK closes as Cancel does.
     @MainActor @Test func applyingIsOneStepAndASixteenBitLayerStaysSixteenBit() async throws {
         // Without the depth model here, it's looked for where it isn't, so nothing is downloaded.
-        let source = DepthModel.source
-        defer { DepthModel.source = source }
-        if !DepthModel.isReady { DepthModel.source = FileManager.default.temporaryDirectory.appendingPathComponent("no-depth-model-\(UUID().uuidString)/") }
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("relight-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: url) }
         let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))

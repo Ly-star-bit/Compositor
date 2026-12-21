@@ -38,9 +38,8 @@ struct VolumetricLightTests {
     /// a folder without it), it draws.
     @MainActor @Test func theFirstPreviewWaitsForTheDepthModel() async throws {
         guard !DepthModel.isReady else { return }   // loaded already by another test: nothing to wait for
-        let source = DepthModel.source
-        defer { DepthModel.source = source }
-        DepthModel.source = FileManager.default.temporaryDirectory.appendingPathComponent("no-depth-model-\(UUID().uuidString)/")
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
         let session = EditorSession()
         session.createDocument(width: width, height: height, emptyLayer: true)
         let image = try room()

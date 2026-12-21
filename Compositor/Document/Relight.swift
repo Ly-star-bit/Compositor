@@ -15,9 +15,10 @@ nonisolated struct RelightSettings: Equatable, Sendable {
     /// How far in front of the picture the light stands, 0–100: close, so its rays fan out and it lights a pool, to
     /// far, where they come nearly parallel and it lights evenly.
     var height: Double = 30
-    /// How fast its light falls off with distance across the picture, 0–100: none, as if it stood far away, to strong,
-    /// so what is far from it is lit much less. It falls off from the light's own height, so a lamp held close lights a
-    /// small pool, and what stands right under it keeps all of it.
+    /// How fast the light's effect fades with distance across the picture, 0–100: none, so the whole picture is lit
+    /// alike, to strong, so what is far from the lamp brightens and darkens little and keeps nearly the light it has. It
+    /// fades from the light's own height, so a lamp held close lights a small pool, and what stands right under it is
+    /// lit fully. It never darkens the picture as a whole.
     var falloff: Double = 40
     /// How much brighter what faces the light becomes, 0–100.
     var strength: Double = 50
@@ -108,7 +109,7 @@ nonisolated enum Relighting {
     static let fullStrength: Double = 4
     static let fullShadow: Double = 0.85
     /// How far in front of the picture the light stands at Height 0 and 100, in longer sides; and how strongly Falloff
-    /// 100 makes its light fall off, as a multiplier on (distance across the picture / height)².
+    /// 100 fades the light's change, as a multiplier on (distance across the picture / height)².
     static let nearHeight: Float = 0.18
     static let farHeight: Float = 1.5
     static let fullFalloff: Float = 2.5
