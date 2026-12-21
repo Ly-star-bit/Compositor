@@ -50,12 +50,14 @@
 "A little stronger than Version 1. The sliders below still fall well short of the current look." = "比版本 1 稍强。下方的滑块效果仍远不及当前的效果。";
 "A new random seed for each run." = "每次运行使用新的随机种子。";
 "A new version of %@ is available!" = "%@ 有新版本可用！";
+"A small bright spot in each open eye, on the side toward the light" = "在每只睁开的眼睛里、朝向光源的一侧加一个小亮点";
 "A smoothed copy behind a black mask: paint white where the skin should be smoothed" = "带黑色蒙版的磨平副本：在需要磨皮的位置涂白";
 "A subdivision every %@ pixels." = "每隔 %@ 像素一个细分。";
 "AI" = "AI";
 "AI %@" = "AI %@";
 "AI Panel…" = "AI 面板…";
 "AI Result" = "AI 结果";
+"Ambient" = "环境光";
 "API Key" = "API 密钥";
 "ASCII" = "ASCII";
 "About the size of what to smooth away; Auto takes a 60th of the face’s width" = "需要磨平对象的大致大小；自动取人脸宽度的 1/60";
@@ -194,6 +196,7 @@
 "Brush" = "画笔";
 "Brush (B) · Eraser (E)" = "画笔 (B) · 橡皮擦 (E)";
 "Brush tool" = "画笔工具";
+"Cast Shadows" = "投影";
 "CMYK" = "CMYK";
 "CMYK Gamut Warning" = "CMYK 色域警告";
 "CMYK Proof" = "CMYK 校样";
@@ -453,6 +456,7 @@
 "Describe what to generate." = "请描述要生成的内容。";
 "Deselect" = "取消选择";
 "Detail" = "细节";
+"Detailed Shape" = "精细形状";
 "Develop “%@”" = "处理“%@”";
 "Development" = "开发";
 "Difference" = "差值";
@@ -533,6 +537,8 @@
 "Duplicate Frame" = "复制帧";
 "Duplicate GIF Frame" = "复制 GIF 帧";
 "Duplicate Layer" = "复制图层";
+"Even Out Original Light" = "去除原光";
+"Even out the photo's own broad light first, so the new light isn't laid over the old one's shadows. It evens out color that is darker on its own too, such as blush or a dark collar" = "先把照片原有的大块明暗压平，避免新光叠在旧光的阴影上。本来就偏深的颜色（比如腮红、深色衣领）也会被一起压平";
 "EXR" = "EXR";
 "Each Side by a Quarter" = "每边扩展四分之一";
 "Each channel from a layer, read as grayscale · PNG" = "每个通道取自一个图层，按灰度读取 · PNG";
@@ -685,6 +691,7 @@
 "From" = "从";
 "Full justification was imported as left alignment." = "两端对齐已按左对齐导入。";
 "Fuzziness" = "颜色容差";
+"Getting the detailed shape…" = "正在获取精细形状…";
 "GIF" = "GIF";
 "GIF frame" = "GIF 帧";
 "GIF keeps fully transparent or opaque pixels; soft edges use a 50% threshold." = "GIF 仅保留完全透明或完全不透明的像素；柔和边缘以 50% 为阈值。";
@@ -733,6 +740,7 @@
 "Guided" = "引导式";
 "Guides" = "参考线";
 "HDR layer: keeps light brighter than white, shown as white" = "HDR 图层：保留比白色更亮的光，显示为白色";
+"How dark the shadows are that what stands out casts on what lies behind it: an arm on the body, or the subject on the wall with Subject Only off. They come from the photo's depth" = "凸起的部分投在后方的影子有多深：比如手臂投在身上；关闭「仅主体」后，人也会投在墙上。影子按照片的深度算出";
 "How far the light wraps round before it gives way to shadow" = "光绕过形体多远才过渡到阴影";
 "How far in front of the picture the light stands: close, its rays fan out and it falls off quickly; far, they come nearly parallel" = "光源在画面前方多远：近时光线发散、衰减快；远时接近平行光";
 "How fast the light's effect fades with distance: none lights the whole picture alike; strong leaves what is far from it nearly as it was" = "光的效果随距离减弱的速度：为 0 时整张图同样受光；越强，离光源远的部分越接近原样";
@@ -740,6 +748,7 @@
 "A look to start from: Natural, Warm Light, Subject Only or Sculpted Portrait, after Camera Raw's lighting masks" = "起点样式：自然、暖光、仅主体或雕塑人像，参照 Camera Raw 的光照蒙版";
 "How much brighter what faces the light becomes" = "朝向光的部分变亮多少";
 "How much darker what turns away from the light becomes" = "背向光的部分变暗多少";
+"How much of the shade is given back in the colors round the subject, as the surroundings light it" = "暗部被周围环境的颜色补亮多少，就像四周反射回来的光";
 "How much the photo's depth shapes the light: noses, brows and folds" = "照片的深度对光影的影响程度：鼻梁、眉骨和衣褶";
 "How round the subject and its faces are: what turns away from the camera at their edges" = "主体和脸的圆润程度：边缘处转离镜头的部分";
 "HSL" = "HSL";
@@ -1315,6 +1324,7 @@
 "Put each pixel's brightness back afterwards, so only the color moves" = "之后恢复每个像素的亮度，使只有颜色发生变化";
 "Quality" = "品质";
 "Queued (%lld ahead)…" = "排队中（前面还有 %lld 个）…";
+"Realism" = "真实感";
 "RGB" = "RGB";
 "RGB Split" = "RGB 分离";
 "RGB changes brightness. Red, green, and blue also shift the color." = "RGB 改变亮度。红、绿、蓝还会改变颜色。";
@@ -1556,6 +1566,7 @@
 "Skew" = "斜切";
 "Skew the box sideways by an angle, as Command-Shift dragging a side handle does" = "按角度水平斜切变换框，相当于按住 Command-Shift 拖移边手柄";
 "Skew the box up and down by an angle, as Command-Shift dragging a side handle does" = "按角度垂直斜切变换框，相当于按住 Command-Shift 拖移边手柄";
+"Skin's own answer to the light: a sheen where it glances off toward the camera, and a warm edge where light gives way to shadow" = "皮肤对光的反应：光斜照反射向镜头处的光泽，以及明暗交界处偏暖的透光";
 "Skip This Version" = "跳过此版本";
 "Smear" = "涂抹";
 "Smear (R)" = "涂抹 (R)";
@@ -1633,6 +1644,8 @@
 "Swap foreground and background (X)" = "切换前景色和背景色 (X)";
 "Swap foreground/background" = "互换前景色/背景色";
 "System" = "系统";
+"Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome" = "用一个估算表面朝向的模型来确定受光的形状：鼻子、眉骨、嘴唇和下颌都有自己的起伏，不再只是一个圆顶";
+"Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome. The model, about 190 MB, downloads the first time" = "用一个估算表面朝向的模型来确定受光的形状：鼻子、眉骨、嘴唇和下颌都有自己的起伏，不再只是一个圆顶。第一次打开时会下载这个模型，约 190 MB";
 "The light's color: cool to the left, warm to the right" = "光的颜色：向左偏冷，向右偏暖";
 "TIFF" = "TIFF";
 "Tab" = "Tab";

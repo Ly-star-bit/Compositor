@@ -13,6 +13,8 @@ struct FilterSheet: View {
     }
 
     @State private var showsExclusions = false
+    /// Lighting Effects' realism sliders, folded away until asked for.
+    @State private var showsRelightRealism = false
     /// Face-Aware Liquify's group of sliders on show.
     @State private var faceGroup = FaceLiquifyGroup.eyes
     @State private var eyeSide = FaceEyeSide.both
@@ -265,6 +267,10 @@ struct FilterSheet: View {
                     // The first time only: the depth model is downloading (about 2.6 MB).
                     ProgressView().controlSize(.small)
                     Text("Getting depth…").font(.callout).foregroundStyle(.secondary)
+                } else if edit?.kind == .relight, session.preparingShape {
+                    // Detailed Shape's model: downloading the first time (about 190 MB), then loading.
+                    ProgressView().controlSize(.small)
+                    Text("Getting the detailed shape…").font(.callout).foregroundStyle(.secondary)
                 } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasSubject(for: edit.hdrPreviewSource ?? edit.previewSource)
                             || edit.kind == .relight && !Relighting.hasShape(for: edit.hdrPreviewSource ?? edit.previewSource)
                             || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource) {
@@ -467,6 +473,16 @@ struct FilterSheet: View {
             .help("How much the photo's depth shapes the light: noses, brows and folds")
         control("Roundness", \.relight.roundness, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How round the subject and its faces are: what turns away from the camera at their edges")
+            .disabled(settings.relight.detailedShape && NormalModel.isReady)
+        Toggle("Detailed Shape", isOn: Binding(get: { settings.relight.detailedShape }, set: { on in
+            update { $0.relight.detailedShape = on }
+            // Asked for only here, by turning it on: the model is never fetched when the panel opens.
+            if on, !NormalModel.isReady { Task { await session.prepareShapeModel() } }
+        }))
+        .disabled(session.preparingShape)
+        .help(NormalModel.isDownloaded
+              ? LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome")
+              : LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome. The model, about 190 MB, downloads the first time"))
         control("Warmth", \.relight.warmth, range: -100...100, unit: "", decimals: 0, logarithmic: false, track: .temperature)
             .help("The light's color: cool to the left, warm to the right")
         Toggle("Subject Only", isOn: flag(\.relight.subjectOnly))
@@ -474,6 +490,22 @@ struct FilterSheet: View {
         control("Edge", \.relight.edge, range: -100...100, unit: "", decimals: 0, logarithmic: false)
             .help("Grow or shrink the subject mask: above 0 reaches past the subject's outline, below pulls it in, and the edge softens as it moves")
             .disabled(!settings.relight.subjectOnly)
+        // What makes it look like a real lamp, folded away so the panel keeps its height: on at their own settings.
+        DisclosureGroup("Realism", isExpanded: $showsRelightRealism) {
+            VStack(alignment: .leading, spacing: 8) {
+                control("Cast Shadows", \.relight.castShadows, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+                    .help("How dark the shadows are that what stands out casts on what lies behind it: an arm on the body, or the subject on the wall with Subject Only off. They come from the photo's depth")
+                control("Skin", \.relight.skin, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+                    .help("Skin's own answer to the light: a sheen where it glances off toward the camera, and a warm edge where light gives way to shadow")
+                control("Catch Lights", \.relight.catchLights, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+                    .help("A small bright spot in each open eye, on the side toward the light")
+                control("Ambient", \.relight.ambient, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+                    .help("How much of the shade is given back in the colors round the subject, as the surroundings light it")
+                control("Even Out Original Light", \.relight.flatten, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+                    .help("Even out the photo's own broad light first, so the new light isn't laid over the old one's shadows. It evens out color that is darker on its own too, such as blush or a dark collar")
+            }
+            .padding(.top, 6)
+        }
     }
 
     /// Lighting Effects: the layer's visible part, which the lamp's direction turns round — the box it starts in.

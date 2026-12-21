@@ -46,9 +46,12 @@ struct RelightTests {
         return sum / Float(span * span)
     }
 
-    /// Settings with the lamp standing right at the picture (Height 0) and lighting evenly (no falloff), unless said.
+    /// Settings with the lamp standing right at the picture (Height 0) and lighting evenly (no falloff), unless said;
+    /// none of the realism (cast shadows, skin, catch lights, ambient, evening out) unless said, so each test sees the
+    /// light it is about.
     private func settings(height: Double = 0, falloff: Double = 0, depth: Double = 50, roundness: Double = 50,
-                          strength: Double = 50, shadows: Double = 50) -> RelightSettings {
+                          strength: Double = 50, shadows: Double = 50, castShadows: Double = 0, ambient: Double = 0,
+                          flatten: Double = 0) -> RelightSettings {
         var settings = RelightSettings()
         settings.height = height
         settings.falloff = falloff
@@ -56,7 +59,123 @@ struct RelightTests {
         settings.roundness = roundness
         settings.strength = strength
         settings.shadows = shadows
+        settings.castShadows = castShadows
+        settings.skin = 0
+        settings.catchLights = 0
+        settings.ambient = ambient
+        settings.flatten = flatten
         return settings
+    }
+
+    /// Red, green and blue at a unit point of `image` drawn `side` square, 0–255.
+    private func color(_ image: CIImage, x: Double, y: Double, side: Int? = nil) throws -> [Float] {
+        let side = side ?? self.side
+        let rendered = try PixelAdjust.render(image, width: side, height: side, isMask: false)
+        let context = try BrushRaster.context(width: side, height: side, mask: false)
+        BrushRaster.draw(rendered, in: CGRect(x: 0, y: 0, width: side, height: side), mask: false, context: context)
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let at = Int(y * Double(side)) * context.bytesPerRow + Int(x * Double(side)) * 4
+        return [Float(bytes[at]), Float(bytes[at + 1]), Float(bytes[at + 2])]
+    }
+
+    /// What stands out casts its shadow on what lies behind it, on the side away from the lamp: a block standing out of
+    /// a flat scene darkens the ground just past it, and not the ground between it and the lamp; with Cast Shadows at 0
+    /// nothing is darkened there.
+    @Test func whatStandsOutCastsAShadowAwayFromTheLamp() throws {
+        let width = 64
+        let block = (0..<(width * width)).map { index -> Float in
+            let x = index % width, y = index / width
+            return (19..<45).contains(x) && (19..<45).contains(y) ? 1 : 0
+        }
+        let shape = Relighting.surface(width: width, height: width, depth: block, subject: nil, faces: [], subjectOnly: false)
+        let lamp = CGPoint(x: 0.02, y: 0.5)
+        let plain = try levels(gray())
+        let shadowed = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(castShadows: 100), light: lamp))
+        let open = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(castShadows: 0), light: lamp))
+        // Past the block's own slope, which the depth's smoothing spreads a few places out.
+        let behind = (x: 0.8, y: 0.46)
+        #expect(mean(shadowed, x: behind.x, y: behind.y, size: 0.06) < mean(plain, x: behind.x, y: behind.y, size: 0.06) - 15,
+                "behind the block: \(mean(shadowed, x: behind.x, y: behind.y, size: 0.06)), unlit \(mean(plain, x: behind.x, y: behind.y, size: 0.06))")
+        #expect(abs(mean(open, x: behind.x, y: behind.y, size: 0.06) - mean(plain, x: behind.x, y: behind.y, size: 0.06)) < 1, "no cast shadow at 0")
+        #expect(abs(mean(shadowed, x: 0.12, y: 0.46, size: 0.06) - mean(plain, x: 0.12, y: 0.46, size: 0.06)) < 1, "between it and the lamp")
+    }
+
+    /// Evening out takes the photo's own broad light off before the new light goes on: a subject lit brighter on one
+    /// side comes out nearer even.
+    @Test func evenOutOriginalLightTakesTheBroadLightOff() throws {
+        let width = 64
+        // Linear colors, the left half in shade and the right in light.
+        let colors = (0..<(width * width)).flatMap { index -> [Float] in
+            let level: Float = index % width < width / 2 ? 0.08 : 0.32
+            return [level, level, level]
+        }
+        let shape = Relighting.surface(width: width, height: width, depth: nil, subject: nil, faces: [], subjectOnly: false, colors: colors)
+        func toned(_ level: Float) -> CGFloat {
+            CGFloat(level <= 0.0031308 ? level * 12.92 : 1.055 * pow(level, 1 / 2.4) - 0.055)
+        }
+        let image = CIImage(color: CIColor(red: toned(0.08), green: toned(0.08), blue: toned(0.08)))
+            .cropped(to: CGRect(x: 0, y: 0, width: side / 2, height: side))
+            .composited(over: CIImage(color: CIColor(red: toned(0.32), green: toned(0.32), blue: toned(0.32)))
+                .cropped(to: CGRect(x: 0, y: 0, width: side, height: side)))
+        let before = try levels(image)
+        let after = try levels(Relighting.lit(image, coverage: nil, shape: shape, settings: settings(strength: 0, shadows: 0, flatten: 100),
+                                              light: CGPoint(x: 0.5, y: 0.5)))
+        // Either side of where the light changes, where the broad light is all the photo's own.
+        let gapBefore = mean(before, x: 0.58, y: 0.45, size: 0.04) - mean(before, x: 0.38, y: 0.45, size: 0.04)
+        let gapAfter = mean(after, x: 0.58, y: 0.45, size: 0.04) - mean(after, x: 0.38, y: 0.45, size: 0.04)
+        #expect(gapAfter < gapBefore * 0.6, "the halves' difference: \(gapBefore) before, \(gapAfter) after")
+        var nothing = settings(strength: 0, shadows: 0, flatten: 10)
+        #expect(!nothing.isIdentity, "evening out is a change of its own")
+        nothing.flatten = 0
+        #expect(nothing.isIdentity)
+    }
+
+    /// The shade is given back a little in the colors round the subject: with a green scene round it, a dome's shadowed
+    /// side comes out greener with Ambient than without, and lighter.
+    @Test func theShadeIsGivenBackInTheColorsRoundTheSubject() throws {
+        let width = 64
+        let disc = self.disc(width)
+        let colors = (0..<(width * width)).flatMap { index -> [Float] in disc[index] > 0 ? [0.2, 0.2, 0.2] : [0.05, 0.4, 0.05] }
+        let shape = Relighting.surface(width: width, height: width, depth: nil, subject: disc,
+                                       faces: [CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)], subjectOnly: true, colors: colors)
+        let lamp = CGPoint(x: 0.02, y: 0.45)
+        let without = try color(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(shadows: 100, ambient: 0), light: lamp),
+                                x: 0.7, y: 0.5)
+        let with = try color(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(shadows: 100, ambient: 100), light: lamp),
+                             x: 0.7, y: 0.5)
+        #expect(with[1] > without[1] + 3 && with[1] - with[0] > without[1] - without[0] + 2, "without \(without), with \(with)")
+    }
+
+    /// Each open eye's catch light lands in its iris on the side toward the lamp; a closed eye has none.
+    @Test func catchLightsGoTowardTheLampInOpenEyesOnly() throws {
+        let image = gray(0.3)
+        let eyes = [Relighting.Features.Eye(center: CGPoint(x: 0.3, y: 0.5), radius: 0.08, open: true),
+                    Relighting.Features.Eye(center: CGPoint(x: 0.7, y: 0.5), radius: 0.08, open: false)]
+        let caught = try levels(Relighting.caughtLights(in: image, eyes: eyes, light: CGPoint(x: 0, y: 0.5), amount: 1))
+        let plain = try levels(image)
+        // The iris spans 0.22–0.38 across; toward the lamp is its left.
+        let toward = mean(caught, x: 0.26, y: 0.49, size: 0.02), away = mean(caught, x: 0.33, y: 0.49, size: 0.02)
+        #expect(toward > mean(plain, x: 0.26, y: 0.49, size: 0.02) + 30, "toward the lamp: \(toward)")
+        #expect(away < toward - 20, "away from it: \(away), toward \(toward)")
+        #expect(abs(mean(caught, x: 0.66, y: 0.49, size: 0.08) - mean(plain, x: 0.66, y: 0.49, size: 0.08)) < 1, "the closed eye")
+    }
+
+    /// The shape model's normals make the slopes, as it gives them (x right, y down, z away from the camera): a surface
+    /// it finds turned to the left is brightened by a lamp on the left and darkened by one on the right, and Roundness,
+    /// with nothing of its own to round, changes nothing.
+    @Test func theShapeModelsNormalsTurnTheSurface() throws {
+        let width = 32
+        let normals: [Float] = (0..<(width * width)).flatMap { _ -> [Float] in [-0.6, 0, -0.8] }
+        let shape = Relighting.surface(width: width, height: width, depth: nil, subject: nil,
+                                       faces: [CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)], subjectOnly: true, normals: normals)
+        #expect(shape.hasNormals)
+        let plain = mean(try levels(gray()), x: 0.45, y: 0.45)
+        let left = mean(try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(), light: fromLeft)), x: 0.45, y: 0.45)
+        let right = mean(try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(), light: fromRight)), x: 0.45, y: 0.45)
+        #expect(left > plain + 8 && right < plain - 8, "left \(left), right \(right), unlit \(plain)")
+        let unrounded = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(roundness: 0), light: fromLeft))
+        let rounded = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: settings(roundness: 100), light: fromLeft))
+        #expect(unrounded == rounded, "the faces' domes give way to the model's shape")
     }
 
     @Test func settingsAreKeptInRangeAndNothingLitIsNothingChanged() throws {

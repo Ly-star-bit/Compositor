@@ -980,6 +980,10 @@ extension EditorSession {
                 let area = shown.isNull || shown.isEmpty ? CGRect(origin: .zero, size: document.size) : shown
                 settings.relight.position = CGPoint(x: area.minX + area.width * 0.15, y: area.minY + area.height * 0.15)
             }
+            // Detailed Shape left on from before: its model loaded again, if it was downloaded; never fetched here.
+            if kind == .relight, settings.relight.detailedShape, NormalModel.isDownloaded, !NormalModel.isReady {
+                Task { await prepareShapeModel() }
+            }
             // Gradient Map starts from the foreground and background colors, as in Photoshop.
             if kind == .gradientMap {
                 settings.gradientMap = GradientMapSettings(shadows: AdjustmentColor(foregroundColor), highlights: AdjustmentColor(backgroundColor))
@@ -1082,6 +1086,17 @@ extension EditorSession {
     }
 
     /// Lighting Effects' lamp, clicked or dragged on the canvas (document coordinates), where it stands on the picture.
+    /// Lighting Effects' Detailed Shape turned on: its model (`NormalModel`) fetched the first time and loaded, then the
+    /// preview drawn again with it. Fetching it is only ever asked for by turning Detailed Shape on.
+    func prepareShapeModel() async {
+        guard !NormalModel.isReady, !preparingShape else { return }
+        preparingShape = true
+        let ready = await NormalModel.prepare()
+        preparingShape = false
+        guard ready, let edit = filterEdit, edit.kind == .relight, !edit.committing else { return }
+        updateFilter(edit.settings, preview: edit.preview)
+    }
+
     func moveRelightLight(to point: CGPoint) {
         guard let edit = filterEdit, edit.kind == .relight, !edit.committing else { return }
         var settings = edit.settings
