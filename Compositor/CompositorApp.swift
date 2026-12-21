@@ -44,7 +44,7 @@ struct CompositorApp: App {
                 CommandGroup(replacing: .undoRedo) {
                     // Dialog text fields keep native text undo; document history
                     // is unavailable while an import or modal edit is active.
-                    if session.textDraft != nil || session.levels != nil || session.isProjectBusy || session.showsNewDocument || session.showsImporter || session.renamingLayerID != nil || session.transformEdit?.persistent == true {
+                    if session.textDraft != nil || session.levels != nil || session.isProjectBusy || session.showsNewDocument || session.showsImporter || session.renamingLayerID != nil {
                         Button("Undo") {
                             if NSApp.isEditingText {
                                 NSApp.sendAction(NSSelectorFromString("undo:"), to: nil, from: nil)
@@ -55,6 +55,19 @@ struct CompositorApp: App {
                             if NSApp.isEditingText {
                                 NSApp.sendAction(NSSelectorFromString("redo:"), to: nil, from: nil)
                             }
+                        }
+                            .configuredKeyboardShortcut("z", modifiers: [.command, .shift])
+                    } else if session.transformEdit?.persistent == true {
+                        // With the transform box up, Undo takes back its last adjustment (`EditorSession.undo`), as
+                        // Photoshop's does, and a Move bar field being typed in undoes its typing; the document's own
+                        // history waits for Return or Escape.
+                        Button("Undo") {
+                            if NSApp.isEditingText { NSApp.sendAction(NSSelectorFromString("undo:"), to: nil, from: nil) }
+                            else { session.undo(); session.refreshCanvasPreview?() }
+                        }
+                            .configuredKeyboardShortcut("z")
+                        Button("Redo") {
+                            if NSApp.isEditingText { NSApp.sendAction(NSSelectorFromString("redo:"), to: nil, from: nil) }
                         }
                             .configuredKeyboardShortcut("z", modifiers: [.command, .shift])
                     } else if session.filterEdit != nil {
