@@ -158,6 +158,8 @@ struct FilterSheet: View {
                 lensEffectsControls
             case .rimLight:
                 rimLightControls
+            case .relight:
+                relightControls
             case .volumetricLight:
                 volumetricLightControls
             case .motionBlur:
@@ -259,11 +261,12 @@ struct FilterSheet: View {
                     ProgressView().controlSize(.small)
                     Text(edit?.committing == true ? "Applying…" : "Working…")
                         .font(.callout).foregroundStyle(.secondary)
-                } else if edit?.kind == .volumetricLight, session.preparingDepth {
+                } else if edit?.kind == .volumetricLight || edit?.kind == .relight, session.preparingDepth {
                     // The first time only: the depth model is downloading (about 2.6 MB).
                     ProgressView().controlSize(.small)
                     Text("Getting depth…").font(.callout).foregroundStyle(.secondary)
                 } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasSubject(for: edit.hdrPreviewSource ?? edit.previewSource)
+                            || edit.kind == .relight && !Relighting.hasShape(for: edit.hdrPreviewSource ?? edit.previewSource)
                             || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource) {
                     // Only the first preview, which finds the subject: relighting it afterwards is quick.
                     ProgressView().controlSize(.small)
@@ -416,11 +419,36 @@ struct FilterSheet: View {
 
     /// Lens Effects: which effect, then its own settings.
     /// Rim Light: Glow, then each light's color, angle, strength, width and choke, with room for up to three.
-    /// Volumetric Light's first preview, while it fetches the depth model or finds the subject: Extract Depth and OK
-    /// wait for it (the spinner says what for), and Cancel stays.
+    /// Volumetric Light's and Lighting Effects' first preview, while it fetches the depth model or finds the subject: Extract
+    /// Depth and OK wait for it (the spinner says what for), and Cancel stays.
     private var volumetricWaiting: Bool {
-        guard let edit, edit.kind == .volumetricLight else { return false }
-        return session.preparingDepth || edit.preparing && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource)
+        guard let edit, edit.kind == .volumetricLight || edit.kind == .relight else { return false }
+        let source = edit.hdrPreviewSource ?? edit.previewSource
+        return session.preparingDepth || edit.preparing
+            && !(edit.kind == .relight ? Relighting.hasShape(for: source) : VolumetricLighting.hasLooked(for: source))
+    }
+
+    /// Lighting Effects: where the light comes from and how high, how much it brightens and darkens, how far it wraps, the shape
+    /// it falls on, and its color.
+    @ViewBuilder private var relightControls: some View {
+        control("Angle", \.relight.angle, range: -180...180, unit: "°", decimals: 0, logarithmic: false)
+            .help("Where the light comes from: 0° from the right, 90° from above, 180° from the left")
+        control("Height", \.relight.height, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+            .help("How high the light stands: low grazes from the side, high comes from in front, as the camera sees")
+        control("Strength", \.relight.strength, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+            .help("How much brighter what faces the light becomes")
+        control("Shadows", \.relight.shadows, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+            .help("How much darker what turns away from the light becomes")
+        control("Softness", \.relight.softness, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+            .help("How far the light wraps round before it gives way to shadow")
+        control("Depth", \.relight.depth, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+            .help("How much the photo's depth shapes the light: noses, brows and folds")
+        control("Roundness", \.relight.roundness, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+            .help("How round the subject and its faces are: what turns away from the camera at their edges")
+        control("Warmth", \.relight.warmth, range: -100...100, unit: "", decimals: 0, logarithmic: false, track: .temperature)
+            .help("The light's color: cool to the left, warm to the right")
+        Toggle("Subject Only", isOn: flag(\.relight.subjectOnly))
+            .help("Light only the subject and leave the scene behind it as it was; off, the scene is lit by its depth too")
     }
 
     @ViewBuilder private var volumetricLightControls: some View {

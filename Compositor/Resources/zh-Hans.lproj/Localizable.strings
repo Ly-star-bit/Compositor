@@ -733,6 +733,12 @@
 "Guided" = "引导式";
 "Guides" = "参考线";
 "HDR layer: keeps light brighter than white, shown as white" = "HDR 图层：保留比白色更亮的光，显示为白色";
+"How far the light wraps round before it gives way to shadow" = "光绕过形体多远才过渡到阴影";
+"How high the light stands: low grazes from the side, high comes from in front, as the camera sees" = "光源的高度：低时从侧面掠过，高时从正面照来，和相机同一方向";
+"How much brighter what faces the light becomes" = "朝向光的部分变亮多少";
+"How much darker what turns away from the light becomes" = "背向光的部分变暗多少";
+"How much the photo's depth shapes the light: noses, brows and folds" = "照片的深度对光影的影响程度：鼻梁、眉骨和衣褶";
+"How round the subject and its faces are: what turns away from the camera at their edges" = "主体和脸的圆润程度：边缘处转离镜头的部分";
 "HSL" = "HSL";
 "HSL lists every color. Color edits one family. Point Color adjusts a color you pick." = "HSL 列出所有颜色。“颜色”编辑单个色系。“点颜色”调整您选取的颜色。";
 "Halation" = "光晕";
@@ -947,6 +953,7 @@
 "Light & Shadow" = "光影";
 "Light Blue" = "浅蓝色";
 "Light Gray" = "浅灰色";
+"Light only the subject and leave the scene behind it as it was; off, the scene is lit by its depth too" = "只照亮主体，身后的场景保持原样；关闭后，场景也按深度一起受光";
 "Light Red" = "浅红色";
 "Light blooming around the lines, like a CRT's phosphors" = "光线在线条周围泛开，如同 CRT 显示器的荧光粉";
 "Light gathered at each disc's rim, as some lenses draw it" = "光线聚集在每个圆盘的边缘，如同某些镜头的成像";
@@ -954,6 +961,7 @@
 "Light the subject from another side as well" = "同时从另一侧照亮主体";
 "Lighten" = "变亮";
 "Lighten Curve" = "提亮曲线";
+"Lighting Effects" = "光照效果";
 "Lightness" = "明度";
 "Lightness Leveled (Luminosity)" = "亮度拉平（明度）";
 "Lights" = "亮调";
@@ -1566,6 +1574,7 @@
 "Soft Light" = "柔光";
 "Soften the copies, more the farther they're pushed" = "柔化副本，距离越远柔化越强";
 "Softens the edge of the vignette." = "柔化暗角的边缘。";
+"Softness" = "柔和度";
 "Software Update" = "软件更新";
 "Solid" = "实线";
 "Solid, dashed or dotted; dashes grow with the line's width" = "实线、虚线或点线；虚线会随线宽增大";
@@ -1613,12 +1622,14 @@
 "Style" = "样式";
 "Subdivisions" = "细分";
 "Subject" = "主体";
+"Subject Only" = "仅主体";
 "Subtract" = "减去";
 "Swap From and To: blur the start and sharpen toward the end" = "互换起点和终点：起点模糊，向终点逐渐锐化";
 "Swap colors" = "切换颜色";
 "Swap foreground and background (X)" = "切换前景色和背景色 (X)";
 "Swap foreground/background" = "互换前景色/背景色";
 "System" = "系统";
+"The light's color: cool to the left, warm to the right" = "光的颜色：向左偏冷，向右偏暖";
 "TIFF" = "TIFF";
 "Tab" = "Tab";
 "Takes effect when Compositor next opens." = "下次打开 Compositor 时生效。";
@@ -1808,6 +1819,7 @@
 "What to generate, e.g. “a small wooden boat on the water”" = "要生成的内容，例如“水面上的一条小木船”";
 "What’s new" = "新功能";
 "Where the light comes from, behind the subject: 0° from the right, 90° from above" = "主体后方光线的来向：0° 为来自右侧，90° 为来自上方";
+"Where the light comes from: 0° from the right, 90° from above, 180° from the left" = "光从哪里来：0° 为右侧，90° 为上方，180° 为左侧";
 "Which way the colors spread" = "颜色向哪个方向分离";
 "Which way the copies step" = "副本向哪个方向依次排列";
 "White" = "白色";

@@ -21,6 +21,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     case tonalContrast = "Tonal Contrast"
     case volumetricLight = "Volumetric Light"
     case rimLight = "Rim Light"
+    case relight = "Lighting Effects"
     case lensCorrection = "Lens Correction"
     case faceLiquify = "Face-Aware Liquify"
     case bodyLiquify = "Body Liquify"
@@ -42,7 +43,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     /// 16-bit pixels, rather than three times through `DeepLayer.run`.
     var runsAtSixteenBits: Bool {
         self == .gaussianBlur || self == .motionBlur || self == .progressiveBlur || self == .bloomGlow || self == .lensEffects
-            || self == .sharpen || self == .rimLight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
+            || self == .sharpen || self == .rimLight || self == .relight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
     }
     /// Filters whose output channels each depend on all three input channels (Camera Raw's color, and the ones that work
     /// from brightness), which a 16-bit layer runs the slower, channel-by-channel way (`DeepLayer.run`).
@@ -147,6 +148,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     var distortion: Double = 0
     var lens = LensEffectSettings()
     var rimLight = RimLightSettings()
+    var relight = RelightSettings()
     var volumetric = VolumetricLightSettings()
     var curves = CurvesSettings()
     var exposure = ExposureSettings()
@@ -218,6 +220,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
         result.scanlines = scanlines.normalized
         result.lens = lens.normalized
         result.rimLight = rimLight.normalized
+        result.relight = relight.normalized
         result.volumetric = volumetric.normalized
         result.cameraRaw = cameraRaw.normalized
         result.faceLiquify = faceLiquify.normalized
@@ -429,6 +432,8 @@ nonisolated enum PixelFilter {
             image = try render(settings.lens.apply(to: CIImage(cgImage: job.image), side: side), job: job)
         case .rimLight:
             image = try render(RimLighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.rimLight), job: job)
+        case .relight:
+            image = try render(Relighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.relight), job: job)
         case .volumetricLight:
             // The light from the document into this image's pixels (rows top-down), then Core Image's (y up).
             let pixel = settings.volumetric.center?.applying(job.mapping.inverted())
@@ -983,11 +988,12 @@ extension EditorSession {
             edit.repeating = repeating
             filterEdit = edit
             measureCurvesHistogram(edit)
-            // Volumetric Light's depth model, downloaded the first time: the first preview waits for it, so the fog
-            // doesn't draw from its own guess and then jump to the depth. Fetching and compiling it takes about 3 seconds;
-            // a slow connection holds it only 5: then the fog guesses until the model is here, and redraws.
-            // Without a connection it fails at once, and the fog guesses straight away.
-            let waitsForDepth = kind == .volumetricLight && !repeating && !DepthModel.isReady
+            // Volumetric Light's and Lighting Effects' depth model, downloaded the first time: the first preview waits for it,
+            // so the fog doesn't draw from its own guess and then jump to the depth. Fetching and compiling it takes about
+            // 3 seconds; a slow connection holds it only 5: then the fog guesses (Lighting Effects goes by the subject's outline
+            // and faces) until the model is here, and redraws. Without a connection it fails at once, and the fog guesses
+            // straight away.
+            let waitsForDepth = (kind == .volumetricLight || kind == .relight) && !repeating && !DepthModel.isReady
             if waitsForDepth {
                 preparingDepth = true
                 edit.waitsForDepth = true
@@ -1238,6 +1244,7 @@ extension EditorSession {
             || (edit.kind == .reduceNoise && edit.settings.reduceNoiseLuminance == 0 && edit.settings.reduceNoiseColor == 0)
             || (edit.kind == .lensEffects && edit.settings.lens.isIdentity)
             || (edit.kind == .rimLight && edit.settings.rimLight.isIdentity)
+            || (edit.kind == .relight && edit.settings.relight.isIdentity)
             || (edit.kind == .volumetricLight && edit.settings.volumetric.isIdentity)
             || (edit.kind == .tonalContrast && (edit.settings.tonalAmount == 0 ||
                 (edit.settings.tonalShadows == 0 && edit.settings.tonalMidtones == 0 && edit.settings.tonalHighlights == 0)))
