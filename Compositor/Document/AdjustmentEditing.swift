@@ -13,23 +13,21 @@ extension EditorSession {
         // Keep records for live-mask references and group ancestry, but exclude the
         // adjustment itself and everything above it from the sampling image.
         let underneath = Set(LayerHierarchy.entries(manifest.layers).prefix { $0.layer.id != id }.map { $0.layer.id })
-        // Camera Raw previews from exactly what the layer reads.
-        let wholeInput = original.kind == .cameraRaw ? snapshot : nil
         for i in manifest.layers.indices where manifest.layers[i].isGroup != true && !underneath.contains(manifest.layers[i].id) {
             manifest.layers[i].isVisible = false
         }
         let source = ProjectSnapshot(manifest: manifest, images: snapshot.images, masks: snapshot.masks,
                                      animations: snapshot.animations)
         do {
-            let picture: CGImage
-            if let wholeInput {
-                picture = try await Task.detached(priority: .userInitiated) { try wholeInput.input(of: id) }.value
+            let layer: ImageLayer
+            if original.kind == .cameraRaw, let input = try await cameraRawInput(under: id) {
+                layer = ImageLayer(asset: input.asset, origin: input.frame.origin)
             } else {
-                picture = try await ImageExporter.shared.render(source).image
+                let raster = try await ImageExporter.shared.render(source)
+                layer = ImageLayer(asset: ImportedImage(image: raster.image, thumbnail: try PixelAdjust.thumbnail(of: raster.image), name: "Adjustment input"),
+                                   origin: .zero)
             }
-            guard !Task.isCancelled, adjustmentEditingID == id, adjustmentOriginal == nil else { return }
-            let asset = ImportedImage(image: picture, thumbnail: try PixelAdjust.thumbnail(of: picture), name: "Adjustment input")
-            let layer = ImageLayer(asset: asset, origin: .zero)
+            guard !Task.isCancelled, adjustmentEditingID == id, adjustmentOriginal == nil, let asset = layer.asset else { return }
             var original = original
             let liquifyKind = liquifyEditKind
             liquifyEditKind = nil
@@ -44,13 +42,6 @@ extension EditorSession {
                     adjustmentEditingID = nil
                     return
                 }
-                filterEdit = edit
-            case .cameraRaw:
-                var settings = FilterSettings()
-                settings.cameraRaw = original.cameraRaw.settings
-                let edit = try FilterEdit(kind: .cameraRaw, layer: layer, selection: nil, settings: settings)
-                edit.seed = original.cameraRaw.seed
-                edit.keepsGeometry = false
                 filterEdit = edit
             case .invert: break
             case .levels:
@@ -69,7 +60,7 @@ extension EditorSession {
                 edit.settings = original.resolvedHSV
                 hueSaturation = edit
             case .curves, .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
-                 .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise, .colorLookup:
+                 .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise, .colorLookup, .cameraRaw:
                 var settings = original.filterLayer.applied(to: FilterSettings())
                 settings.curves = original.curves
                 settings.exposure = original.exposure
@@ -78,6 +69,7 @@ extension EditorSession {
                 settings.blackWhite = original.blackWhite
                 settings.colorBalance = original.colorBalance
                 settings.colorLook = original.colorLook
+                settings.cameraRaw = original.cameraRaw
                 settings.radius = original.gaussianRadius
                 settings.angle = original.resolvedMotionAngle
                 settings.distance = original.resolvedMotionDistance
@@ -85,13 +77,18 @@ extension EditorSession {
                 settings.gaussian = original.resolvedNoiseGaussian
                 settings.monochromatic = original.resolvedNoiseMonochromatic
                 let edit = try FilterEdit(kind: original.kind.filterKind ?? .curves, layer: layer, selection: nil, settings: settings)
+                if original.kind == .cameraRaw { edit.seed = original.resolvedNoiseSeed; edit.keepsGeometry = false }
                 filterEdit = edit
                 measureCurvesHistogram(edit)
+                beginCameraRawMask(edit, on: id)
             }
             adjustmentOriginal = original
             beginEdit("Edit \(original.kind.rawValue) Adjustment")
-            // The canvas shows this preview while the panel is open (see `cameraRawPreview`).
-            if original.kind == .cameraRaw, let filterEdit { updateFilter(filterEdit.settings, preview: true) }
+            // Its panel works on the filter's own preview: the histogram, the readout and what's clipped come from it.
+            if original.kind == .cameraRaw, let filterEdit {
+                cameraRawPictures.beginEditing(id)
+                updateFilter(filterEdit.settings, preview: true)
+            }
         } catch {
             guard adjustmentEditingID == id else { return }
             adjustmentEditingID = nil
@@ -105,9 +102,6 @@ extension EditorSession {
         case .liquify:
             guard let filterEdit else { return nil }
             value.take(filterEdit.settings, kind: filterEdit.kind, faces: filterEdit.liquifyFaces, bodies: filterEdit.liquifyBodies)
-        case .cameraRaw:
-            guard let filterEdit else { return nil }
-            value.cameraRaw = CameraRawLayerSettings(settings: filterEdit.renderSettings().cameraRaw, seed: value.cameraRaw.seed)
         // Nothing to carry back: Invert has no settings.
         case .invert: break
         case .levels:
@@ -117,7 +111,7 @@ extension EditorSession {
             guard let hueSaturation else { return nil }
             value.hsvSettings = hueSaturation.settings
         case .curves, .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
-             .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise, .colorLookup:
+             .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise, .colorLookup, .cameraRaw:
             guard let filterEdit else { return nil }
             switch value.kind {
             case .exposure: value.exposure = filterEdit.settings.exposure
@@ -140,23 +134,19 @@ extension EditorSession {
             case .sharpen: value.filterLayer.sharpen = SharpenLayerSettings(filterEdit.settings)
             case .reduceNoise: value.filterLayer.reduceNoise = ReduceNoiseLayerSettings(filterEdit.settings)
             case .colorLookup: value.colorLook = filterEdit.settings.colorLook
+            // As the filter's OK, without the sections whose eye is closed.
+            case .cameraRaw: value.cameraRaw = filterEdit.renderSettings().cameraRaw.asLayer
             default: value.curves = filterEdit.settings.curves
             }
         }
         return value
     }
 
-    /// What the open Camera Raw panel makes of the picture under the layer it is setting, to show in that layer's place.
-    func cameraRawPreview(for id: UUID) -> CGImage? {
-        guard adjustmentEditingID == id, let edit = filterEdit, edit.kind == .cameraRaw else { return nil }
-        return edit.previewImage(for: edit.layerID)
-    }
-
     @discardableResult
     func previewAdjustmentEditing(preview: Bool) -> Bool {
         guard let id = adjustmentEditingID, let original = adjustmentOriginal,
               let value = editedAdjustment else { return false }
-        updateAdjustment(id, value: preview ? value : original)
+        updateAdjustment(id, value: withCameraRawMask(preview ? value : original))
         return true
     }
 
@@ -164,10 +154,18 @@ extension EditorSession {
     @discardableResult
     func finishAdjustmentEditing(commit: Bool) -> Bool {
         guard let id = adjustmentEditingID, let original = adjustmentOriginal else { return false }
-        updateAdjustment(id, value: commit ? (editedAdjustment ?? original) : original)
+        finishCameraRawMask(commit: commit)
+        updateAdjustment(id, value: commit ? withCameraRawMask(editedAdjustment ?? original) : original)
         levels?.previewTask?.cancel()
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()
+        if original.kind == .cameraRaw, let edit = filterEdit {
+            let shows = edit.preparedIsGrade && edit.preparedSettings?.cameraRaw == edit.renderSettings().cameraRaw
+            cameraRawPictures.endEditing(id, cancelled: !commit, preview: shows ? edit.preparedPreview : nil, at: edit.transform)
+            let grade = edit.renderSettings().cameraRaw.asLayer
+            if commit, grade != original.cameraRaw, !grade.isIdentity, let document { filterMemory.remember(grade, inLayerOf: document.id) }
+            if edit.previewJob.cameraRawUsesGPU { Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() } }
+        }
         hueSaturationTask?.cancel()
         hueSaturationPending = nil
         hueSampleMode = nil

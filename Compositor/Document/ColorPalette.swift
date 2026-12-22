@@ -306,6 +306,15 @@ extension EditorSession {
         colorPicker.pick(color)
     }
 
+    /// The whole picture, for colors to be read from while the canvas has none: kept as long as it shows the same thing, as
+    /// the eyedropper asks at every move of the pointer.
+    private func sampledPicture() -> CGImage? {
+        guard let snapshot = shownSnapshot() else { return nil }
+        if let sampledWhole, sampledWhole.snapshot.shows(theSameAs: snapshot) { return sampledWhole.image }
+        sampledWhole = (try? SnapshotCompositor.composite(snapshot)).map { (snapshot, $0) }
+        return sampledWhole?.image
+    }
+
     /// Composited sRGB color of the visible layers at one document pixel, as shown on
     /// the canvas. Nil outside the canvas or over fully transparent pixels.
     func sampleCompositeColor(at point: CGPoint) -> PaletteColor? {
@@ -321,8 +330,17 @@ extension EditorSession {
             context.translateBy(x: 0, y: 1)
             context.scaleBy(x: 1, y: -1)
             context.translateBy(x: -point.x.rounded(.down), y: -point.y.rounded(.down))
-        drawLiveComposite(document, in: context)
-
+            // One pixel can't be graded without the picture around it. The canvas has that; until it does, it is made here.
+            let isWaiting = document.renderLayers.contains {
+                guard let raw = $0.adjustment, raw.kind == .cameraRaw else { return false }
+                return !raw.cameraRaw.isIdentity && cameraRawPictures.standing($0.id) == nil
+            }
+            if isWaiting, let whole = sampledPicture() {
+                BrushRaster.draw(whole, in: CGRect(origin: .zero, size: document.size), mask: false, context: context)
+            } else {
+                sampledWhole = nil
+                drawLiveComposite(document, in: context, made: { self.cameraRawPictures.standing($0) })
+            }
             return true
         }
         guard drawn, pixel[3] > 0 else { return nil }

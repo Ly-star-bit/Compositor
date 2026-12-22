@@ -73,6 +73,7 @@ struct CameraRawDetailControls: View {
 
 struct CameraRawOpticsControls: View {
     @Bindable var session: EditorSession
+    @State private var search: Task<Void, Never>?
     private var settings: FilterSettings { session.filterEdit?.settings ?? FilterSettings() }
     private var raw: CameraRawSettings { settings.cameraRaw }
 
@@ -80,15 +81,18 @@ struct CameraRawOpticsControls: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Remove Chromatic Aberration", isOn: binding(\.removeChromaticAberration))
                 .help("Pulls red and blue fringes apart toward the center to reduce color edging.")
-            Toggle("Enable Lens Profile Corrections", isOn: binding(\.enableLensProfile))
-                .help("Applies generic profile strength when camera metadata is not available.")
+                // The profile's measured fringing is taken out in its place.
+                .disabled(raw.optics.usesLens && raw.optics.lens?.red.isEmpty == false)
+            Toggle("Enable Lens Profile Corrections", isOn: enablesProfile)
+                .help("Corrects by the measurements of the lens the photo was taken with, or generically when none is chosen.")
             if raw.optics.enableLensProfile {
-                Text("No lens metadata on this layer. Profile sliders set generic correction strength.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                CameraRawLensControls(session: session)
                 opticsSlider("Distortion", \.profileDistortion, range: CameraRawOpticsSettings.unitRange, reset: 100,
                              help: "How much of the profile distortion correction is applied.")
+                    .disabled(raw.optics.lens?.distortion.isEmpty == true)
                 opticsSlider("Vignetting", \.profileVignetting, range: CameraRawOpticsSettings.unitRange, reset: 100,
                              help: "How much of the profile vignetting correction is applied.")
+                    .disabled(raw.optics.lens?.vignetting.isEmpty == true)
             }
             Text("Manual").font(.subheadline)
             opticsSlider("Distortion", \.distortion, range: CameraRawOpticsSettings.toneRange, reset: 0,
@@ -123,6 +127,19 @@ struct CameraRawOpticsControls: View {
             opticsSlider("Midpoint", \.vignetteMidpoint, range: CameraRawOpticsSettings.unitRange, reset: 50,
                          help: "Moves the vignette correction inward or outward.")
         }
+    }
+
+    /// Switched on, it looks for the photo's lens first; the switch doesn't wait for it to be found.
+    private var enablesProfile: Binding<Bool> {
+        Binding(get: { raw.optics.enableLensProfile || search != nil }, set: { on in
+            search?.cancel()
+            search = nil
+            guard on else { update { $0.cameraRaw.optics.enableLensProfile = false }; return }
+            search = Task {
+                await session.enableLensProfile()
+                if !Task.isCancelled { search = nil }
+            }
+        })
     }
 
     private func binding(_ key: WritableKeyPath<CameraRawOpticsSettings, Bool>) -> Binding<Bool> {

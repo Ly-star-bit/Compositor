@@ -3,6 +3,8 @@ import AppKit
 nonisolated enum CameraRawCurvePage: String, CaseIterable, Sendable {
     case parametric = "Parametric", point = "Point"
     var title: String { rawValue.localized }
+    /// The page the curve was last left on, which the panel opens on while the app stays open.
+    @MainActor static var lastUsed = point
 }
 nonisolated enum CameraRawPointChannel: String, CaseIterable, Sendable {
     case rgb = "RGB", red = "Red", green = "Green", blue = "Blue"
@@ -29,7 +31,7 @@ struct CameraRawDrag {
 }
 
 /// Parametric regions and point curves. Amounts are −100…100. Curve points use 0…1 on both axes.
-nonisolated struct CameraRawCurveSettings: Equatable, Sendable, Codable {
+nonisolated struct CameraRawCurveSettings: Codable, Equatable, Sendable {
     var shadows: Double = 0
     var darks: Double = 0
     var lights: Double = 0
@@ -96,26 +98,59 @@ nonisolated struct CameraRawCurveSettings: Equatable, Sendable, Codable {
     }
     func channelTable(_ points: [CurvePoint]) -> [Float] { (0...255).map { Float(point(Double($0) / 255, points)) } }
 
+    subscript(channel: CameraRawPointChannel) -> [CurvePoint] {
+        get {
+            switch channel {
+            case .rgb: return rgb
+            case .red: return red
+            case .green: return green
+            case .blue: return blue
+            }
+        }
+        set {
+            switch channel {
+            case .rgb: rgb = newValue
+            case .red: red = newValue
+            case .green: green = newValue
+            case .blue: blue = newValue
+            }
+        }
+    }
+
+    /// A black or white point moved in from its corner, which bends the curve sharply where it meets the level past it.
+    var movesEnds: Bool { [rgb, red, green, blue].contains { $0.first?.x != 0 || $0.last?.x != 1 } }
+
+    /// `channel`'s curve with a point to drag for `tone`, and which one that is: the one near it, or one put there, on the
+    /// curve. An end is taken only for a tone at it or past it: lifting a dark tone would otherwise lift black with it.
+    func holding(_ channel: CameraRawPointChannel, near tone: Double) -> (points: [CurvePoint], index: Int)? {
+        let rule = CurveRule.cameraRaw, points = Self.repair(self[channel])
+        guard tone.isFinite, let first = points.first, let last = points.last else { return nil }
+        if tone <= first.x + rule.gap * 2 { return (points, 0) }
+        if tone >= last.x - rule.gap * 2 { return (points, points.count - 1) }
+        let near = points.indices.dropFirst().dropLast().min { abs(points[$0].x - tone) < abs(points[$1].x - tone) }
+        if let near, abs(points[near].x - tone) <= rule.gap * 8 { return (points, near) }
+        let place = rule.value(atLevel: rule.level(tone))
+        if let added = rule.adding(CurvePoint(x: place, y: rule.output(at: place, points)), to: points) { return added }
+        // Full, or no room between two neighbors: the nearest there is.
+        return points.indices.min { abs(points[$0].x - tone) < abs(points[$1].x - tone) }.map { (points, $0) }
+    }
+
+    /// The curve with the point for `tone` (`holding`) raised or lowered by `delta`.
     func nudged(_ channel: CameraRawPointChannel, near tone: Double, by delta: Double) -> Self {
+        guard delta.isFinite, let held = holding(channel, near: tone) else { return self }
+        let rule = CurveRule.cameraRaw, point = held.points[held.index]
         var result = self
-        var points: [CurvePoint]
-        switch channel {
-        case .rgb: points = rgb
-        case .red: points = red
-        case .green: points = green
-        case .blue: points = blue
-        }
-        guard let index = points.indices.min(by: { abs(points[$0].x - tone) < abs(points[$1].x - tone) }) else { return self }
-        if index == 0 || index == points.count - 1 { points[index].y = min(1, max(0, points[index].y + delta)) }
-        else {
-            points[index].y = min(1, max(0, points[index].y + delta))
-        }
-        switch channel {
-        case .rgb: result.rgb = points
-        case .red: result.red = points
-        case .green: result.green = points
-        case .blue: result.blue = points
-        }
+        result[channel] = delta == 0 ? held.points
+            : rule.moving(held.index, to: CurvePoint(x: point.x, y: rule.value(atLevel: rule.level(point.y + delta))), in: held.points)
+        return result
+    }
+
+    /// What comes before `channel`'s point curve: the parametric curve, and for a color the RGB curve too. With only this
+    /// on, a picture shows the tones that curve is given.
+    func ahead(of channel: CameraRawPointChannel) -> Self {
+        var result = self
+        if channel == .rgb { result.rgb = Self.linear; result.refineSaturation = 0 }
+        result.red = Self.linear; result.green = Self.linear; result.blue = Self.linear
         return result
     }
 
@@ -135,8 +170,8 @@ nonisolated struct CameraRawCurveSettings: Equatable, Sendable, Codable {
         result.highlights = ImageAdjustmentPixels.clamp(highlights, -100...100, 0)
         result.refineSaturation = ImageAdjustmentPixels.clamp(refineSaturation, -100...100, 0)
         result.shadowSplit = ImageAdjustmentPixels.clamp(shadowSplit, 5...90, 25)
-        result.darkSplit = ImageAdjustmentPixels.clamp(darkSplit, result.shadowSplit + 2...95, 50)
-        result.lightSplit = ImageAdjustmentPixels.clamp(lightSplit, result.darkSplit + 2...98, 75)
+        result.darkSplit = ImageAdjustmentPixels.clamp(darkSplit.isFinite ? darkSplit : 50, result.shadowSplit + 2...95, 50)
+        result.lightSplit = ImageAdjustmentPixels.clamp(lightSplit.isFinite ? lightSplit : 75, result.darkSplit + 2...98, 75)
         result.rgb = Self.repair(rgb)
         result.red = Self.repair(red)
         result.green = Self.repair(green)
@@ -144,31 +179,13 @@ nonisolated struct CameraRawCurveSettings: Equatable, Sendable, Codable {
         return result
     }
 
-    private func point(_ x: Double, _ points: [CurvePoint]) -> Double {
-        var curve = CurvesSettings()
-        curve.channels[0] = points.map { CurvePoint(x: $0.x * 255, y: $0.y * 255) }
-        guard curve.channels[0].count >= 2 else { return x }
-        return curve.value(x * 255, channel: 0) / 255
-    }
+    private func point(_ x: Double, _ points: [CurvePoint]) -> Double { CurveRule.cameraRaw.output(at: x, points) }
 
-    private static func repair(_ points: [CurvePoint]) -> [CurvePoint] {
-        var sorted = points.filter { $0.x.isFinite && $0.y.isFinite }.sorted { $0.x < $1.x }
-        if sorted.count < 2 { return linear }
-        sorted[0] = CurvePoint(x: 0, y: min(1, max(0, sorted[0].y)))
-        sorted[sorted.count - 1] = CurvePoint(x: 1, y: min(1, max(0, sorted[sorted.count - 1].y)))
-        var kept: [CurvePoint] = [sorted[0]]
-        for point in sorted.dropFirst().dropLast() {
-            let x = min(0.99, max(0.01, point.x))
-            guard x > kept[kept.count - 1].x + 0.01 else { continue }
-            kept.append(CurvePoint(x: x, y: min(1, max(0, point.y))))
-        }
-        kept.append(sorted[sorted.count - 1])
-        return kept
-    }
+    private static func repair(_ points: [CurvePoint]) -> [CurvePoint] { CurveRule.cameraRaw.repaired(points) ?? linear }
 }
 
 /// Eight color families, each with hue, saturation, and luminance shifts of −100…100.
-nonisolated struct CameraRawMixerSettings: Equatable, Sendable, Codable {
+nonisolated struct CameraRawMixerSettings: Codable, Equatable, Sendable {
     static let names = ["Reds", "Oranges", "Yellows", "Greens", "Aquas", "Blues", "Purples", "Magentas"]
     static let centers = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 270.0, 300.0]
     var hue = Array(repeating: 0.0, count: 8)
@@ -204,16 +221,20 @@ nonisolated struct CameraRawMixerSettings: Equatable, Sendable, Codable {
 
     var normalized: Self {
         var result = self
-        result.hue = hue.map { ImageAdjustmentPixels.clamp($0, -100...100, 0) }
-        result.saturation = saturation.map { ImageAdjustmentPixels.clamp($0, -100...100, 0) }
-        result.luminance = luminance.map { ImageAdjustmentPixels.clamp($0, -100...100, 0) }
+        // One for each family of hues, however many a file holds.
+        func families(_ values: [Double]) -> [Double] {
+            Self.names.indices.map { values.indices.contains($0) ? ImageAdjustmentPixels.clamp(values[$0], -100...100, 0) : 0 }
+        }
+        result.hue = families(hue)
+        result.saturation = families(saturation)
+        result.luminance = families(luminance)
         result.points = Array(points.prefix(8)).map(\.normalized)
         return result
     }
 }
 
 /// One picked color and how far its adjustment reaches.
-nonisolated struct CameraRawPointColor: Equatable, Sendable, Codable {
+nonisolated struct CameraRawPointColor: Codable, Equatable, Sendable {
     var hue: Double = 0
     var saturation: Double = 0
     var luminance: Double = 0
@@ -241,7 +262,7 @@ nonisolated struct CameraRawPointColor: Equatable, Sendable, Codable {
 }
 
 /// Four color wheels plus how the three tonal wheels overlap and which end they favor.
-nonisolated struct CameraRawGradingSettings: Equatable, Sendable, Codable {
+nonisolated struct CameraRawGradingSettings: Codable, Equatable, Sendable {
     var shadows = CameraRawGradeWheel()
     var midtones = CameraRawGradeWheel()
     var highlights = CameraRawGradeWheel()
@@ -270,7 +291,7 @@ nonisolated struct CameraRawGradingSettings: Equatable, Sendable, Codable {
     }
 }
 
-nonisolated struct CameraRawGradeWheel: Equatable, Sendable, Codable {
+nonisolated struct CameraRawGradeWheel: Codable, Equatable, Sendable {
     var hue: Double = 0
     var saturation: Double = 0
     var luminance: Double = 0
@@ -338,5 +359,80 @@ nonisolated extension CameraRawSettings {
                 }
             }
         }
+    }
+}
+
+extension CameraRawCurveSettings {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.shadows, into: &shadows)
+        try values.read(.darks, into: &darks)
+        try values.read(.lights, into: &lights)
+        try values.read(.highlights, into: &highlights)
+        try values.read(.shadowSplit, into: &shadowSplit)
+        try values.read(.darkSplit, into: &darkSplit)
+        try values.read(.lightSplit, into: &lightSplit)
+        try values.read(.rgb, into: &rgb)
+        try values.read(.red, into: &red)
+        try values.read(.green, into: &green)
+        try values.read(.blue, into: &blue)
+        try values.read(.refineSaturation, into: &refineSaturation)
+    }
+}
+
+extension CameraRawMixerSettings {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.hue, into: &hue)
+        try values.read(.saturation, into: &saturation)
+        try values.read(.luminance, into: &luminance)
+        try values.read(.points, into: &points)
+    }
+}
+
+extension CameraRawPointColor {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.hue, into: &hue)
+        try values.read(.saturation, into: &saturation)
+        try values.read(.luminance, into: &luminance)
+        try values.read(.hueShift, into: &hueShift)
+        try values.read(.saturationShift, into: &saturationShift)
+        try values.read(.luminanceShift, into: &luminanceShift)
+        try values.read(.hueRange, into: &hueRange)
+        try values.read(.saturationRange, into: &saturationRange)
+        try values.read(.luminanceRange, into: &luminanceRange)
+        // `visualize` is the open panel's own, never kept.
+    }
+}
+
+extension CameraRawGradingSettings {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.shadows, into: &shadows)
+        try values.read(.midtones, into: &midtones)
+        try values.read(.highlights, into: &highlights)
+        try values.read(.global, into: &global)
+        try values.read(.blending, into: &blending)
+        try values.read(.balance, into: &balance)
+    }
+}
+
+extension CameraRawGradeWheel {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.hue, into: &hue)
+        try values.read(.saturation, into: &saturation)
+        try values.read(.luminance, into: &luminance)
     }
 }

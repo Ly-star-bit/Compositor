@@ -2,14 +2,14 @@ import AppKit
 
 /// White balance on an already-rendered layer. Raw lighting presets are absent: temperature and tint
 /// are relative offsets, not kelvin.
-nonisolated enum CameraRawWhiteBalance: String, CaseIterable, Sendable, Codable {
+nonisolated enum CameraRawWhiteBalance: String, CaseIterable, Codable, Sendable {
     case custom = "Custom"
     case auto = "Auto"
     var title: String { rawValue.localized }
 }
 
 /// Glow's three looks. Warmth tints Diffusion and Bloom from cool to warm; Halation's fringe stays red.
-nonisolated enum CameraRawGlowStyle: String, CaseIterable, Sendable, Codable {
+nonisolated enum CameraRawGlowStyle: String, CaseIterable, Codable, Sendable {
     case diffusion = "Diffusion"
     case bloom = "Bloom"
     case halation = "Halation"
@@ -24,7 +24,7 @@ nonisolated enum CameraRawGlowStyle: String, CaseIterable, Sendable, Codable {
 }
 
 /// Post-crop vignette. Highlight Priority is the style whose Highlights slider protects bright pixels.
-nonisolated enum CameraRawVignetteStyle: String, CaseIterable, Sendable, Codable {
+nonisolated enum CameraRawVignetteStyle: String, CaseIterable, Codable, Sendable {
     case highlightPriority = "Highlight Priority"
     case colorPriority = "Color Priority"
     case paintOverlay = "Paint Overlay"
@@ -47,7 +47,7 @@ nonisolated enum CameraRawClipping: Int32, Sendable {
 }
 
 /// Camera Raw Filter settings. Defaults leave the image unchanged.
-nonisolated struct CameraRawSettings: Equatable, Sendable, Codable {
+nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
     static let exposureRange: ClosedRange<Double> = -5...5
     static let toneRange: ClosedRange<Double> = -100...100
     static let unitRange: ClosedRange<Double> = 0...100
@@ -215,7 +215,20 @@ nonisolated struct CameraRawSettings: Equatable, Sendable, Codable {
     /// preview's own views, nor Geometry, which is drawn at 8 bits (`runsAtSixteenBits`).
     func apply(_ image: CGImage, clipping: CameraRawClipping? = nil, scale: CGFloat = 1, seed: UInt32 = 0, visualizePointColor: Int = -1,
                sharpenMask: Bool = false, brightness known: CameraRawTables.Brightness? = nil, usesGPU: Bool = false,
-               sixteenBit: Bool = false) throws -> CGImage {
+               sixteenBit: Bool = false, lensCache: CameraRawLensCache? = nil) throws -> CGImage {
+        // A picked lens's faults come out of the photo first; the rest then works on the picture the lens should have made.
+        if optics.normalized.usesLens {
+            var straight = image
+            if let lens = optics.lensCorrection {
+                straight = try lensCache?.corrected(image, by: lens, sixteenBit: sixteenBit) ?? lens.corrected(image, sixteenBit: sixteenBit)
+            }
+            var rest = self
+            rest.optics = optics.withoutLens
+            // Still read from the picture before any change, as a session's previews do.
+            let known = try known ?? (contrast != 0 || highlights != 0 ? CameraRawTables.brightness(of: DeepLayer.isHDR(image) ? DeepLayer.dithered(image) : image) : nil)
+            return try rest.apply(straight, clipping: clipping, scale: scale, seed: seed, visualizePointColor: visualizePointColor,
+                                  sharpenMask: sharpenMask, brightness: known, usesGPU: usesGPU, sixteenBit: sixteenBit)
+        }
         if sixteenBit, DeepLayer.isHDR(image) {
             return try DeepLayer.normalizing(image) {
                 try apply($0, scale: scale, seed: seed, visualizePointColor: visualizePointColor, brightness: known, sixteenBit: true)
@@ -227,9 +240,10 @@ nonisolated struct CameraRawSettings: Equatable, Sendable, Codable {
         let mode = clipping?.rawValue ?? 0
         let pixelScale = scale > 0 ? Double(scale) : 1
         // Curve, Color Mixer and Color Grading go into the one composed table with Light and Color, a single lookup a
-        // pixel, unless point colors or Refine Saturation (which the curve pass draws) are in play.
+        // pixel, unless point colors or Refine Saturation (which the curve pass draws) are in play, or the point curve's
+        // ends are moved in: the table's grid is too coarse for the corner that makes.
         let foldsColor = clipping == nil && !sharpenMask && visualizePointColor < 0 && settings.mixer.points.isEmpty
-            && settings.curve.refineSaturation == 0
+            && settings.curve.refineSaturation == 0 && !settings.curve.movesEnds
         let colorAdjusts = settings.adjustsCurve || settings.adjustsMixer || settings.adjustsGrading
         let paintColor = !foldsColor && clipping == nil && !sharpenMask && (colorAdjusts || visualizePointColor >= 0)
         let paintEffects = clipping == nil && !sharpenMask && settings.adjustsEffects
@@ -529,7 +543,7 @@ extension EditorSession {
     /// RGB under the pointer while Camera Raw is open. Outside the layer clears the readout.
     func updateCameraRawReadout(at point: CGPoint) {
         guard let edit = filterEdit, edit.kind == .cameraRaw else { return }
-        let image = edit.preparedPreview ?? edit.previewSource
+        let image = showsCameraRawBefore(at: point) ? edit.previewSource : edit.preparedPreview ?? edit.previewSource
         let pixel = point.applying(edit.previewMapping.inverted())
         let rect = CGRect(x: floor(pixel.x), y: floor(pixel.y), width: 1, height: 1)
         guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(image.width), pixel.y < CGFloat(image.height),
@@ -562,7 +576,62 @@ extension EditorSession {
 
     func beginCameraRawDrag(at point: CGPoint) {
         guard let edit = filterEdit, edit.kind == .cameraRaw, let sample = cameraRawSample(at: point) else { return }
-        edit.cameraRawDrag = CameraRawDrag(startY: point.y, settings: edit.settings.cameraRaw, tone: sample.tone, hue: sample.hue)
+        let onPoints = edit.targetsCameraRawCurve && edit.cameraRawCurvePage == .point, channel = edit.cameraRawPointChannel
+        let tone = onPoints ? cameraRawCurveInput(at: point, channel: channel) : nil
+        let drag = CameraRawDrag(startY: point.y, settings: edit.settings.cameraRaw, tone: tone ?? sample.tone, hue: sample.hue)
+        edit.cameraRawDrag = drag
+        // The point it moves shows in the curve's graph from the press on, added there if there wasn't one near.
+        guard onPoints, let held = drag.settings.curve.holding(channel, near: drag.tone) else { return }
+        dragCameraRaw(to: point)
+        edit.curveEditor.select(held.index, in: held.points)
+    }
+
+    /// The tone `channel`'s point curve is given at `point`: the picture there with everything before that curve and
+    /// nothing after it, so a tone the curve has already moved is found where it was, not where it went.
+    private func cameraRawCurveInput(at point: CGPoint, channel: CameraRawPointChannel) -> Double? {
+        guard let edit = filterEdit else { return nil }
+        func tone(_ image: CGImage, _ pixel: CGPoint) -> Double? {
+            guard let (red, green, blue) = Self.straightColor(of: image, at: pixel) else { return nil }
+            switch channel {
+            case .rgb: return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+            case .red: return red
+            case .green: return green
+            case .blue: return blue
+            }
+        }
+        let pixel = point.applying(edit.previewMapping.inverted()), shown = edit.renderSettings().cameraRaw
+        guard let brightness = edit.previewBrightness, !shown.adjustsOptics, !shown.adjustsGeometry else {
+            // Before the first preview, or with the picture's pixels moved from where they were: from the preview, taking
+            // the curve back off.
+            guard let preview = edit.preparedPreview else { return tone(edit.previewSource, pixel) }
+            guard let seen = tone(preview, pixel) else { return nil }
+            let curved = shown.curve.channelTable(shown.curve[channel])
+            return curved.indices.min { abs(Double(curved[$0]) - seen) < abs(Double(curved[$1]) - seen) }.map { Double($0) / 255 }
+        }
+        // Some of the picture around it, which Shadows reads.
+        let part = CGRect(x: floor(pixel.x) - 64, y: floor(pixel.y) - 64, width: 129, height: 129)
+            .intersection(CGRect(x: 0, y: 0, width: edit.previewSource.width, height: edit.previewSource.height))
+        var before = shown.applying(showsLight: true, showsColor: true, showsEffects: false, showsMixer: false, showsGrading: false,
+                                    showsDetail: false)
+        before.curve = before.curve.ahead(of: channel)
+        guard !part.isEmpty, let crop = edit.previewSource.cropping(to: part) else { return nil }
+        // Shadows goes by the size of the whole layer, which the part's scale stands for.
+        let scale = edit.previewScale * max(part.width, part.height) / CGFloat(max(edit.previewSource.width, edit.previewSource.height))
+        guard let graded = try? before.apply(crop, scale: scale, brightness: brightness) else { return nil }
+        return tone(graded, CGPoint(x: pixel.x - part.minX, y: pixel.y - part.minY))
+    }
+
+    /// The color of the pixel at `pixel` without its coverage, 0…1; nil past the image or where there's nothing.
+    private static func straightColor(of image: CGImage, at pixel: CGPoint) -> (red: Double, green: Double, blue: Double)? {
+        guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(image.width), pixel.y < CGFloat(image.height),
+              let sample = image.cropping(to: CGRect(x: floor(pixel.x), y: floor(pixel.y), width: 1, height: 1)),
+              let context = try? BrushRaster.context(width: 1, height: 1, mask: false) else { return nil }
+        BrushRaster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1), mask: false, context: context)
+        guard let data = context.data else { return nil }
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        guard bytes[3] > 0 else { return nil }
+        func straight(_ channel: Int) -> Double { min(1, Double(bytes[channel]) / Double(bytes[3])) }
+        return (straight(0), straight(1), straight(2))
     }
 
     func dragCameraRaw(to point: CGPoint) {
@@ -643,18 +712,7 @@ extension EditorSession {
     private func cameraRawSample(at point: CGPoint) -> (tone: Double, hue: Double, saturation: Double, luminance: Double)? {
         guard let edit = filterEdit else { return nil }
         let image = edit.preparedPreview ?? edit.previewSource
-        let pixel = point.applying(edit.previewMapping.inverted())
-        let rect = CGRect(x: floor(pixel.x), y: floor(pixel.y), width: 1, height: 1)
-        guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(image.width), pixel.y < CGFloat(image.height),
-              let sample = image.cropping(to: rect),
-              let context = try? BrushRaster.context(width: 1, height: 1, mask: false) else { return nil }
-        BrushRaster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1), mask: false, context: context)
-        guard let data = context.data else { return nil }
-        let bytes = data.assumingMemoryBound(to: UInt8.self)
-        guard bytes[3] > 0 else { return nil }
-        let red = min(1, Double(bytes[0]) / Double(bytes[3]))
-        let green = min(1, Double(bytes[1]) / Double(bytes[3]))
-        let blue = min(1, Double(bytes[2]) / Double(bytes[3]))
+        guard let (red, green, blue) = Self.straightColor(of: image, at: point.applying(edit.previewMapping.inverted())) else { return nil }
         let maxChannel = max(red, green, blue), minChannel = min(red, green, blue)
         let chroma = maxChannel - minChannel
         var hue = 0.0
@@ -668,5 +726,48 @@ extension EditorSession {
         let tone = 0.2126 * red + 0.7152 * green + 0.0722 * blue
         let saturation = maxChannel == 0 ? 0 : chroma / maxChannel
         return (tone, hue * 360, saturation, (maxChannel + minChannel) / 2)
+    }
+}
+
+extension CameraRawSettings {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.whiteBalance, into: &whiteBalance)
+        try values.read(.temperature, into: &temperature)
+        try values.read(.tint, into: &tint)
+        try values.read(.exposure, into: &exposure)
+        try values.read(.contrast, into: &contrast)
+        try values.read(.highlights, into: &highlights)
+        try values.read(.shadows, into: &shadows)
+        try values.read(.whites, into: &whites)
+        try values.read(.blacks, into: &blacks)
+        try values.read(.vibrance, into: &vibrance)
+        try values.read(.saturation, into: &saturation)
+        try values.read(.texture, into: &texture)
+        try values.read(.clarity, into: &clarity)
+        try values.read(.dehaze, into: &dehaze)
+        try values.read(.glow, into: &glow)
+        try values.read(.glowStyle, into: &glowStyle)
+        try values.read(.glowRange, into: &glowRange)
+        try values.read(.glowSpread, into: &glowSpread)
+        try values.read(.glowWarmth, into: &glowWarmth)
+        try values.read(.vignetteAmount, into: &vignetteAmount)
+        try values.read(.vignetteStyle, into: &vignetteStyle)
+        try values.read(.vignetteMidpoint, into: &vignetteMidpoint)
+        try values.read(.vignetteRoundness, into: &vignetteRoundness)
+        try values.read(.vignetteFeather, into: &vignetteFeather)
+        try values.read(.vignetteHighlights, into: &vignetteHighlights)
+        try values.read(.grainAmount, into: &grainAmount)
+        try values.read(.grainSize, into: &grainSize)
+        try values.read(.grainRoughness, into: &grainRoughness)
+        try values.read(.curve, into: &curve)
+        try values.read(.mixer, into: &mixer)
+        try values.read(.grading, into: &grading)
+        try values.read(.detail, into: &detail)
+        try values.read(.optics, into: &optics)
+        try values.read(.geometry, into: &geometry)
+        try values.read(.calibration, into: &calibration)
     }
 }

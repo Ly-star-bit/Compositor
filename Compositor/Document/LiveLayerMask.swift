@@ -71,16 +71,6 @@ extension EditorSession {
     }
 }
 
-/// What `wholeComposite` last made, and everything it was made from.
-struct WholeComposite {
-    let document: CanvasDocument
-    let images: [CGImage?]
-    let transforms: [LayerTransform]
-    let width: Int, height: Int
-    let sixteenBit: Bool, hdr: Bool, previews: Bool
-    let image: CGImage
-}
-
 nonisolated enum LiveMaskBaker {
     static func bake(_ snapshot: ProjectSnapshot, target: UUID) throws -> ImportedImage? {
         guard let record = snapshot.manifest.layers.first(where: { $0.id == target }), let original = snapshot.images[target] else { return nil }
@@ -188,49 +178,15 @@ extension EditorSession {
         displayedMaskPlacement(for: layer) ?? displayedTransform(for: layer)
     }
 
-    /// The document composited whole, at `scale`, for a draw that wants only part of it. Kept while nothing it shows
-    /// changes, as the eyedropper asks at every move of the pointer.
-    private func wholeComposite(_ document: CanvasDocument, scale: CGFloat, sixteenBit: Bool, hdr: Bool,
-                                previews: Bool) -> CGImage? {
-        let width = max(1, Int((document.size.width * scale).rounded())), height = max(1, Int((document.size.height * scale).rounded()))
-        guard width * height <= DocumentLimits.maxSurfacePixels else { return nil }
-        let images = document.layers.map { displayedLayer(for: $0, onCanvas: previews).asset?.image }
-        let transforms = document.layers.map { displayedTransform(for: $0) }
-        if transformEdit == nil, let last = lastWholeComposite, last.document == document, last.transforms == transforms,
-           last.width == width, last.height == height, last.sixteenBit == sixteenBit, last.hdr == hdr, last.previews == previews,
-           zip(last.images, images).allSatisfy({ $0 === $1 }) {
-            return last.image
-        }
-        guard let context = try? sixteenBit ? DeepLayer.context(width: width, height: height, hdr: hdr)
-                                            : BrushRaster.context(width: width, height: height, mask: false) else { return nil }
-        context.scaleBy(x: CGFloat(width) / document.size.width, y: CGFloat(height) / document.size.height)
-        drawLiveComposite(document, in: context, sixteenBit: sixteenBit, hdr: hdr, previews: previews)
-        guard let image = context.makeImage() else { return nil }
-        lastWholeComposite = WholeComposite(document: document, images: images, transforms: transforms, width: width, height: height,
-                                            sixteenBit: sixteenBit, hdr: hdr, previews: previews, image: image)
-        return image
-    }
-
     /// `sixteenBit`: into a 16-bit context, adjustments and clipping stacks keep 16 bits; with `hdr`, they keep light
     /// brighter than white too. `previews` draws what a color
     /// adjustment or filter is previewing in place of a layer's own pixels, as the canvas does; anything that writes
     /// pixels out wants the committed picture and leaves it off.
     func drawLiveComposite(_ document: CanvasDocument, in context: CGContext, onSurface: Bool = false, sixteenBit: Bool = false,
-                           hdr: Bool = false, previews: Bool = false) {
-        // Camera Raw reads the whole picture: a part of one (the eyedropper's pixel) is cut from the whole.
-        if !onSurface, document.layers.contains(where: { $0.adjustment?.kind == .cameraRaw && $0.isVisible }) {
-            let canvas = CGRect(origin: .zero, size: document.size)
-            // Never larger than the document: a magnified view (the Clone Stamp's) is magnified from it.
-            if !context.boundingBoxOfClipPath.insetBy(dx: -0.5, dy: -0.5).contains(canvas),
-               let whole = wholeComposite(document, scale: min(LayerRenderer.deviceScale(of: context), 1),
-                                          sixteenBit: sixteenBit, hdr: hdr, previews: previews) {
-                BrushRaster.draw(whole, in: canvas, mask: false, context: context)
-                return
-            }
-        }
+                           hdr: Bool = false, previews: Bool = false, made: @escaping (UUID) -> (image: CGImage, frame: CGRect)? = { _ in nil }) {
         if !onSurface, document.layers.contains(where: { $0.adjustment != nil }) {
             AdjustmentSurface.draw(in: context, sixteenBit: sixteenBit, hdr: hdr) {
-                self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr, previews: previews)
+                self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr, previews: previews, made: made)
             }
             return
         }
@@ -276,6 +232,19 @@ extension EditorSession {
         live.resolution = scale
         live.adjustmentScale = scale
         live.adjustmentDocument = document.size
+        live.page = CGRect(origin: .zero, size: document.size)
+        live.frame = { id in
+            records[id].flatMap { LiveMaskRenderer.frame(of: self.displayedTransform(for: $0), effects: $0.effects, image: $0.asset?.image, document: document.size) }
+        }
+        live.drawPicture = { id, target in
+            guard let layer = records[id], layer.effects?.visible.isEmpty != false else { return false }
+            let transform = self.displayedTransform(for: layer), committed = self.displayedLayer(for: layer, onCanvas: previews)
+            let displayed = previews ? (self.colorPreviewLayer(for: committed, transform: transform) ?? committed) : committed
+            guard let image = displayed.asset?.image else { return false }
+            LayerRenderer.draw(image, transform: transform, center: transform.center, in: target)
+            return true
+        }
+        live.made = made
         live.adjustment = { id in records[id].flatMap { $0.adjustment?.placed(by: self.displayedTransform(for: $0)) } }
         live.adjustmentOpacity = { records[$0]?.effectiveOpacity(in: records) ?? 1 }
         live.adjustmentClip = { id, ctx in

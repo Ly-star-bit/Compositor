@@ -95,6 +95,13 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 
 ### Adjustments and filters
 - Camera Raw filter: light, color, curves, color mixer, color grading, detail, optics and geometry, in a panel beside the canvas; each section resets to its defaults from its header
+- Camera Raw layers: the whole Camera Raw panel except Geometry as an adjustment layer. Double-click to change it at any time; it works with masks, clipping, opacity, 16-bit and HDR. Apply as Layer, in the Camera Raw filter, puts the settings in a layer above the photo instead of changing its pixels
+- Camera Raw layer masks: linear and radial gradients with handles on the canvas, Subject, Person, Background, Luminance Range and Color Range, added to, subtracted from or intersected with one another, and changed again later from the panel. Show Mask lays red over the canvas where the layer applies; Update makes a mask again when the picture underneath has changed
+- Camera Raw presets: seven built in, and your own, saved with the sections you choose, turned up or down with Amount, and imported and exported as JSON files; on the filter and on Camera Raw layers
+- Auto in Camera Raw sets exposure, contrast, highlights, shadows, whites, blacks, vibrance and saturation from the picture, or from the selection
+- Camera Raw before and after: a split with a divider to drag on the canvas, or hold `\`
+- Lens profiles in Camera Raw's Optics: distortion, vignetting and fringing corrected from the measurements of 1,481 lenses, the photo's own found from its metadata or picked from the list
+- Curves, in Camera Raw and in the Curves filter and layer: drag the black and white points sideways, type a point's Input and Output, nudge it with the arrow keys (Shift for ten), remove it with Delete or by dragging it off the graph. Camera Raw's Targeted Adjustment adds a point for the tone pressed on the picture
 - Levels (with Auto), Curves, Hue/Saturation, Exposure, Gradient Map, Grain, Black & White, Color Balance and Invert
 - Color Lookup, as an adjustment layer or from the Image menu: twenty-three looks graded in a perceptual color space, in four families (skin tone, cinema, camera styles, black and white), each shown on the picture it would change, with a strength and a skin protection that keeps faces their own color under the look's cast; or any .cube table from Photoshop, Lightroom or DaVinci Resolve, kept in the project. The film family of earlier versions is no longer offered, Film Simulation having taken its place; a project that uses one of those looks still opens and looks as it did. The Portrait Retouch panel's Looks page puts one look on the person and another on the background, each a Color Lookup layer behind its own mask, found by Vision and pulled onto the hair
 - Match Color (Image menu) gives a layer the light and color of the layer beneath, another layer, an open project or a picture, for a person on a new background or a set of photos; the result is a clipped Color Lookup layer, still editable
@@ -104,7 +111,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Live previews, limited to the selection when there is one
 - Undo and redo inside a filter's or Hue/Saturation's panel, for its settings, apart from the document's history
 - Last Filter (⌃⌘F) runs the last filter again with the same settings
-- A filter opens with the settings last used, in whichever tab that was; Camera Raw starts fresh on a new photo, and Previous Settings in its panel brings back what was last applied, without the crop and geometry
+- A filter opens with the settings last used, in whichever tab that was; Camera Raw opens at its defaults, since what it applied before is in the pixels, or with the grade you just undid. Last Applied in its panel puts back what was last applied in this document, and Previous Settings what was last applied to another photo, without the crop and geometry
 
 ### Film simulation
 - Film Simulation (Filter menu) opens its own window, on the active layer or on a camera RAW file, and works the picture out as a photograph on film: developed to a negative on a chosen stock, then printed on a chosen paper, from each material's measured curves and dyes rather than a color table. The preview follows the settings, and holding a button shows the original
@@ -134,7 +141,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Export PNG (⇧⌘E) and Export As (⇧⌥⌘S, or ⇧⌥⌘W) for PNG, JPEG, WebP (lossy, or lossless at 100% quality), a one-page PDF at the print size or, with a GIF layer, an animated GIF, scaled if you like, with a live preview, JPEG quality and file size; Channel Pack in Export As packs layers into a PNG's red, green, blue and alpha for game textures, and RGB Split's Split to Layers turns a layer back into those four; right-click layers in the Layers panel to export each as its own PNG, trimmed to its pixels; Copy Merged
 - Export presets: tick several formats and sizes (long edge, short edge, percent, with a suffix) and write them all to a folder in one go; Export Again repeats that for the next photo without the dialog
 - The camera, lens, exposure, date, author, copyright and keywords of an imported photo stay with the project and go into its JPEG, HEIC, TIFF, PNG and WebP exports; where it was taken only when you ask
-- Photoshop files keep Levels, Curves, Hue/Saturation, Exposure, Black & White, Color Balance, Invert and two-color Gradient Map layers editable, both ways
+- Photoshop files keep Levels, Curves, Hue/Saturation, Exposure, Black & White, Color Balance, Invert and two-color Gradient Map layers editable, both ways, Curves with their ends moved in among them
 - Keep working while a project saves
 - Photoshop-style keyboard shortcuts throughout, and one of your own for any menu command, in Edit > Keyboard Shortcuts
 - Drag a number's label to scrub its value, as in Photoshop

@@ -130,9 +130,36 @@ An adjustment layer has an `adjustment` object and no `imageFile`, and it affect
 }
 ```
 
-- `ranges` and `channels` run RGB, then red, green, blue. Curve points run from x 0 to x 255, in increasing x.
-- `kind` is one of `Hue/Saturation`, `Levels`, `Curves`, `Exposure`, `Gradient Map`, `Grain`, `Invert`, `Black & White`, `Color Balance`, `Gaussian Blur`, `Motion Blur`, `Add Noise`, from manifest `version` 16 `Progressive Blur`, `Bloom / Glow` and `RGB Split`, from 18 `Vignette`, `Lens Effects` and `Tonal Contrast`, from 19 `Sharpen`, and from 21 `Reduce Noise`, whose settings go in a `filterLayerSettings` object (fields and ranges in [project-format.md](project-format.md), versions 16, 18, 19, 20 and 21), from 25 `Color Lookup`, whose `colorLookSettings` name a built-in look or an imported `.cube` table (version 25), from 26 `Liquify`, which warps what’s below it, and from 28 `Camera Raw`, whose `cameraRawSettings` hold a `seed` and the filter’s `settings` (only the sliders you change are needed; no Geometry). A Liquify layer’s settings hold found faces, bodies and brush moves made in the app (project-format.md, version 26): keep them as they are.
+- `ranges` and `channels` run RGB, then red, green, blue. Curve points go in increasing x, the first at x 0 and the last at x 255. With manifest `version` 28 those two may sit further in, and the curve is level past them.
+- `kind` is one of `Hue/Saturation`, `Levels`, `Curves`, `Exposure`, `Gradient Map`, `Grain`, `Invert`, `Black & White`, `Color Balance`, `Gaussian Blur`, `Motion Blur`, `Add Noise`, from manifest `version` 16 `Progressive Blur`, `Bloom / Glow` and `RGB Split`, from 18 `Vignette`, `Lens Effects` and `Tonal Contrast`, from 19 `Sharpen`, and from 21 `Reduce Noise`, whose settings go in a `filterLayerSettings` object (fields and ranges in [project-format.md](project-format.md), versions 16, 18, 19, 20 and 21), and from 25 `Color Lookup`, whose `colorLookSettings` name a built-in look or an imported `.cube` table (version 25), from 26 `Liquify`, which warps what’s below it, and from 28 `Camera Raw` (below). A Liquify layer’s settings hold found faces, bodies and brush moves made in the app (project-format.md, version 26): keep them as they are.
 - For Hue/Saturation, set `hue`, `saturation` and `lightness` on the adjustment itself. Color Balance takes a `colorBalanceSettings` object (`shadowCyanRed`, `shadowMagentaGreen`, `shadowYellowBlue`, and the same for `mid` and `highlight`, each −100 to 100, plus `preserveLuminosity`).
+- Camera Raw (manifest `version` 28) grades a whole photo in one layer. Its `cameraRawSettings` name only what should change; the rest stays neutral. All fields and ranges are in [project-format.md](project-format.md), version 28. A bright, slightly warm portrait with a soft vignette:
+
+```json
+"adjustment": {
+  "kind": "Camera Raw",
+  "hue": 0, "saturation": 0, "lightness": 0, "colorize": false,
+  "levels": { "channel": "RGB", "ranges": [
+    { "black": 0, "gamma": 1, "white": 255, "outputBlack": 0, "outputWhite": 255 },
+    { "black": 0, "gamma": 1, "white": 255, "outputBlack": 0, "outputWhite": 255 },
+    { "black": 0, "gamma": 1, "white": 255, "outputBlack": 0, "outputWhite": 255 },
+    { "black": 0, "gamma": 1, "white": 255, "outputBlack": 0, "outputWhite": 255 } ] },
+  "curves": { "channel": "RGB", "channels": [
+    [ { "x": 0, "y": 0 }, { "x": 255, "y": 255 } ],
+    [ { "x": 0, "y": 0 }, { "x": 255, "y": 255 } ],
+    [ { "x": 0, "y": 0 }, { "x": 255, "y": 255 } ],
+    [ { "x": 0, "y": 0 }, { "x": 255, "y": 255 } ] ] },
+  "cameraRawSettings": {
+    "exposure": 0.3, "highlights": -35, "shadows": 20, "temperature": 8, "vibrance": 15,
+    "vignetteAmount": -20,
+    "curve": { "rgb": [ { "x": 0, "y": 0.02 }, { "x": 0.25, "y": 0.22 }, { "x": 0.75, "y": 0.79 }, { "x": 1, "y": 1 } ] },
+    "mixer": { "luminance": [0, 12, 0, 0, 0, 0, 0, 0] },
+    "detail": { "sharpenAmount": 40, "sharpenMasking": 50 }
+  }
+}
+```
+
+  It works on everything under it as one picture. To grade one layer alone, put it right above that layer and set its `maskSourceID` to that layer's `id`; to grade a part, give it a mask.
 - For the other kinds, the easiest way to get the exact shape is to add one in Compositor, save, and copy it from that project's manifest.
 
 ## More

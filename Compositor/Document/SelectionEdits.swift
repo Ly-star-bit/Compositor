@@ -147,6 +147,7 @@ extension EditorSession {
             beginEdit(mask ? "Invert Mask" : "Invert")
             if mask {
                 self.document?.layers[index].mask = current.mask.map { $0.replacing(asset) } ?? LayerMask(asset: asset)
+                cameraRawMaskInverted(at: index, whole: clip == nil)
             } else if let edited { self.document?.layers[index] = edited }
             endEdit()
             brushRevision += 1

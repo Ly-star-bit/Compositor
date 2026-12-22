@@ -4,11 +4,11 @@ struct CameraRawCurveControls: View {
     @Bindable var session: EditorSession
     private var raw: CameraRawSettings { session.filterEdit?.settings.cameraRaw ?? CameraRawSettings() }
     private var edit: FilterEdit? { session.filterEdit }
-    /// What a drag in the graph is moving, picked when it starts and kept until it ends, as Image › Curves does: a
-    /// point (by index), a divider, or a tonal region and the amount it started at.
-    private enum Drag { case point(Int), divider(Int), region(WritableKeyPath<CameraRawCurveSettings, Double>, Double) }
+    /// What a drag on the parametric page is moving, picked when it starts and kept until it ends: a divider, or a tonal
+    /// region and the amount it started at. The Point page's drags are the edit's `curveEditor`'s, as Image › Curves' are.
+    private enum Drag { case divider(Int), region(WritableKeyPath<CameraRawCurveSettings, Double>, Double) }
     @State private var drag: Drag?
-    @State private var selected: Int?
+    @FocusState private var graphFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
     /// Under the parametric curve's plot, the strip its dividers sit in.
@@ -16,7 +16,7 @@ struct CameraRawCurveControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CompositorSegmentedPicker("Curve", selection: Binding(get: { edit?.cameraRawCurvePage ?? .parametric }, set: { session.filterEdit?.cameraRawCurvePage = $0 }),
+            CompositorSegmentedPicker("Curve", selection: Binding(get: { edit?.cameraRawCurvePage ?? .point }, set: { session.filterEdit?.cameraRawCurvePage = $0 }),
                                      options: CameraRawCurvePage.allCases) {
                 Text($0.title)
             }
@@ -27,25 +27,22 @@ struct CameraRawCurveControls: View {
                     Text($0.title)
                 }
                 .help("RGB changes brightness. Red, green, and blue also shift the color.")
-                .onChange(of: edit?.cameraRawPointChannel) { _, _ in selected = nil; drag = nil }
+                .onChange(of: edit?.cameraRawPointChannel) { _, _ in edit?.curveEditor.deselect() }
             }
             curveGraph
                 .aspectRatio(4 / 3, contentMode: .fit)
                 .help(edit?.cameraRawCurvePage == .parametric
                       ? "Drag up or down to lift or lower those tones. Drag a divider along the bottom to change which tones each region covers."
-                      : "Drag a point. Click to add one. Double-click a point to remove it.")
+                      : "Drag a point, the black and white points too. Click to add one. Double-click a point, drag it off the graph or press Delete to remove it. The arrow keys move the selected point, ten levels at a time with Shift.")
             if edit?.cameraRawCurvePage != .point {
+                Text("This page moves whole ranges of tones up and down. For a curve you shape freely, use Point.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 amount("Highlights", \.highlights, "Lifts or lowers the brightest tones.")
                 amount("Lights", \.lights, "Lifts or lowers the light tones.")
                 amount("Darks", \.darks, "Lifts or lowers the dark tones.")
                 amount("Shadows", \.shadows, "Lifts or lowers the darkest tones.")
             } else {
-                if let point = selectedPoint {
-                    Text("In \(Int((point.x * 255).rounded()))   Out \(Int((point.y * 255).rounded()))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .help("Input and output of the selected curve point.")
-                }
+                if let edit { CurvePointControls(editor: edit.curveEditor, points: currentPoints, change: changeCurve) }
                 Picker("Preset", selection: Binding(get: { CurvePreset.matching(currentPoints) }, set: applyPreset)) {
                     Text("Custom").tag(CurvePreset.custom)
                     Text("Linear").tag(CurvePreset.linear)
@@ -116,6 +113,7 @@ struct CameraRawCurveControls: View {
                     let color = palette.channel(channel)
                     ToneGraph.strokeCurve(context, ToneGraph.curve(raw.curve.channelTable(currentPoints).map(Double.init), in: plot),
                                           color: color)
+                    let selected = edit?.curveEditor.selected(in: currentPoints)
                     for (index, point) in currentPoints.enumerated() {
                         ToneGraph.point(context, at: ToneGraph.location(of: CGPoint(x: point.x, y: point.y), in: plot), color: color,
                                         selected: selected == index, palette: palette)
@@ -127,17 +125,25 @@ struct CameraRawCurveControls: View {
             // nothing could be dragged, and picking the nearest point afresh at every step jumped between points.
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
-                    if drag == nil { drag = edit?.cameraRawCurvePage == .parametric ? parametricDrag(at: value.startLocation, in: size)
-                                                                                     : pointDrag(at: value.startLocation, in: size) }
-                    continueDrag(value, in: size)
+                    guard edit?.cameraRawCurvePage != .parametric else {
+                        if drag == nil { drag = parametricDrag(at: value.startLocation, in: size) }
+                        return continueDrag(value, in: size)
+                    }
+                    graphFocused = true
+                    changeCurve { $0.drag(from: value.startLocation, to: value.location, in: plot(in: size), $1) }
                 }
-                .onEnded { _ in drag = nil })
-            .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { value in
+                .onEnded { _ in drag = nil; edit?.curveEditor.release() })
+            .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { _ in
                 guard edit?.cameraRawCurvePage == .point else { return }
-                removePoint(at: value.location, in: size)
+                changeCurve { $0.doubleClick($1) }
             })
         }
         .toneGraphWell(palette)
+        .curveKeys($graphFocused, isActive: edit?.cameraRawCurvePage == .point, change: changeCurve)
+        // A point moved on the picture is the keys' to go on with.
+        .onChange(of: edit?.cameraRawDrag == nil) { _, ended in
+            if ended, edit?.targetsCameraRawCurve == true, edit?.cameraRawCurvePage == .point { graphFocused = true }
+        }
     }
 
     /// Where the curve is drawn in a graph `size` across, which every drag measures against: on the parametric page,
@@ -146,16 +152,14 @@ struct CameraRawCurveControls: View {
         ToneGraph.plot(in: size, bottom: edit?.cameraRawCurvePage == .point ? 0 : Self.dividerStrip)
     }
 
-    private var currentPoints: [CurvePoint] {
-        switch edit?.cameraRawPointChannel ?? .rgb {
-        case .rgb: return raw.curve.rgb
-        case .red: return raw.curve.red
-        case .green: return raw.curve.green
-        case .blue: return raw.curve.blue
-        }
-    }
+    private var currentPoints: [CurvePoint] { raw.curve[edit?.cameraRawPointChannel ?? .rgb] }
 
-    private var selectedPoint: CurvePoint? { selected.flatMap { currentPoints.indices.contains($0) ? currentPoints[$0] : nil } }
+    /// Something done to the point curve through the edit's editor.
+    private func changeCurve(_ action: CurveChange) {
+        guard let edit else { return }
+        let before = currentPoints
+        if let after = action(&edit.curveEditor, before), after != before { store(after) }
+    }
 
     private func amount(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawCurveSettings, Double>, _ help: LocalizedStringResource) -> some View {
         slider(title, key, -100...100, 0, help)
@@ -183,35 +187,10 @@ struct CameraRawCurveControls: View {
         return .region(key, raw.curve[keyPath: key])
     }
 
-    /// Point: pressing on a point takes it; anywhere else adds one there and takes that.
-    private func pointDrag(at start: CGPoint, in size: CGSize) -> Drag? {
-        let level = ToneGraph.level(at: start, in: plot(in: size))
-        let x = Double(level.x), y = Double(level.y)
-        var points = currentPoints
-        let near = points.indices.min { hypot(points[$0].x - x, points[$0].y - y) < hypot(points[$1].x - x, points[$1].y - y) }
-        if let near, hypot(points[near].x - x, points[near].y - y) < 0.055 { selected = near; return .point(near) }
-        guard points.count < 16, x > 0.01, x < 0.99, points.allSatisfy({ abs($0.x - x) > 0.01 }) else { return nil }
-        let point = CurvePoint(x: x, y: min(1, max(0, y)))
-        points.append(point)
-        points.sort { $0.x < $1.x }
-        store(points)
-        let index = points.firstIndex(of: point)
-        selected = index
-        return index.map { .point($0) }
-    }
-
     private func continueDrag(_ value: DragGesture.Value, in size: CGSize) {
         let plot = plot(in: size)
-        let level = ToneGraph.level(at: value.location, in: plot)
-        let x = Double(level.x), y = Double(level.y)
+        let x = Double(ToneGraph.level(at: value.location, in: plot).x)
         switch drag {
-        case .point(let index):
-            var points = currentPoints
-            guard points.indices.contains(index) else { return }
-            points[index].y = min(1, max(0, y))
-            // The ends stay at the ends; the rest keep their order.
-            if index > 0, index < points.count - 1 { points[index].x = min(points[index + 1].x - 0.01, max(points[index - 1].x + 0.01, x)) }
-            store(points)
         case .divider(let index):
             let value = min(98, max(2, x * 100))
             update {
@@ -229,29 +208,11 @@ struct CameraRawCurveControls: View {
         }
     }
 
-    private func removePoint(at location: CGPoint, in size: CGSize) {
-        var points = currentPoints
-        let x = ToneGraph.level(at: location, in: plot(in: size)).x
-        guard let index = points.indices.dropFirst().dropLast().min(by: { abs(points[$0].x - x) < abs(points[$1].x - x) }),
-              abs(points[index].x - x) < 0.04 else { return }
-        points.remove(at: index)
-        selected = nil
-        store(points)
-    }
-
-    private func store(_ points: [CurvePoint]) {
-        update {
-            switch edit?.cameraRawPointChannel ?? .rgb {
-            case .rgb: $0.curve.rgb = points
-            case .red: $0.curve.red = points
-            case .green: $0.curve.green = points
-            case .blue: $0.curve.blue = points
-            }
-        }
-    }
+    private func store(_ points: [CurvePoint]) { update { $0.curve[edit?.cameraRawPointChannel ?? .rgb] = points } }
 
     private func applyPreset(_ preset: CurvePreset) {
         guard let points = preset.points else { return }
+        edit?.curveEditor.deselect()
         store(points)
     }
 

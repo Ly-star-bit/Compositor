@@ -485,6 +485,10 @@ final class EditorSession {
     @ObservationIgnored let shownComposite = ShownComposite()
     /// What lies under the layer Spot Healing heals on, sampling all layers.
     @ObservationIgnored let underHealing = ShownComposite()
+    /// What the eyedropper reads while the canvas has no picture of a Camera Raw layer yet (`sampledPicture`).
+    @ObservationIgnored var sampledWhole: (snapshot: ProjectSnapshot, image: CGImage)?
+    /// What the canvas shows for its Camera Raw layers.
+    @ObservationIgnored var cameraRawPictures = CameraRawPictures()
     /// Spot Healing's strokes still being healed (see `heal`).
     @ObservationIgnored var healing: PendingHealing?
     var maskPaintWhite = false { didSet { refreshGradient() } }
@@ -649,8 +653,6 @@ final class EditorSession {
     var colorPicker: ColorPickerState?
     var brushError: String?
     var brushRevision = 0
-    /// The whole picture behind the last part of it drawn under a Camera Raw layer; see `wholeComposite`.
-    @ObservationIgnored var lastWholeComposite: WholeComposite?
     /// Not observed by the UI, so controls don't dim for the length of every stroke;
     /// a stroke keeps the settings it started with, so edits made mid-stroke are harmless.
     @ObservationIgnored var brushStroke: BrushStroke? { didSet { resumeFileRequests() } }
@@ -1037,7 +1039,7 @@ final class EditorSession {
 
     func endEdit() {
         let before = history.endingEditBefore
-        if let before { keepLayerDepths(since: before) }
+        if let before { keepLayerDepths(since: before); keepCameraRawMasks(since: before) }
         history.end(document: document, selection: activeLayerID)
         if !history.isEditing { warnOfSize(since: before) }
         gifTimelinesByLayerID = gifTimelinesByLayerID.filter { $0.value.source != nil }
@@ -1298,9 +1300,15 @@ final class EditorSession {
             let startsDocument = document == nil
             let layersBefore = document?.layers.count ?? 0
             var psdProfile: CMYKProfile?
+            var rawLensCorrected: Bool?
             defer {
                 if let document, document.photo == nil, document.layers.count > layersBefore, PhotoMetadata.isPhoto(type) {
-                    self.document?.photo = PhotoMetadata.read(from: url)
+                    var photo = PhotoMetadata.read(from: url)
+                    if document.layers.count == layersBefore + 1, let image = activeLayer?.asset?.image {
+                        photo.frame = CGSize(width: image.width, height: image.height)
+                    }
+                    photo.rawLensCorrected = rawLensCorrected
+                    self.document?.photo = photo
                 }
                 if startsDocument, document != nil {
                     if projectURL == nil { sourceImageURL = url }
@@ -1331,6 +1339,7 @@ final class EditorSession {
                         settings = chosen
                     }
                     defer { if rawImporting { endRawDevelop() } }
+                    rawLensCorrected = settings.supportsLensCorrection && settings.lensCorrection
                     // Off the main actor, layer and all, or pressing Import freezes the window.
                     insert(try await RawImporter.Queue.shared.layer(url, settings: settings), centeredAt: point)
                     if rawOpensCameraRaw { cameraRawAfterImport = activeLayerID }

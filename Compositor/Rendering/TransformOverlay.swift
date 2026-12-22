@@ -268,6 +268,7 @@ final class TransformOverlay: NSView {
         drawLayoutGrid()
         drawGuides()
         if let line = progressiveLine { drawProgressiveLine(line) }
+        session.drawCameraRawMaskHandles()
         if let center = rgbSplitCenter ?? volumetricLight { drawRGBSplitCenter(center) }
         else if !relightLights.isEmpty {
             for lamp in relightLights { drawRGBSplitCenter(lamp.point, selected: lamp.selected) }

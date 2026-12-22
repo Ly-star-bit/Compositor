@@ -328,6 +328,21 @@ IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
 ====================================================================================================
+Lensfun lens database
+====================================================================================================
+
+Camera Raw's lens profiles use the camera and lens measurements of the Lensfun project, by its contributors:
+https://github.com/lensfun/lensfun (data/db, commit 4305b30012fc9fff7fe167dafd140116837be698).
+
+The database is licensed under the Creative Commons Attribution-ShareAlike 3.0 Unported License:
+https://creativecommons.org/licenses/by-sa/3.0/legalcode
+
+LensProfiles.bin was made from it by scripts/make-lens-profiles.py: the XML files were converted to one binary file, and
+names in languages other than English, lenses with no measurements, makers' other spellings and what Compositor doesn't
+use were left out. The measurements themselves are unchanged. LensProfiles.bin is under the same license. None of
+Lensfun's code is in Compositor.
+
+====================================================================================================
 Trademarks
 ====================================================================================================
 

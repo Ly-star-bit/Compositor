@@ -32,6 +32,21 @@ nonisolated struct LayerMask: Equatable, @unchecked Sendable {
                 provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
         return LayerMask(asset: ImportedImage(image: image, thumbnail: image, name: "Layer Mask"))
     }
+    /// A mask of `width` × `height` pixels over `layer`, white where `selection` is and black outside, or the other way
+    /// round when not `revealing`.
+    static func selecting(_ selection: SelectionClip, over layer: LayerTransform, width: Int, height: Int, revealing: Bool = true) throws -> LayerMask {
+        guard width > 0, height > 0, width * height <= DocumentLimits.maxSurfacePixels else { throw ProjectError.tooLarge }
+        let context = try BrushRaster.context(width: width, height: height, mask: true)
+        context.setFillColor(gray: revealing ? 0 : 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.concatenate(BrushRaster.pixelToDocument(layer, width: width, height: height).inverted())
+        selection.apply(to: context)
+        context.setFillColor(gray: revealing ? 1 : 0, alpha: 1)
+        context.fill(selection.rect)
+        guard let image = context.makeImage() else { throw ExportError.render }
+        return LayerMask(asset: try asset(from: image))
+    }
+
     static func asset(from image: CGImage) throws -> ImportedImage {
         guard isValid(image) else { throw ProjectError.invalid }
         let factor = min(1, 96 / CGFloat(max(image.width, image.height)))
@@ -266,18 +281,8 @@ extension EditorSession {
         let width = layer.asset?.image.width ?? Int(layer.size.width.rounded())
         let height = layer.asset?.image.height ?? Int(layer.size.height.rounded())
         do {
-            guard width > 0, height > 0, width * height <= DocumentLimits.maxSurfacePixels else { throw ProjectError.tooLarge }
-            let context = try BrushRaster.context(width: width, height: height, mask: true)
-            context.setFillColor(gray: revealing ? 0 : 1, alpha: 1)
-            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
             guard let canvasSize = document?.size else { return }
-            let clip = try selection.clip(canvas: canvasSize)
-            context.concatenate(BrushRaster.pixelToDocument(layer.transform, width: width, height: height).inverted())
-            clip.apply(to: context)
-            context.setFillColor(gray: revealing ? 1 : 0, alpha: 1)
-            context.fill(clip.rect)
-            guard let image = context.makeImage() else { throw ExportError.render }
-            let mask = LayerMask(asset: try LayerMask.asset(from: image))
+            let mask = try LayerMask.selecting(selection.clip(canvas: canvasSize), over: layer.transform, width: width, height: height, revealing: revealing)
             finishOpacityEdit()
             beginEdit(revealing ? "Reveal Selection" : "Hide Selection")
             document?.layers[index].mask = mask

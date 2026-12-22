@@ -581,6 +581,9 @@ final class EditorAutomation {
         case .blackWhite: copy.blackWhiteSettings = copy.blackWhite
         case .colorBalance: copy.colorBalanceSettings = copy.colorBalance
         case .colorLookup: copy.colorLookSettings = copy.colorLook
+        case .cameraRaw:
+            copy.cameraRawSettings = copy.cameraRaw
+            copy.noiseSeed = copy.resolvedNoiseSeed
         case .gaussianBlur: copy.blurRadius = copy.gaussianRadius
         case .motionBlur:
             copy.motionAngle = copy.resolvedMotionAngle
@@ -596,7 +599,6 @@ final class EditorAutomation {
         case .lensEffects: var fl = copy.filterLayer; fl.lens = fl.lens ?? LensEffectSettings(); copy.filterLayerSettings = fl
         case .sharpen: var fl = copy.filterLayer; fl.sharpen = fl.resolvedSharpen; copy.filterLayerSettings = fl
         case .reduceNoise: var fl = copy.filterLayer; fl.reduceNoise = fl.resolvedReduceNoise; copy.filterLayerSettings = fl
-        case .cameraRaw: copy.cameraRawSettings = copy.cameraRaw
         case .levels, .curves, .invert, .liquify: break
         }
         return copy
@@ -627,7 +629,16 @@ final class EditorAutomation {
            value.liquifySettings?.rows == brush.rows {
             value.liquifySettings?.setBrush(brush)
         }
-        if let field = value.invalidField { throw Failure("Invalid setting for \"\(field)\".") }
+        if value.kind == .cameraRaw, value.cameraRaw.adjustsGeometry {
+            throw Failure("Invalid setting for \"cameraRawSettings.geometry\": it moves pixels, which an adjustment layer has none of.")
+        }
+        if let field = value.invalidField {
+            // Camera Raw's settings are many: which of them.
+            let inside = field == "cameraRawSettings" ? encoded(value.cameraRaw).flatMap { given in
+                encoded(value.cameraRaw.asLayer).flatMap { firstDifference(given, $0) }
+            } : nil
+            throw Failure("Invalid setting for \"\(([field] + (inside ?? [])).joined(separator: "."))\".")
+        }
         return value
     }
 
@@ -638,6 +649,17 @@ final class EditorAutomation {
             }
             return new
         }
+    }
+
+    /// The way to the first value two JSON objects don't share, nil when they are the same.
+    private static func firstDifference(_ first: Any, _ second: Any) -> [String]? {
+        guard let a = first as? [String: Any], let b = second as? [String: Any] else {
+            return (first as? NSObject)?.isEqual(second) == true ? nil : []
+        }
+        for key in a.keys.sorted() {
+            if let rest = b[key].map({ firstDifference(a[key]!, $0) }) ?? [] { return [key] + rest }
+        }
+        return nil
     }
 
     private static func decodingPath(of error: DecodingError) -> String {

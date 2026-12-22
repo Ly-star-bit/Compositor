@@ -13,10 +13,11 @@ import QuartzCore
 @MainActor final class GPUCanvasRenderer {
     static let shared: GPUCanvasRenderer? = GPUCanvasRenderer()
 
-    let device: MTLDevice
-    let queue: MTLCommandQueue
-    let context: CIContext
-    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    // Metal's and Core Image's own objects work from any thread.
+    nonisolated let device: MTLDevice
+    nonisolated let queue: MTLCommandQueue
+    nonisolated let context: CIContext
+    nonisolated let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
     private struct Key: Hashable {
         let id: ObjectIdentifier
@@ -99,7 +100,8 @@ import QuartzCore
         descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
         descriptor.storageMode = .private
         guard let texture = device.makeTexture(descriptor: descriptor), let command = queue.makeCommandBuffer() else { return nil }
-        context.render(image, to: texture, commandBuffer: command, bounds: bounds, colorSpace: DeepLayer.hdrSpace)
+        // Over whole pixels: an image that starts between two would be drawn into the texture off by that fraction.
+        context.render(image.composited(over: CIImage.clear.cropped(to: bounds)), to: texture, commandBuffer: command, bounds: bounds, colorSpace: DeepLayer.hdrSpace)
         command.commit()
         guard let read = CIImage(mtlTexture: texture, options: [.colorSpace: DeepLayer.hdrSpace]) else { return nil }
         return read.transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY)).cropped(to: extent)
@@ -138,13 +140,43 @@ import QuartzCore
         return Self.reduced(found, width: image.width, height: image.height, level: level)
     }
 
+    /// Whether `image` can be drawn at `level` without the main thread putting it into a texture first.
+    func holds(_ image: CGImage, level: Int) -> Bool { textures[Key(id: ObjectIdentifier(image), level: level)] != nil }
+
+    /// Puts `image` into the texture for `level` off the main thread, so the next frame can draw from it at once: 25 ms
+    /// for 24 megapixels.
+    func send(_ image: CGImage, level: Int) async {
+        guard !holds(image, level: level) else { return }
+        let made = await Task.detached(priority: .userInitiated) { () -> [CIImage] in
+            let format = Self.format(of: image, mask: false)
+            guard var texture = self.upload(image, mask: false) else { return [] }
+            var made = [texture]
+            for step in 0..<level {
+                guard let smaller = self.reduce(texture, from: Self.size(image.width, image.height, level: step),
+                                                to: Self.size(image.width, image.height, level: step + 1), mask: false, format: format) else { return [] }
+                made.append(smaller)
+                texture = smaller
+            }
+            return made
+        }.value
+        // The full size, zoomed out, is done with, as in `texture(_:level:)`.
+        for (step, texture) in made.enumerated() where step > 0 || level == 0 {
+            textures[Key(id: ObjectIdentifier(image), level: step)] = Entry(source: image, image: texture, used: frame, keep: keepFrames)
+        }
+    }
+
+    /// Lets go of `image`'s textures now: another has taken its place.
+    func release(_ image: CGImage) {
+        textures = textures.filter { $0.key.id != ObjectIdentifier(image) }
+    }
+
     /// The levels of `image` held as textures, for checking what the cache keeps.
     func cachedLevels(of image: CGImage) -> [Int] {
         textures.keys.filter { $0.id == ObjectIdentifier(image) }.map(\.level).sorted()
     }
 
     /// A grid `level` halvings smaller, each rounded up as `DownsampleCache` rounds them.
-    static func size(_ width: Int, _ height: Int, level: Int) -> CGSize {
+    nonisolated static func size(_ width: Int, _ height: Int, level: Int) -> CGSize {
         CGSize(width: max(1, (width + (1 << level) - 1) >> level), height: max(1, (height + (1 << level) - 1) >> level))
     }
 
@@ -263,11 +295,11 @@ import QuartzCore
 
     /// The texture an image goes up as: a mask's gray; a 16-bit layer's pixels at 16 bits; an HDR layer's as half floats,
     /// light brighter than white kept; anything else at 8 bits.
-    static func format(of image: CGImage, mask: Bool) -> MTLPixelFormat {
+    nonisolated static func format(of image: CGImage, mask: Bool) -> MTLPixelFormat {
         mask ? .r8Unorm : DeepLayer.isHDR(image) ? .rgba16Float : image.bitsPerComponent == 16 ? .rgba16Unorm : .rgba8Unorm
     }
 
-    private func texture(width: Int, height: Int, mask: Bool, format: MTLPixelFormat? = nil) -> MTLTexture? {
+    nonisolated private func texture(width: Int, height: Int, mask: Bool, format: MTLPixelFormat? = nil) -> MTLTexture? {
         guard width > 0, height > 0, width <= 16_384, height <= 16_384 else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format ?? (mask ? .r8Unorm : .rgba8Unorm),
                                                                   width: width, height: height, mipmapped: false)
@@ -276,12 +308,12 @@ import QuartzCore
         return device.makeTexture(descriptor: descriptor)
     }
 
-    private func wrap(_ texture: MTLTexture, mask: Bool) -> CIImage? {
+    nonisolated private func wrap(_ texture: MTLTexture, mask: Bool) -> CIImage? {
         CIImage(mtlTexture: texture, options: [.colorSpace: mask ? NSNull() : texture.pixelFormat == .rgba16Float ? DeepLayer.hdrSpace : space])
     }
 
     /// The image's own bytes, copied straight in: sRGB, premultiplied, top row first — or for a mask, its gray values.
-    private func upload(_ image: CGImage, mask: Bool) -> CIImage? {
+    nonisolated private func upload(_ image: CGImage, mask: Bool) -> CIImage? {
         // A 16-bit layer's pixels go up at 16 bits, an HDR layer's as half floats (light brighter than white kept), each
         // in the layout its texture reads.
         let format = Self.format(of: image, mask: mask)
@@ -294,7 +326,7 @@ import QuartzCore
         return wrap(texture, mask: mask)
     }
 
-    static func grayCopy(_ image: CGImage) throws -> CGContext {
+    nonisolated static func grayCopy(_ image: CGImage) throws -> CGContext {
         let context = try BrushRaster.context(width: image.width, height: image.height, mask: true)
         context.setFillColor(gray: 0, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: image.width, height: image.height))
@@ -329,7 +361,7 @@ import QuartzCore
     }
 
     /// `larger` (`from` in size) sharply reduced to `to`, kept as a texture of its own.
-    private func reduce(_ larger: CIImage, from: CGSize, to: CGSize, mask: Bool, format: MTLPixelFormat? = nil) -> CIImage? {
+    nonisolated private func reduce(_ larger: CIImage, from: CGSize, to: CGSize, mask: Bool, format: MTLPixelFormat? = nil) -> CIImage? {
         let w = Int(to.width), h = Int(to.height)
         let sx = to.width / from.width, sy = to.height / from.height
         let reduced = larger.clampedToExtent()
@@ -555,6 +587,24 @@ nonisolated enum GPUBlend {
 }
 
 nonisolated enum GPUAdjustment {
+    /// `body` on `image` with each highlight divided down to within white, its result multiplied back up.
+    static func dividingHighlights(of image: CIImage, _ body: (CIImage) -> CIImage?) -> CIImage? {
+        // Worked on in straight colors at full coverage, so the blend filters' compositing leaves them alone; the
+        // coverage goes back at the end.
+        let extent = image.extent
+        let straight = image.unpremultiplyingAlpha().settingAlphaOne(in: extent)
+        // Each pixel's brightest channel, at least 1: dividing by it fits a highlight within white with its hue.
+        let brightest = straight.applyingFilter("CIMaximumComponent").applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 1, y: 1, z: 1, w: 1), "inputMaxComponents": CIVector(x: 65504, y: 65504, z: 65504, w: 1)])
+        let within = straight.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: straight,
+                                                                               kCIInputImageKey: brightest])
+        guard let changed = body(within) else { return nil }
+        return changed.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: brightest])
+            .applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: CIImage.empty(),
+                                                                 kCIInputMaskImageKey: image])
+            .cropped(to: extent)
+    }
+
     /// `image` adjusted, laid out in frame pixels: `scale` frame pixels per document pixel, and `mapping` from document
     /// pixels to the frame (for Grain, whose pattern belongs to the document).
     /// `hdr`: the document has an HDR layer, so what's below may be brighter than white. Exposure then works on its full
@@ -562,33 +612,13 @@ nonisolated enum GPUAdjustment {
     /// as `LayerAdjustment.applySixteenBit` does for a merge or export.
     /// `document`: the document's size, which Vignette frames and Lens Effects measures itself by; without it, `image`'s.
     static func apply(_ adjustment: LayerAdjustment, to image: CIImage, scale: CGFloat, mapping: CGAffineTransform,
-                      hdr: Bool = false, document: CGSize? = nil, brightness: CameraRawTables.Brightness? = nil) -> CIImage? {
+                      hdr: Bool = false, document: CGSize? = nil) -> CIImage? {
         if hdr, adjustment.kind == .exposure { return exposure(adjustment.exposure, to: image) }
-        if hdr, [.levels, .hsv, .curves, .blackWhite, .colorBalance, .gradientMap, .colorLookup, .invert, .vignette, .tonalContrast,
-                 .cameraRaw].contains(adjustment.kind) {
-            // Worked on in straight colors at full coverage, so the blend filters' compositing leaves them alone; the
-            // coverage goes back at the end.
-            let extent = image.extent
-            let straight = image.unpremultiplyingAlpha().settingAlphaOne(in: extent)
-            // Each pixel's brightest channel, at least 1: dividing by it fits a highlight within white with its hue.
-            let brightest = straight.applyingFilter("CIMaximumComponent").applyingFilter("CIColorClamp", parameters: [
-                "inputMinComponents": CIVector(x: 1, y: 1, z: 1, w: 1), "inputMaxComponents": CIVector(x: 65504, y: 65504, z: 65504, w: 1)])
-            let within = straight.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: straight,
-                                                                                   kCIInputImageKey: brightest])
-            guard let changed = apply(adjustment, to: within, scale: scale, mapping: mapping, document: document, brightness: brightness)
-            else { return nil }
-            return changed.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: brightest])
-                .applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: CIImage.empty(),
-                                                                     kCIInputMaskImageKey: image])
-                .cropped(to: extent)
+        if hdr, [.levels, .hsv, .curves, .blackWhite, .colorBalance, .gradientMap, .colorLookup, .invert, .vignette, .tonalContrast]
+            .contains(adjustment.kind) {
+            return dividingHighlights(of: image) { apply(adjustment, to: $0, scale: scale, mapping: mapping, document: document) }
         }
         switch adjustment.kind {
-        case .cameraRaw:
-            // Until the whole picture is made: its color sliders alone.
-            var colors = adjustment
-            colors.cameraRaw = adjustment.cameraRaw.colorOnly
-            guard !colors.cameraRaw.settings.isIdentity, let cube = cube(for: colors, brightness: brightness) else { return image }
-            return image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": dimension, "inputCubeData": cube])
         case .levels:
             guard !adjustment.levels.isIdentity else { return image }
             // Enough entries that stepping between them stays well under one 8-bit level.
@@ -605,6 +635,16 @@ nonisolated enum GPUAdjustment {
             return image.applyingFilter("CIColorCube", parameters: [
                 "inputCubeDimension": HueSaturationFilter.dimension,
                 "inputCubeData": HueSaturationFilter.cube(adjustment.resolvedHSV),
+            ])
+        // An end moved in bends the curve too sharply for the lookup below, whose points are 8 levels apart: the canvas
+        // reads the same table, a level at a time, as export does.
+        case .curves where adjustment.curves.movesEnds:
+            let table = adjustment.curves.table
+            let rows = (0..<256).flatMap { level in (0..<3).map { table[$0 * 256 + level] } }
+            return image.applyingFilter("CIColorCurves", parameters: [
+                "inputCurvesData": rows.withUnsafeBufferPointer { Data(buffer: $0) },
+                "inputCurvesDomain": CIVector(x: 0, y: 1),
+                "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!,
             ])
         case .curves, .blackWhite, .colorBalance, .exposure, .gradientMap, .invert:
             guard let cube = cube(for: adjustment) else { return nil }
@@ -649,6 +689,9 @@ nonisolated enum GPUAdjustment {
             guard !adjustment.colorLook.isIdentity else { return image }
             guard let cube = ColorLook.cube(adjustment.colorLook) else { return nil }
             return image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": ColorLook.dimension, "inputCubeData": cube])
+        case .cameraRaw:
+            // Its own pictures stand for it on the canvas (`CameraRawCanvas`).
+            return image
         case .reduceNoise:
             return GPUReduceNoise.apply(to: image, adjustment.filterLayer.resolvedReduceNoise, scale: scale)
         case .tonalContrast:
@@ -745,15 +788,12 @@ nonisolated enum GPUAdjustment {
     /// Points per axis of the lookups for adjustments that change each color on its own, as Hue/Saturation's.
     static let dimension = 33
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var cubes: [(adjustment: LayerAdjustment, read: [Double]?, data: Data)] = []
+    nonisolated(unsafe) private static var cubes: [(adjustment: LayerAdjustment, data: Data)] = []
 
     /// A lookup for an adjustment that changes each color on its own, made by running the adjustment itself over every
     /// point of the lattice — so the GPU canvas shows what export makes, with nothing worked out twice.
-    /// `brightness`: what a Camera Raw layer's tone sliders read from the whole picture, when it's known: a lookup's
-    /// lattice has its own, which isn't the picture's.
-    static func cube(for adjustment: LayerAdjustment, brightness: CameraRawTables.Brightness? = nil) -> Data? {
-        let read = brightness.map { [$0.brightest, $0.logBrightest] }
-        if let known = lock.withLock({ cubes.first { $0.adjustment == adjustment && $0.read == read }?.data }) { return known }
+    static func cube(for adjustment: LayerAdjustment) -> Data? {
+        if let known = lock.withLock({ cubes.first { $0.adjustment == adjustment }?.data }) { return known }
         let n = dimension, width = n * n
         guard let lattice = try? BrushRaster.context(width: width, height: n, mask: false), let pixels = lattice.data else { return nil }
         let bytes = pixels.assumingMemoryBound(to: UInt8.self)
@@ -763,9 +803,7 @@ nonisolated enum GPUAdjustment {
             let i = b * lattice.bytesPerRow + (g * n + r) * 4
             bytes[i] = level(r); bytes[i + 1] = level(g); bytes[i + 2] = level(b); bytes[i + 3] = 255
         } } }
-        guard let source = lattice.makeImage(),
-              let adjusted = try? adjustment.kind == .cameraRaw
-                ? adjustment.cameraRaw.settings.apply(source, brightness: brightness) : adjustment.apply(source),
+        guard let source = lattice.makeImage(), let adjusted = try? adjustment.apply(source),
               let out = try? BrushRaster.copy(adjusted), let result = out.data else { return nil }
         let values = result.assumingMemoryBound(to: UInt8.self)
         var floats = [Float](repeating: 1, count: n * n * n * 4)
@@ -775,8 +813,8 @@ nonisolated enum GPUAdjustment {
         } } }
         let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
         lock.withLock {
-            cubes.removeAll { $0.adjustment == adjustment && $0.read == read }
-            cubes.insert((adjustment, read, data), at: 0)
+            cubes.removeAll { $0.adjustment == adjustment }
+            cubes.insert((adjustment, data), at: 0)
             if cubes.count > 16 { cubes.removeLast() }
         }
         return data
