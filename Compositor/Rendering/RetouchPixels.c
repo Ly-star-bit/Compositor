@@ -1,5 +1,6 @@
 #include "RetouchPixels.h"
 #include <math.h>
+#include <string.h>
 
 // The two depths share each loop; `TOP` is a channel's white.
 #define HIGH(NAME, TYPE, TOP) \
@@ -58,3 +59,37 @@ void NAME(TYPE *original, const TYPE *fine, const TYPE *broad, size_t rowBytes, 
 }
 SMOOTH(retouch_smooth8, uint8_t, 255.0f)
 SMOOTH(retouch_smooth16, uint16_t, 65535.0f)
+
+static inline int within(int i, int count) { return i < 0 ? 0 : i >= count ? count - 1 : i; }
+
+void mask_box_rows(const uint8_t *source, uint8_t *target, int width, int radius, int x0, int x1, int y0, int y1) {
+    const float size = radius * 2 + 1;
+    for (int y = y0; y < y1; ++y) {
+        const uint8_t *s = source + (size_t)y * width;
+        uint8_t *t = target + (size_t)y * width;
+        int32_t sum = 0;
+        for (int k = x0 - radius; k <= x0 + radius; ++k) sum += s[within(k, width)];
+        for (int x = x0; x < x1; ++x) {
+            t[x] = (uint8_t)(sum / size + 0.5f);
+            sum += s[within(x + radius + 1, width)] - s[within(x - radius, width)];
+        }
+    }
+}
+
+void mask_box_columns(const uint8_t *source, uint8_t *target, int32_t *restrict sums, int width, int height, int radius,
+                      int x0, int x1, int y0, int y1) {
+    const float size = radius * 2 + 1;
+    const int count = x1 - x0;
+    memset(sums, 0, count * sizeof(int32_t));
+    for (int k = y0 - radius; k <= y0 + radius; ++k) {
+        const uint8_t *s = source + (size_t)within(k, height) * width + x0;
+        for (int x = 0; x < count; ++x) sums[x] += s[x];
+    }
+    for (int y = y0; y < y1; ++y) {
+        uint8_t *restrict t = target + (size_t)y * width + x0;
+        const uint8_t *in = source + (size_t)within(y + radius + 1, height) * width + x0;
+        const uint8_t *out = source + (size_t)within(y - radius, height) * width + x0;
+        for (int x = 0; x < count; ++x) t[x] = (uint8_t)(int32_t)(sums[x] / size + 0.5f);
+        for (int x = 0; x < count; ++x) sums[x] += in[x] - out[x];
+    }
+}

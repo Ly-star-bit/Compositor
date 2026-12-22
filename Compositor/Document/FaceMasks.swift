@@ -47,39 +47,33 @@ nonisolated struct MaskPlane: Sendable {
     }
 
     /// Smoothed by a Gaussian of about `sigma` pixels (three box passes), so a mask's edge feathers into the skin.
+    /// Only what the mask covers is worked on, and as far round it as the blur reaches: an eye is a hundredth of a portrait.
     func blurred(sigma: Double) -> MaskPlane {
-        guard sigma >= 0.5, width > 1, height > 1 else { return self }
+        guard sigma >= 0.5, width > 1, height > 1, let covered else { return self }
         let box = (12 * sigma * sigma / 3 + 1).squareRoot()
         let radius = max(1, Int(((box - 1) / 2).rounded()))
-        var current = data
-        var scratch = [UInt8](repeating: 0, count: data.count)
-        let width = self.width, height = self.height
-        for _ in 0..<3 {
-            Self.boxPass(current, into: &scratch, width: width, height: height, radius: radius, horizontal: true)
-            Self.boxPass(scratch, into: &current, width: width, height: height, radius: radius, horizontal: false)
-        }
+        let x0 = Int32(max(0, covered.columns.lowerBound - radius * 3)), x1 = Int32(min(width, covered.columns.upperBound + radius * 3))
+        let y0 = Int32(max(0, covered.rows.lowerBound - radius * 3)), y1 = Int32(min(height, covered.rows.upperBound + radius * 3))
         var result = self
-        result.data = current
+        var scratch = [UInt8](repeating: 0, count: data.count), sums = [Int32](repeating: 0, count: Int(x1 - x0))
+        for _ in 0..<3 {
+            mask_box_rows(result.data, &scratch, Int32(width), Int32(radius), x0, x1, y0, y1)
+            mask_box_columns(scratch, &result.data, &sums, Int32(width), Int32(height), Int32(radius), x0, x1, y0, y1)
+        }
         return result
     }
 
-    private static func boxPass(_ source: [UInt8], into target: inout [UInt8], width: Int, height: Int, radius: Int, horizontal: Bool) {
-        let lines = horizontal ? height : width, length = horizontal ? width : height
-        let step = horizontal ? 1 : width, stride = horizontal ? width : 1
-        let size = Float(radius * 2 + 1)
-        source.withUnsafeBufferPointer { src in
-            target.withUnsafeMutableBufferPointer { dst in
-                for line in 0..<lines {
-                    let base = line * stride
-                    var sum: Float = 0
-                    for k in -radius...radius { sum += Float(src[base + min(length - 1, max(0, k)) * step]) }
-                    for i in 0..<length {
-                        dst[base + i * step] = UInt8(min(255, max(0, (sum / size).rounded())))
-                        let add = min(length - 1, i + radius + 1), drop = max(0, i - radius)
-                        sum += Float(src[base + add * step]) - Float(src[base + drop * step])
-                    }
-                }
+    /// The columns and rows the mask shows anything in; nil when it shows nothing.
+    private var covered: (columns: Range<Int>, rows: Range<Int>)? {
+        data.withUnsafeBufferPointer { data in
+            var left = width, right = 0, top = height, bottom = 0
+            for y in 0..<height {
+                let row = data[(y * width)..<((y + 1) * width)]
+                guard let first = row.firstIndex(where: { $0 > 0 }), let last = row.lastIndex(where: { $0 > 0 }) else { continue }
+                left = min(left, first - y * width); right = max(right, last - y * width + 1)
+                top = min(top, y); bottom = y + 1
             }
+            return right > left ? (left..<right, top..<bottom) : nil
         }
     }
 

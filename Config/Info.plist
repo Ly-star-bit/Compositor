@@ -67,8 +67,9 @@
 	<string>Compositor connects to a ComfyUI server on your network when you choose one in Settings › AI.</string>
 	<key>SUEnableInstallerLauncherService</key>
 	<true/>
+	<!-- This fork's own feed: upstream's releases would install over this build and take away what it adds. -->
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/robbietilton/Compositor/main/appcast.xml</string>
+	<string>https://raw.githubusercontent.com/Ly-star-bit/Compositor/main/appcast-zh.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>KZvD724t8QpzTR4OGrHrsCWt538TJ/g/qrTZii+o214=</string>
 	<key>SUEnableAutomaticChecks</key>

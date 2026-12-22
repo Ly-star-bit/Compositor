@@ -342,6 +342,40 @@ import Testing
         #expect(plane.blurred(sigma: 4).data.allSatisfy { $0 == 200 })
     }
 
+    /// Only the part round what a mask covers is blurred: the same bytes as blurring the whole of it, wherever it lies.
+    @Test func blurringOnlyWhatAMaskCoversChangesNothing() {
+        func whole(_ plane: MaskPlane, sigma: Double) -> [UInt8] {
+            let radius = max(1, Int((((4 * sigma * sigma + 1).squareRoot() - 1) / 2).rounded())), w = plane.width, h = plane.height
+            var data = plane.data
+            func pass(_ dx: Int, _ dy: Int) {
+                let source = data
+                for y in 0..<h {
+                    for x in 0..<w {
+                        var sum = 0
+                        for k in -radius...radius { sum += Int(source[min(h - 1, max(0, y + k * dy)) * w + min(w - 1, max(0, x + k * dx))]) }
+                        data[y * w + x] = UInt8((Double(sum) / Double(radius * 2 + 1)).rounded())
+                    }
+                }
+            }
+            for _ in 0..<3 { pass(1, 0); pass(0, 1) }
+            return data
+        }
+        var random = SystemRandomNumberGenerator()
+        for round in 0..<60 {
+            let w = Int.random(in: 2...70, using: &random), h = Int.random(in: 2...50, using: &random)
+            var plane = MaskPlane(width: w, height: h)
+            // A patch anywhere, its corner or an edge often against the picture's; every tenth mask is empty.
+            let x = Int.random(in: 0..<w, using: &random), y = Int.random(in: 0..<h, using: &random)
+            if round % 10 != 0 {
+                for j in y..<min(h, y + Int.random(in: 1...20, using: &random)) {
+                    for i in x..<min(w, x + Int.random(in: 1...20, using: &random)) { plane.data[j * w + i] = UInt8.random(in: 1...255, using: &random) }
+                }
+            }
+            let sigma = Double.random(in: 0.5...12, using: &random)
+            #expect(plane.blurred(sigma: sigma).data == whole(plane, sigma: sigma), "\(w)×\(h), a patch from \(x), \(y), sigma \(sigma)")
+        }
+    }
+
     @Test func theFullnessUnderTheEyeIsABandBelowTheLowerLidWithItsShadeUnderIt() throws {
         let set = try masks()
         // The lower lid is at 314: the band lies just under it, the shade under the band; neither on the eye or the cheek.

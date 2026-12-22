@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The update feed of this fork's builds (the Release workflow points them here), so they're never offered upstream's
+<!-- The update feed of this fork's builds (Config/Info.plist points them here), so they're never offered upstream's
      releases, which would replace them without its Chinese and retouching. Empty: updates come from GitHub Releases. -->
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
