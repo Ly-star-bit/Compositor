@@ -311,7 +311,7 @@ struct DeepLayerTests {
         let (session, url) = try await importedSession()
         defer { try? FileManager.default.removeItem(at: url) }
         let source = try #require(session.activeLayerID)
-        session.stampVisible()
+        await session.stampVisible()
         #expect(session.document?.layers.count == 2 && session.activeLayerID != source)
         let deep = try #require(session.activeLayer?.asset?.deep, "the stamp is 16-bit")
         #expect(Set(try row(deep)).count > 200, "with the layer's fine steps")

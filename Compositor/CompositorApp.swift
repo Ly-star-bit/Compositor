@@ -489,7 +489,7 @@ struct CompositorApp: App {
                         Button(session.mergeTitle) { session.mergeLayers() }
                             .configuredKeyboardShortcut("e").disabled(!session.canMergeLayers)
                         // Photoshop's ⌥⇧⌘E: everything showing as a new layer on top, the others kept.
-                        Button("Stamp Visible") { session.stampVisible() }
+                        Button("Stamp Visible") { Task { await session.stampVisible() } }
                             .configuredKeyboardShortcut("e", modifiers: [.command, .option, .shift]).disabled(!session.canStampVisible)
                         // As in the Layers panel's menu: whichever would change a selected layer, both for a mix.
                         if session.canConvertToSixteenBit || !session.canConvertToEightBit {

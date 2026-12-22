@@ -74,10 +74,22 @@ extension EditorSession {
                                   layers: subset, resolution: document.resolution)
         guard let context = try? BrushRaster.context(width: document.width, height: document.height, mask: false) else { return nil }
         drawLiveComposite(flat, in: context)
-        guard let full = context.makeImage(),
-              let trimmed = try? PixelFilter.trimmed(full, placed: canvas),
-              let thumbnail = try? PixelAdjust.thumbnail(of: trimmed.image) else { return nil }
-        return (ImportedImage(image: trimmed.image, thumbnail: thumbnail, name: name), trimmed.transform)
+        return context.makeImage().flatMap { try? Self.trimmedAsset($0, canvas: canvas, name: name, sixteenBit: false) }
+    }
+
+    /// `full`, the layers composited over the whole `canvas`, trimmed to what is there: a pixel layer's asset and where
+    /// it goes.
+    nonisolated private static func trimmedAsset(_ full: CGImage, canvas: LayerTransform, name: String,
+                                                 sixteenBit: Bool) throws -> (ImportedImage, LayerTransform) {
+        guard sixteenBit else {
+            let trimmed = try PixelFilter.trimmed(full, placed: canvas)
+            return (ImportedImage(image: trimmed.image, thumbnail: try PixelAdjust.thumbnail(of: trimmed.image), name: name), trimmed.transform)
+        }
+        guard let crop = try PixelFilter.trimCrop(try DeepLayer.dithered(full)), let cropped = full.cropping(to: crop) else {
+            return (try DeepLayer.asset(full, name: name), canvas)
+        }
+        return (try DeepLayer.asset(cropped, name: name),
+                PixelFilter.trimmedTransform(canvas, crop: crop, width: full.width, height: full.height))
     }
 
     /// Whether anything shows to stamp: a layer with pixels, visible.
@@ -92,14 +104,36 @@ extension EditorSession {
     /// it is a stack of retouching. It goes above the active layer, as Photoshop's does, and above anything showing
     /// higher up, outside any folder: under a layer that went into it, that layer would count twice. Its name begins with
     /// a mark of its own, by which the portrait retouch knows it for a photo of its own (`retouch(_:isOf:in:)`).
-    func stampVisible() {
+    /// Composited off the main thread, as an export is: a retouch's layers over a large photo take seconds, which the
+    /// window would hang for.
+    func stampVisible() async {
         commitTransform()
         endCompare()
-        guard canStampVisible, let document else { return }
-        let layers = document.layers, visible = document.effectiveVisibleIDs
-        guard let (asset, placed) = composited(layers, of: document, name: PortraitRetouchNames.stamp,
-                                               sixteenBit: layers.contains { $0.asset?.deep != nil && visible.contains($0.id) })
-        else { NSSound.beep(); return }
+        guard canStampVisible, let document, let snapshot = projectSnapshot() else { return }
+        let layers = document.layers, visible = document.effectiveVisibleIDs, active = activeLayerID
+        let sixteenBit = layers.contains { $0.asset?.deep != nil && visible.contains($0.id) }
+        let hdr = layers.contains { $0.asset?.isHDR == true }
+        let canvas = LayerTransform(origin: .zero, size: document.size), name = PortraitRetouchNames.stamp
+        isProjectBusy = true
+        let made: Result<(ImportedImage, LayerTransform), Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let rendered = try await ImageExporter.shared.render(snapshot, sixteenBit: sixteenBit, hdr: hdr).image
+                // In the layout layers are painted in, which an 8-bit export isn't quite: a stroke copies it byte for byte.
+                guard let full = sixteenBit ? rendered : try BrushRaster.copy(rendered).makeImage() else { throw ExportError.render }
+                return .success(try Self.trimmedAsset(full, canvas: canvas, name: name, sixteenBit: sixteenBit))
+            } catch { return .failure(error) }
+        }.value
+        isProjectBusy = false
+        let asset: ImportedImage, placed: LayerTransform
+        switch made {
+        case .failure(let error): brushError = error.localizedDescription; return
+        case .success(let value): (asset, placed) = value
+        }
+        // The project may have moved on in the meantime.
+        guard let current = self.document, current.id == document.id, current.layers == layers else {
+            brushError = String(localized: "The layers changed while they were being stamped. Try again.")
+            return
+        }
         var stamp = ImageLayer(asset: asset, origin: placed.origin)
         stamp.transform = placed
         // The outermost layer or folder each layer lies in.
@@ -110,7 +144,7 @@ extension EditorSession {
             return current
         }
         var under = Set(layers.filter { !$0.isGroup && visible.contains($0.id) }.map { outermost($0.id) })
-        if let active = activeLayerID { under.insert(outermost(active)) }
+        if let active { under.insert(outermost(active)) }
         // Above the topmost of those, and above what is clipped to it: a layer put between would break the stack up.
         let outer = layers.filter { $0.parentID == nil }
         var above = (outer.lastIndex { under.contains($0.id) } ?? outer.count - 1) + 1
@@ -118,7 +152,6 @@ extension EditorSession {
         var next = layers
         next.insert(stamp, at: above < outer.count ? layers.firstIndex { $0.id == outer[above].id } ?? layers.count : layers.count)
         guard (try? LayerHierarchy.validate(next.map(\.hierarchyRecord))) != nil else { NSSound.beep(); return }
-        finishOpacityEdit()
         beginEdit("Stamp Visible")
         self.document?.layers = next
         activeLayerID = stamp.id
@@ -141,12 +174,7 @@ extension EditorSession {
         let hdr = subset.contains { $0.asset?.isHDR == true }
         let context = try DeepLayer.context(width: document.width, height: document.height, hdr: hdr)
         drawLiveComposite(flat, in: context, sixteenBit: true, hdr: hdr)
-        guard var full = context.makeImage() else { throw ExportError.render }
-        var placed = canvas
-        if let crop = try PixelFilter.trimCrop(try DeepLayer.dithered(full)), let cropped = full.cropping(to: crop) {
-            placed = PixelFilter.trimmedTransform(canvas, crop: crop, width: full.width, height: full.height)
-            full = cropped
-        }
-        return (try DeepLayer.asset(full, name: name), placed)
+        guard let full = context.makeImage() else { throw ExportError.render }
+        return try Self.trimmedAsset(full, canvas: canvas, name: name, sixteenBit: true)
     }
 }

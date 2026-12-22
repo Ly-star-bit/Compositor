@@ -45,7 +45,7 @@ struct StampVisibleTests {
         let before = try await shown(session), count = session.history.undoCount
         #expect(before == [0, 255, 255, 255], "red, inverted")
         #expect(session.canStampVisible)
-        session.stampVisible()
+        await session.stampVisible()
         let layers = try #require(session.document?.layers)
         #expect(layers.map(\.id).prefix(2) == [photo, invert] && layers.count == 3, "the layers it came from are kept")
         let stamp = try #require(layers.last)
@@ -54,6 +54,8 @@ struct StampVisibleTests {
         #expect(stamp.transform == LayerTransform(origin: .zero, size: CGSize(width: 100, height: 60)))
         #expect(try pixel(try #require(stamp.asset?.image), x: 50, y: 30) == [0, 255, 255, 255])
         #expect(try await shown(session) == before, "the picture looks as it did")
+        #expect(try stamp.asset?.image.bitmapInfo == BrushRaster.context(width: 1, height: 1, mask: false).bitmapInfo,
+                "in the layout layers are painted in, for a stroke to copy byte for byte")
         #expect(session.history.undoCount == count + 1 && session.history.undoName == "Stamp Visible")
         session.undo()
         #expect(session.document?.layers.map(\.id) == [photo, invert])
@@ -68,7 +70,7 @@ struct StampVisibleTests {
         let index = try #require(session.document?.layers.firstIndex { $0.id == blue })
         session.document?.layers[index].isVisible = false
         session.selectLayer(photo)
-        session.stampVisible()
+        await session.stampVisible()
         let layers = try #require(session.document?.layers)
         #expect(layers.count == 3 && layers[0].id == photo && layers[2].id == blue, "\(layers.map(\.name))")
         #expect(try pixel(try #require(layers[1].asset?.image), x: 50, y: 30) == [255, 0, 0, 255])
@@ -76,13 +78,13 @@ struct StampVisibleTests {
     }
 
     /// From inside a folder the stamp still goes outside it, on top: a folder's mask or opacity would change it.
-    @Test func theStampGoesOutsideFolders() throws {
+    @Test func theStampGoesOutsideFolders() async throws {
         let (session, photo) = try photoSession()
         session.groupSelectedLayers()
         let folder = try #require(session.document?.layers.first { $0.isGroup }?.id)
         session.selectLayer(photo)
         #expect(session.activeLayer?.parentID == folder)
-        session.stampVisible()
+        await session.stampVisible()
         let layers = try #require(session.document?.layers)
         let stamp = try #require(layers.last)
         #expect(layers.count == 3 && stamp.id == session.activeLayerID && stamp.parentID == nil && !stamp.isGroup)
@@ -90,7 +92,7 @@ struct StampVisibleTests {
     }
 
     /// A hidden layer clipped to the top one stays with it: the stamp goes above the clipping stack, not into it.
-    @Test func theStampGoesAboveAClippingStack() throws {
+    @Test func theStampGoesAboveAClippingStack() async throws {
         let (session, photo) = try photoSession()
         session.insert(try solid(0, 1, 0, name: "Clipped"))
         let clipped = try #require(session.activeLayerID)
@@ -99,21 +101,51 @@ struct StampVisibleTests {
         let index = try #require(session.document?.layers.firstIndex { $0.id == clipped })
         session.document?.layers[index].isVisible = false
         session.selectLayer(photo)
-        session.stampVisible()
+        await session.stampVisible()
         let layers = try #require(session.document?.layers)
         #expect(layers.map(\.id).prefix(2) == [photo, clipped] && layers.count == 3)
         #expect(layers[1].maskSourceID == photo && layers[2].maskSourceID == nil)
     }
 
     /// Nothing showing: nothing to stamp.
-    @Test func nothingShowingStampsNothing() throws {
+    @Test func nothingShowingStampsNothing() async throws {
         let (session, photo) = try photoSession()
         let index = try #require(session.document?.layers.firstIndex { $0.id == photo })
         session.document?.layers[index].isVisible = false
         let count = session.history.undoCount
         #expect(!session.canStampVisible)
-        session.stampVisible()
+        await session.stampVisible()
         #expect(session.document?.layers.count == 1 && session.history.undoCount == count)
+    }
+
+    /// The picture is put together off the main thread: the window keeps answering, nothing else edits meanwhile, and a
+    /// second press adds no second stamp.
+    @Test func theWindowAnswersWhileStamping() async throws {
+        let (session, _) = try photoSession()
+        let count = session.history.undoCount, layers = try #require(session.document?.layers.count)
+        let stamping = Task { await session.stampVisible() }
+        var turns = 0
+        while !session.isProjectBusy, turns < 1000 { await Task.yield(); turns += 1 }
+        #expect(session.isProjectBusy && !session.canStampVisible && !session.canEditLayers && !session.canUndo)
+        #expect(session.document?.layers.count == layers, "nothing is added until the picture is ready")
+        await session.stampVisible()
+        await stamping.value
+        #expect(!session.isProjectBusy && session.canEditLayers && session.brushError == nil)
+        #expect(session.document?.layers.count == layers + 1 && session.history.undoCount == count + 1)
+    }
+
+    /// Layers that changed under it all the same are left as they are now, and it says so.
+    @Test func layersChangedMeanwhileAreLeftAlone() async throws {
+        let (session, photo) = try photoSession()
+        let count = session.history.undoCount
+        let stamping = Task { await session.stampVisible() }
+        var turns = 0
+        while !session.isProjectBusy, turns < 1000 { await Task.yield(); turns += 1 }
+        #expect(session.isProjectBusy)
+        session.document?.layers[0].opacity = 0.5
+        await stamping.value
+        #expect(session.document?.layers.map(\.id) == [photo] && session.document?.layers.first?.opacity == 0.5)
+        #expect(session.history.undoCount == count && !session.isProjectBusy && session.brushError != nil)
     }
 
     // MARK: A stamp and the retouch panels
@@ -156,12 +188,12 @@ struct StampVisibleTests {
 
     /// A stamp is a photo of its own and divides the retouches: the one it was stamped from lies under it and is the
     /// photo's, one made for the stamp lies above it. With a retouch's layer active, the photo is the one it lies on.
-    @Test func aStampDividesTheRetouches() throws {
+    @Test func aStampDividesTheRetouches() async throws {
         let (session, photo) = try photoSession()
         let lower = retouch(session, at: 1)
         session.selectLayer(photo)
         #expect(session.retouchPhotoLayer?.id == photo && session.autoPortraitFolder?.id == lower.folder)
-        session.stampVisible()
+        await session.stampVisible()
         let stamp = try #require(session.activeLayerID)
         #expect(session.document?.layers.map(\.id) == [photo, lower.folder, lower.part, stamp])
         #expect(session.retouchPhotoLayer?.id == stamp)
@@ -216,7 +248,7 @@ struct StampVisibleTests {
                                                          placement: placement, isLinked: false)
         session.setUpRetouchBrush(on: part, mask: true)
         #expect(session.isMaskSelected && session.tool == .brush && session.activeLayerID == part)
-        session.stampVisible()
+        await session.stampVisible()
         let stamp = try #require(session.activeLayerID)
         #expect(stamp != part && !session.isMaskSelected && session.selectedLayerIDs == [stamp] && session.canPaint)
         session.applySelection(CGPath(rect: CGRect(x: 20, y: 10, width: 30, height: 20), transform: nil), mode: .replace, name: "Select")
@@ -229,11 +261,11 @@ struct StampVisibleTests {
     }
 
     /// Hold to Compare leaves a stamp out with the retouch it covers: what shows is the photo.
-    @Test func comparingLeavesTheStampOutToo() throws {
+    @Test func comparingLeavesTheStampOutToo() async throws {
         let (session, photo) = try photoSession()
         _ = retouch(session, at: 1)
         session.selectLayer(photo)
-        session.stampVisible()
+        await session.stampVisible()
         let stamp = try #require(session.activeLayerID)
         #expect(session.canCompare)
         session.beginCompare()
