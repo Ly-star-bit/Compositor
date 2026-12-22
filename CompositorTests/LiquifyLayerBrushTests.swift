@@ -124,36 +124,186 @@ import Testing
         #expect(moved.mean > 0.3, "mean \(moved.mean)")
     }
 
-    /// What's painted on the photo under the layer afterwards is warped too.
+    /// A layer put under the liquify layer afterwards is what the next stroke works on, not the picture as it was.
     @Test func aChangeBelowIsSeenByTheNextStroke() async throws {
-        guard MetalWarp.pipelines != nil else { return }
+        guard let renderer = GPUCanvasRenderer.shared, MetalWarp.pipelines != nil else { return }
         let session = try photo(liquify: true)
-        let liquify = try #require(session.activeLayerID), photoID = try #require(session.document?.layers.first?.id)
+        let liquify = try #require(session.activeLayerID)
         stroke(session, from: CGPoint(x: 250, y: 300), to: CGPoint(x: 320, y: 300))
-        session.selectLayer(photoID)
-        session.toggleLayerVisibility(photoID)
-        let flat = try FaceLiquifyTests.photo(width: 600, height: 720)
-        session.toggleLayerVisibility(photoID)
-        session.insert(ImportedImage(image: flat, thumbnail: flat, name: "Another"))
-        let index = try #require(session.document?.layers.firstIndex { $0.id == session.activeLayerID })
-        session.document?.layers[index].transform.origin = CGPoint(x: 0, y: 200)
-        if let position = session.document?.layers.firstIndex(where: { $0.id == liquify }),
-           let layer = session.document?.layers.remove(at: position) { session.document?.layers.append(layer) }
+        let canvas = canvas(session, zoom: 1)
+        _ = try insert(session, patch(red: 1, green: 0.2, blue: 0.1), at: CGPoint(x: 220, y: 420), in: nil)
+        #expect(session.placeLayer(liquify, in: nil))
         session.selectLayer(liquify)
-        stroke(session, from: CGPoint(x: 250, y: 500), to: CGPoint(x: 320, y: 500))
-        let session2 = try #require(session.liquifySession)
-        #expect(session2.under?.manifest.layers.count == 2)
+        session.brushSettings.liquify = .push
+        session.beginBrush(at: CGPoint(x: 250, y: 480))
+        session.continueBrush(at: CGPoint(x: 320, y: 500))
+        let during = try shot(canvas, renderer)
+        session.finishBrushImmediately()
+        let apart = LiquifyLayerTests.apart(during, try shot(canvas, renderer))
+        #expect(session.brushError == nil && apart.mean < 0.1 && apart.most <= 6, "most \(apart.most), mean \(apart.mean)")
+        #expect(session.liquifySession?.under?.manifest.layers.count == 2)
     }
 
-    /// While the button is down both canvases show the warp as the finished stroke leaves it.
-    @Test func bothCanvasesShowTheStrokeAsItGoes() async throws {
+    /// Brushed layers go into the project and the recovery copy, a duplicate with a file of its own.
+    @Test func brushMovesAreSavedAndRecovered() async throws {
+        guard MetalWarp.pipelines != nil else { return }
+        let session = try photo(liquify: true)
+        stroke(session, from: CGPoint(x: 250, y: 300), to: CGPoint(x: 330, y: 320))
+        let first = try #require(session.activeLayerID)
+        session.duplicateActiveLayer()
+        let second = try #require(session.activeLayerID)
+        #expect(first != second)
+        stroke(session, from: CGPoint(x: 300, y: 420), to: CGPoint(x: 240, y: 420))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("brush.comp"), recovery = folder.appendingPathComponent("recovery")
+        let before = try await export(session)
+        let snapshot = try #require(session.projectSnapshot())
+        try await ProjectStore.shared.save(snapshot, to: url)
+        func file(_ id: UUID) -> URL { url.appendingPathComponent("images/\(id.uuidString).liquify") }
+        #expect([first, second].allSatisfy { FileManager.default.fileExists(atPath: file($0).path) })
+        let loaded = try await ProjectStore.shared.load(from: url)
+        #expect(try LiquifyLayerTests.difference(try await ImageExporter.shared.render(loaded).image, before).most == 0)
+
+        // Two recovery copies, the second after one more stroke: what didn't change is shared with the first.
+        let tab = UUID()
+        var last = before
+        do {
+            let store = RecoveryStore(folder: recovery)
+            try await store.write(snapshot, RecoveryRecord(name: "Brushed"), for: tab)
+            stroke(session, from: CGPoint(x: 200, y: 200), to: CGPoint(x: 260, y: 230))
+            last = try await export(session)
+            try await store.write(try #require(session.projectSnapshot()), RecoveryRecord(name: "Brushed"), for: tab)
+        }
+        let store = RecoveryStore(folder: recovery)
+        let found = await store.leftBehind()
+        let recovered = try await store.load(try #require(found.first))
+        #expect(try LiquifyLayerTests.difference(try await ImageExporter.shared.render(recovered).image, last).most == 0)
+        #expect(try LiquifyLayerTests.difference(last, before).most > 20)
+
+        // A field that isn't the size of its layer's grid doesn't load.
+        try LiquifyField(columns: 10, rows: 10, values: [Float](repeating: 1, count: 200)).fileData().write(to: file(first))
+        await #expect(throws: (any Error).self) { _ = try await ProjectStore.shared.load(from: url) }
+    }
+
+    /// The mouse on the canvas, not the session's methods.
+    @Test func draggingOnTheCanvasBrushesTheLayer() async throws {
+        guard MetalWarp.pipelines != nil else { return }
+        let session = try photo(liquify: true)
+        let plain = try await export(session)
+        let view = CanvasView(session: session)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 800), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.contentView = view
+        let size = try #require(session.document?.size)
+        session.viewport.resize(to: view.bounds.size, backingScale: 1, documentSize: size)
+        func event(_ type: NSEvent.EventType, _ pixel: CGPoint) throws -> NSEvent {
+            let p = session.viewport.viewPoint(from: pixel, documentSize: size)
+            return try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: p.x, y: view.bounds.height - p.y),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                clickCount: 1, pressure: 1))
+        }
+        view.mouseDown(with: try event(.leftMouseDown, CGPoint(x: 250, y: 300)))
+        #expect(session.warpStroke != nil)
+        for x in stride(from: 260, through: 330, by: 10) {
+            view.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: CGFloat(x), y: 310)))
+        }
+        view.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 330, y: 310)))
+        #expect(session.warpStroke == nil && session.brushError == nil && brush(session) != nil)
+        #expect(try LiquifyLayerTests.difference(try await export(session), plain).mean > 0.3)
+    }
+
+    /// The photo in one folder, the masked liquify layer in another, a layer between them and one above: the brush works
+    /// on what's under it, wherever that sits, and leaves what's above. A folder doesn't keep the warp to itself.
+    @Test func theBrushWorksAcrossFolders() async throws {
+        guard let renderer = GPUCanvasRenderer.shared, MetalWarp.pipelines != nil else { return }
+        let session = try photo(liquify: false)
+        let photoID = try #require(session.activeLayerID)
+        session.addGroup()
+        let lower = try #require(session.activeLayerID)
+        #expect(session.placeLayer(photoID, in: lower))
+        let between = try insert(session, patch(red: 0.1, green: 0.8, blue: 0.3), at: CGPoint(x: 210, y: 250), in: nil)
+        let flat = LiquifyLayerTests.flatSession(try await export(session))
+        let under = try await export(flat)
+        session.selectLayer(between)
+        session.addGroup()
+        let upper = try #require(session.activeLayerID)
+        #expect(session.placeLayer(upper, in: nil))
+        session.selectLayer(upper)
+        session.addAdjustment(.liquify)
+        let liquify = try #require(session.activeLayerID)
+        #expect(session.activeLayer?.parentID == upper)
+        // The mask lets the warp through on the left half only.
+        let mask = try BrushRaster.context(width: 600, height: 720, mask: true)
+        mask.setFillColor(gray: 1, alpha: 1)
+        mask.fill(CGRect(x: 0, y: 0, width: 300, height: 720))
+        let index = try #require(session.document?.layers.firstIndex { $0.id == liquify })
+        session.document?.layers[index].mask = LayerMask(asset: try LayerMask.asset(from: try #require(mask.makeImage())))
+        _ = try insert(session, patch(red: 0.2, green: 0.3, blue: 0.9), at: CGPoint(x: 40, y: 40), in: nil)
+        session.selectLayer(liquify)
+        session.blurMode = .liquify
+        session.selectTool(.blur)
+        session.brushSettings.liquify = .push
+
+        let canvas = canvas(session, zoom: 1)
+        session.beginBrush(at: CGPoint(x: 250, y: 300))
+        session.continueBrush(at: CGPoint(x: 350, y: 320))
+        let during = try shot(canvas, renderer), duringCPU = try core(canvas)
+        session.finishBrushImmediately()
+        #expect(session.brushError == nil)
+        let gpu = LiquifyLayerTests.apart(during, try shot(canvas, renderer))
+        let cpu = LiquifyLayerTests.apart(duringCPU, try core(canvas))
+        #expect(gpu.mean < 0.1 && gpu.most <= 6, "GPU most \(gpu.most), mean \(gpu.mean)")
+        #expect(cpu.mean < 0.1 && cpu.most <= 6, "CPU most \(cpu.most), mean \(cpu.mean)")
+
+        flat.selectTool(.blur)
+        flat.blurMode = .liquify
+        flat.brushSettings = session.brushSettings
+        stroke(flat, from: CGPoint(x: 250, y: 300), to: CGPoint(x: 350, y: 320))
+        let pushed = try FaceLiquifyTests.bytes(try await export(flat)), still = try FaceLiquifyTests.bytes(under)
+        let result = try FaceLiquifyTests.bytes(try await export(session))
+        var most = 0, total = 0, moved = 0
+        for y in 0..<720 {
+            for x in 0..<600 where !(40..<120).contains(x) || !(40..<120).contains(y) {
+                for byte in (y * 600 + x) * 4..<(y * 600 + x) * 4 + 4 {
+                    let apart = abs(Int(result[byte]) - Int(x < 300 ? pushed[byte] : still[byte]))
+                    most = max(most, apart)
+                    total += apart
+                    if x < 300 { moved += abs(Int(pushed[byte]) - Int(still[byte])) }
+                }
+            }
+        }
+        #expect(most <= 4 && total < moved / 20 && moved > 100_000, "most \(most), total \(total), moved \(moved)")
+    }
+
+    private func patch(red: CGFloat, green: CGFloat, blue: CGFloat) throws -> CGImage {
+        let context = try BrushRaster.context(width: 80, height: 80, mask: false)
+        context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 80, height: 80))
+        context.setFillColor(red: blue, green: red, blue: green, alpha: 1)
+        context.fillEllipse(in: CGRect(x: 15, y: 15, width: 50, height: 50))
+        return try #require(context.makeImage())
+    }
+
+    /// `image` as a layer at the top of `folder` (nil: the document), its top-left corner at `origin`.
+    private func insert(_ session: EditorSession, _ image: CGImage, at origin: CGPoint, in folder: UUID?) throws -> UUID {
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Patch"))
+        let id = try #require(session.activeLayerID)
+        #expect(session.placeLayer(id, in: folder))
+        let index = try #require(session.document?.layers.firstIndex { $0.id == id })
+        session.document?.layers[index].transform.origin = origin
+        return id
+    }
+
+    /// While the button is down both canvases show the warp as the finished stroke leaves it, the whole document in view
+    /// or a part of it.
+    @Test(arguments: [1.0, 2.0])
+    func bothCanvasesShowTheStrokeAsItGoes(zoom: CGFloat) async throws {
         guard let renderer = GPUCanvasRenderer.shared, MetalWarp.pipelines != nil else { return }
         let session = try photo(liquify: true)
         let id = try #require(session.activeLayerID)
-        session.viewport.resize(to: LiquifyLayerTests.size, backingScale: 1, documentSize: nil)
-        session.zoom(to: 1)
-        let canvas = CanvasView(session: session)
-        canvas.frame = CGRect(origin: .zero, size: LiquifyLayerTests.size)
+        let canvas = canvas(session, zoom: zoom)
         session.brushSettings.liquify = .push
         session.beginBrush(at: CGPoint(x: 250, y: 300))
         session.continueBrush(at: CGPoint(x: 330, y: 320))
@@ -165,6 +315,14 @@ import Testing
         let gpu = LiquifyLayerTests.apart(during, after), cpu = LiquifyLayerTests.apart(duringCPU, afterCPU)
         #expect(gpu.mean < 0.1 && gpu.most <= 6, "GPU most \(gpu.most), mean \(gpu.mean)")
         #expect(cpu.mean < 0.1 && cpu.most <= 6, "CPU most \(cpu.most), mean \(cpu.mean)")
+    }
+
+    private func canvas(_ session: EditorSession, zoom: CGFloat) -> CanvasView {
+        session.viewport.resize(to: LiquifyLayerTests.size, backingScale: 1, documentSize: nil)
+        session.zoom(to: zoom)
+        let canvas = CanvasView(session: session)
+        canvas.frame = CGRect(origin: .zero, size: LiquifyLayerTests.size)
+        return canvas
     }
 
     private func shot(_ canvas: CanvasView, _ renderer: GPUCanvasRenderer) throws -> [UInt8] {
