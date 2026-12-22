@@ -838,7 +838,7 @@ final class EditorSession {
         return layer.transform
     }
     /// Whether transforming places only the active layer's mask (an unlinked mask selected in the Layers panel).
-    var transformTargetsMask: Bool { transformEdit.map(\.mask) ?? (isMaskSelected && activeLayer.flatMap { selectedMask(for: $0)?.isLinked } == false) }
+    var transformTargetsMask: Bool { transformPhase.isActive ? transformPhase.placesMask : (isMaskSelected && activeLayer.flatMap { selectedMask(for: $0)?.isLinked } == false) }
     /// Where `layer`'s transform handles sit: the pending edit's draft — the layer's or its mask's — else the layer.
     func editedTransform(for layer: ImageLayer) -> LayerTransform {
         if transformEdit?.layerID == layer.id { return transformEdit!.draft }
@@ -953,7 +953,7 @@ final class EditorSession {
         _ = showsBusy
         return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && !transformPhase.isActive && !showsConversionSheet
     }
-    var canUndo: Bool { transformEdit?.history.isEmpty == false || (canUseHistory && (history.canUndo || gradientEdit != nil)) }
+    var canUndo: Bool { transformPhase.canStepBack || (canUseHistory && (history.canUndo || gradientEdit != nil)) }
     var canRedo: Bool { canUseHistory && history.canRedo }
 
     func undo() {

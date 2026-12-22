@@ -33,12 +33,12 @@ struct ToolRailTests {
         #expect(size(2).width == 92)
         #expect(size(2).height < size(1).height * 0.75)
         // The rail chooses its columns by these, without measuring.
-        #expect(size(1).height == ToolRailLayout.height(tools: tools.count, columns: 1))
-        #expect(size(2).height == ToolRailLayout.height(tools: tools.count, columns: 2))
+        #expect(size(1).height == ToolRailLayout.height(tools: ToolRailItem.all.count, columns: 1))
+        #expect(size(2).height == ToolRailLayout.height(tools: ToolRailItem.all.count, columns: 2))
     }
 
     @Test func theRailTakesASecondColumnOnlyWhenOneDoesNotFit() {
-        let needed = ToolRailLayout.height(tools: tools.count, columns: 1)
+        let needed = ToolRailLayout.height(tools: ToolRailItem.all.count, columns: 1)
         let host = NSHostingView(rootView: HStack(spacing: 0) { ToolRail(session: EditorSession()); Color.clear })
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: needed), styleMask: [.borderless],
                               backing: .buffered, defer: false)

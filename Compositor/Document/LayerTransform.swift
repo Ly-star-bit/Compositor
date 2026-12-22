@@ -196,11 +196,25 @@ struct TransformPhase: Equatable {
     let isPersistent: Bool
     /// Has corners moved freely (see `TransformEdit.corners`).
     let isDistorted: Bool
+    /// Has an adjustment of its own for Undo to take back (see `TransformEdit.history`).
+    let canStepBack: Bool
+    /// Moves selected pixels rather than a layer.
+    let isFloating: Bool
+    /// Has Warp's mesh over it.
+    let hasMesh: Bool
+    /// Places the layer's mask alone (see `TransformEdit.mask`).
+    let placesMask: Bool
+    let layerID: UUID?
 
     init(_ edit: TransformEdit?) {
         isActive = edit != nil
         isPersistent = edit?.persistent == true
         isDistorted = edit?.corners != nil
+        canStepBack = edit?.history.isEmpty == false
+        isFloating = edit?.floating != nil
+        hasMesh = edit?.mesh != nil
+        placesMask = edit?.mask == true
+        layerID = edit?.layerID
     }
 }
 

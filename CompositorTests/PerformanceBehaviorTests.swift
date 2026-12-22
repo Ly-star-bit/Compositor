@@ -139,7 +139,9 @@ struct PerformanceBehaviorTests {
         #expect(session.transformPhase.isActive && session.transformPhase.isPersistent && !session.canEditLayers)
         // A step of a drag tells the menus nothing.
         var told = false
-        withObservationTracking { _ = session.canEditLayers; _ = session.canUndo; _ = session.canTransformSelection } onChange: { told = true }
+        withObservationTracking {
+            _ = session.canEditLayers; _ = session.canUndo; _ = session.canTransformSelection
+        } onChange: { told = true }
         var draft = try #require(session.transformEdit?.draft)
         draft.origin.x += 5
         session.previewTransform(draft)
@@ -214,18 +216,50 @@ struct PerformanceBehaviorTests {
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil) }
         settle()
-        let x = try #require(field(host) { $0.stringValue == "222" })
+        // X is the reference point's place: the middle of a layer 40 pixels wide.
+        let x = try #require(field(host) { $0.stringValue == "242" })
         #expect(window.makeFirstResponder(x))
         settle()
         let editor = try #require(x.currentEditor() as? NSTextView)
         editor.selectAll(nil)
-        editor.insertText("240", replacementRange: editor.selectedRange())
+        editor.insertText("260", replacementRange: editor.selectedRange())
         settle()
         session.selectLayer(ids[0])
         settle()
         #expect(session.document?.layers[1].transform.origin.x == 240, "what was typed was applied to its own layer")
         #expect(session.document?.layers[0].transform.origin.x == 111)
-        #expect(field(host) { $0.stringValue == "111" } != nil)
+        #expect(field(host) { $0.stringValue == "131" } != nil)
+    }
+
+    /// Every state the menu bar reads: none follows a transform's drag from one step to the next, or the whole menu bar
+    /// would be brought up to date at each.
+    @Test func noMenuFollowsEachStepOfADrag() throws {
+        let session = try session(layers: 2)
+        session.beginTransform(persistent: true)
+        session.recordTransformStep()
+        let reads: [(String, (EditorSession) -> Void)] = [
+            ("canAdjustColors", { _ = $0.canAdjustColors }), ("canAlignLayers", { _ = $0.canAlignLayers }), ("canBuildPortraitRetouch", { _ = $0.canBuildPortraitRetouch }),
+            ("canClearGuides", { _ = $0.canClearGuides }), ("canContentAwareFill", { _ = $0.canContentAwareFill }), ("canConvertToEightBit", { _ = $0.canConvertToEightBit }),
+            ("canConvertToSixteenBit", { _ = $0.canConvertToSixteenBit }), ("canCopyLayer", { _ = $0.canCopyLayer }), ("canCopyMerged", { _ = $0.canCopyMerged }),
+            ("canCopyPixels", { _ = $0.canCopyPixels }), ("canDistributeLayers", { _ = $0.canDistributeLayers }), ("canEditLayers", { _ = $0.canEditLayers }),
+            ("canEditPixels", { _ = $0.canEditPixels }), ("canEditSelection", { _ = $0.canEditSelection }), ("canInvert", { _ = $0.canInvert }),
+            ("canMergeLayers", { _ = $0.canMergeLayers }), ("canModifySelection", { _ = $0.canModifySelection }), ("canPaste", { _ = $0.canPaste }),
+            ("canPasteImageAsNewCanvas", { _ = $0.canPasteImageAsNewCanvas }), ("canRedo", { _ = $0.canRedo }), ("canRedoFilterChange", { _ = $0.canRedoFilterChange }),
+            ("canRedoHueSaturationChange", { _ = $0.canRedoHueSaturationChange }), ("canRepeatLastFilter", { _ = $0.canRepeatLastFilter }), ("canRestoreLiquify", { _ = $0.canRestoreLiquify }),
+            ("canSelectColorRange", { _ = $0.canSelectColorRange }), ("canSelectSubject", { _ = $0.canSelectSubject }), ("canStampVisible", { _ = $0.canStampVisible }),
+            ("canStartWarp", { _ = $0.canStartWarp }), ("canThawLiquify", { _ = $0.canThawLiquify }), ("canToggleCanvasOnly", { _ = $0.canToggleCanvasOnly }),
+            ("canToggleSelectedClipping", { _ = $0.canToggleSelectedClipping }), ("canTransform", { _ = $0.canTransform }), ("canTransformSelection", { _ = $0.canTransformSelection }),
+            ("canUndo", { _ = $0.canUndo }), ("canUndoFilterChange", { _ = $0.canUndoFilterChange }), ("canUndoHueSaturationChange", { _ = $0.canUndoHueSaturationChange }),
+            ("canUngroupLayers", { _ = $0.canUngroupLayers }), ("canvasOnly", { _ = $0.canvasOnly }),
+            ("canBeginFilter", { _ = $0.canBeginFilter(.gaussianBlur) }), ("retouchPhotoLayer", { _ = $0.retouchPhotoLayer })
+        ]
+        var told: [String] = []
+        for (name, read) in reads { withObservationTracking { read(session) } onChange: { MainActor.assumeIsolated { told.append(name) } } }
+        var draft = try #require(session.transformEdit?.draft)
+        draft.origin.x += 5
+        session.previewTransform(draft)
+        #expect(told == [])
+        #expect(session.canUndo, "the step recorded can be taken back")
     }
 
     // MARK: Copy

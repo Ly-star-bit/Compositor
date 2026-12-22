@@ -59,7 +59,7 @@ struct CompositorApp: App {
                             }
                         }
                             .configuredKeyboardShortcut("z", modifiers: [.command, .shift])
-                    } else if session.transformEdit?.persistent == true {
+                    } else if session.transformPhase.isPersistent {
                         // With the transform box up, Undo takes back its last adjustment (`EditorSession.undo`), as
                         // Photoshop's does, and a Move bar field being typed in undoes its typing; the document's own
                         // history waits for Return or Escape.
@@ -453,7 +453,7 @@ struct CompositorApp: App {
                     Button(session.canTransformSelection ? "Free Transform Selection" : "Free Transform") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)
                     // Photoshop's Edit › Transform › Warp: the mesh over the selected pixels, or the layer.
-                    Button(session.transformEdit?.floating != nil || session.canTransformSelection ? "Warp Selection" : "Warp Layer") {
+                    Button(session.transformPhase.isFloating || session.canTransformSelection ? "Warp Selection" : "Warp Layer") {
                         session.beginWarp()
                     }
                     .disabled(!session.canStartWarp)

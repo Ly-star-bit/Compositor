@@ -392,9 +392,10 @@ extension EditorSession {
     var canStartWarp: Bool {
         guard !transformsAsGroup, !transformTargetsMask, let layer = activeLayer, layer.asset != nil,
               layer.gifAnimation == nil, layer.movie == nil else { return false }
-        guard let edit = transformEdit else { return canTransform || canTransformSelection }
+        let phase = transformPhase
+        guard phase.isActive else { return canTransform || canTransformSelection }
         // Selected pixels being transformed (⌘T with a selection) take the mesh too, as Photoshop's Warp does.
-        return edit.layerID == layer.id && edit.corners == nil && edit.mesh == nil
+        return phase.layerID == layer.id && !phase.isDistorted && !phase.hasMesh
     }
 
     /// Warp: with a selection, its pixels are lifted as ⌘T lifts them and the mesh goes over them; without one, over the
