@@ -67,6 +67,9 @@ nonisolated enum RimLighting {
     private static let cache = MaskCache()
     private final class MaskCache: @unchecked Sendable {
         private let lock = NSLock()
+        /// Held while a mask is made: asked for the same image meanwhile, the second waits for it rather than looking for the
+        /// subject all over again.
+        private let making = NSLock()
         /// The image the mask is for, held so another can't take its place in memory and be mistaken for it.
         private var key: CGImage?
         private var value: CGImage?
@@ -74,11 +77,14 @@ nonisolated enum RimLighting {
             lock.lock(); defer { lock.unlock() }
             return key === image && value != nil
         }
+        private func kept(for image: CGImage) -> CGImage? {
+            lock.lock(); defer { lock.unlock() }
+            return key === image ? value : nil
+        }
         func mask(for image: CGImage, make: () throws -> CGImage) throws -> CGImage {
-            lock.lock()
-            let hit = key === image ? value : nil
-            lock.unlock()
-            if let hit { return hit }
+            if let hit = kept(for: image) { return hit }
+            making.lock(); defer { making.unlock() }
+            if let hit = kept(for: image) { return hit }
             let made = try make()
             lock.lock(); key = image; value = made; lock.unlock()
             return made

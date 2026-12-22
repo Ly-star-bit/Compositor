@@ -14,6 +14,7 @@ struct EditorCanvas: NSViewRepresentable {
         _ = session.guideDrag
         _ = session.document?.guides
         _ = session.moviePreview
+        _ = session.filterEdit?.relightLamp // and the marker of the lamp Lighting Effects' panel has chosen
         view.synchronizeDisplay()
         view.window?.isDocumentEdited = session.isModified
     }
@@ -121,8 +122,7 @@ final class CanvasView: NSView {
     private var placingOnCanvas: Bool {
         guard let edit = session.filterEdit else { return false }
         switch edit.kind {
-        case .volumetricLight: return session.colorPicker == nil
-        case .relight: return true
+        case .volumetricLight, .relight: return session.colorPicker == nil
         case .rgbSplit: return edit.settings.rgbSplitRadial
         case .progressiveBlur: return true
         default: return false
@@ -2263,7 +2263,8 @@ final class CanvasView: NSView {
         }
         // Lighting Effects' lamps: a click on a lamp's marker picks it, as the panel's Light Source menu does, and drags
         // it from where it stands; a click elsewhere on the picture moves the lamp the panel has chosen to that point.
-        if let edit = session.filterEdit, edit.kind == .relight, !spaceHeld, let document = session.document {
+        // With the color picker open, a click samples the lamp's color, as above.
+        if let edit = session.filterEdit, edit.kind == .relight, session.colorPicker == nil, !spaceHeld, let document = session.document {
             let lamps = edit.settings.relight.lamps
             let centers = lamps.map { lamp in
                 lamp.position.map { session.viewport.viewPoint(from: $0, documentSize: document.size) }

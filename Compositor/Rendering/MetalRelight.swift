@@ -25,7 +25,7 @@ nonisolated final class MetalRelight: @unchecked Sendable {
         /// where none of it reaches in w.
         var tints: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero)
         /// Where each input's texels sit against the output's: two inputs to a vector.
-        var offsets: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero, .zero)
+        var offsets: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
         /// How much of the depth's slopes and of the rounding's go into the surface.
         var depthGain: Float = 1
         var roundGain: Float = 1
@@ -44,15 +44,17 @@ nonisolated final class MetalRelight: @unchecked Sendable {
     }
 
     struct ShadowParameters {
-        /// The lamp over the grid: x and y in its places, rows running down; z, its height there in places. Then the
-        /// output's first place, rows running down.
-        var lamp: SIMD4<Float> = .zero
+        /// The lamps over the grid, up to three: x and y in its places, rows running down; z, its height there in places.
+        /// Then the output's first place, rows running down.
+        var lamps: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero)
         var origin: SIMD4<Float> = .zero
         /// How tall Depth makes what casts shadows against the fields' own heights, and the grid's longer side in places.
         var gain: Float = 1
         var side: Float = 1
-        /// The lamp's size, as how wide its shadow's soft edge spreads for each place of distance.
+        /// The lamps' size, as how wide a shadow's soft edge spreads for each place of distance.
         var size: Float = 0.05
+        /// How many lamps are in use, 1–3.
+        var lampCount: Int32 = 1
     }
 
     private init() throws {
@@ -69,18 +71,24 @@ nonisolated final class MetalRelight: @unchecked Sendable {
         Double(Relighting.nearHeight) + lamp.height / 100 * Double(Relighting.farHeight - Relighting.nearHeight)
     }
 
-    /// How much of the lamp each place of a grid sees, 1 all of it, over `fields` (the grid's own size: how tall what
-    /// casts shadows stands in its red, in longer sides): from each place toward the lamp at `light` (a unit point, rows
-    /// running down), whatever stands above the ray to it shades it, softly by the lamp's size. Worked out over the
-    /// whole small grid in one piece, so no tile of it is cut off from what shades it.
-    static func visibility(of fields: CIImage, light: CGPoint, lamp: RelightLamp, settings: RelightSettings) throws -> CIImage {
+    /// How much of each lamp each place of a grid sees, 1 all of it, the first in red, the second in green, the third in
+    /// blue, over `fields` (the grid's own size: how tall what casts shadows stands in its red, in longer sides): from
+    /// each place toward the lamp at its place in `lights` (unit points, rows running down), whatever stands above the ray
+    /// to it shades it, softly by the lamp's size. Worked out over the whole small grid in one piece, so no tile of it is
+    /// cut off from what shades it.
+    static func visibility(of fields: CIImage, lights: [CGPoint], settings: RelightSettings) throws -> CIImage {
         guard shared != nil else { throw ExportError.render }
         let grid = fields.extent
         var parameters = ShadowParameters()
         let side = Float(max(grid.width, grid.height))
         parameters.side = side
-        let across = Float(light.x * grid.width), down = Float(light.y * grid.height), up = Float(lampHeight(lamp)) * side
-        parameters.lamp = SIMD4(across, down, up, 0)
+        var rows = [SIMD4<Float>](repeating: .zero, count: RelightSettings.maximumLamps)
+        let lit = Array(zip(settings.lamps, lights).prefix(rows.count))
+        for (index, (lamp, light)) in lit.enumerated() {
+            rows[index] = SIMD4(Float(light.x * grid.width), Float(light.y * grid.height), Float(lampHeight(lamp)) * side, 0)
+        }
+        parameters.lamps = (rows[0], rows[1], rows[2])
+        parameters.lampCount = Int32(lit.count)
         parameters.gain = Float(settings.depth / 50)
         // A lamp that wraps its light far round is a broad one, and its shadows' edges are soft.
         parameters.size = Float(0.02 + 0.1 * settings.softness / 100)
@@ -90,11 +98,11 @@ nonisolated final class MetalRelight: @unchecked Sendable {
     }
 
     /// `image` lit as `settings` say, where `coverage` (its red, 0–1) lets it, over the surface `slopes` gives: rows
-    /// running down, the depth's slopes in red and green, the rounding's in blue and alpha. `visibilities` is, per lamp,
-    /// how much of it each place sees; `fields`' green how much the broad light is raised or lowered to even it out,
+    /// running down, the depth's slopes in red and green, the rounding's in blue and alpha. `visibility` is how
+    /// much of each lamp each place sees, a lamp to a channel; `fields`' green how much the broad light is raised or lowered to even it out,
     /// `surroundings` the colors round the subject there, and `skin`'s red where the faces' skin is; `lights` are the
     /// lamps' places in the image's own coordinates (Core Image's, y up).
-    static func lit(_ image: CIImage, coverage: CIImage, slopes: CIImage, visibilities: [CIImage], fields: CIImage, surroundings: CIImage,
+    static func lit(_ image: CIImage, coverage: CIImage, slopes: CIImage, visibility: CIImage, fields: CIImage, surroundings: CIImage,
                     skin: CIImage, settings: RelightSettings, lights: [CGPoint]) throws -> CIImage {
         guard shared != nil else { throw ExportError.render }
         let lamps = settings.lamps
@@ -131,11 +139,8 @@ nonisolated final class MetalRelight: @unchecked Sendable {
         parameters.lights = (lightRows[0], lightRows[1], lightRows[2])
         parameters.colors = (colorRows[0], colorRows[1], colorRows[2])
         parameters.tints = (tintRows[0], tintRows[1], tintRows[2])
-        let first = visibilities.first ?? CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: image.extent)
-        let second = visibilities.count > 1 ? visibilities[1] : first
-        let third = visibilities.count > 2 ? visibilities[2] : first
         return try RelightKernel.apply(withExtent: image.extent,
-                                       inputs: [image, coverage, slopes, first, fields, surroundings, skin, second, third],
+                                       inputs: [image, coverage, slopes, visibility, fields, surroundings, skin],
                                        arguments: ["parameters": withUnsafeBytes(of: parameters) { Data($0) }])
     }
 
@@ -148,7 +153,7 @@ struct Parameters {
     float4 lights[3];
     float4 colors[3];
     float4 tints[3];
-    float4 offsets[5];
+    float4 offsets[4];
     float depthGain;
     float roundGain;
     float wrap;
@@ -161,11 +166,12 @@ struct Parameters {
 };
 
 struct ShadowParameters {
-    float4 lamp;
+    float4 lamps[3];
     float4 origin;
     float gain;
     float side;
     float size;
+    int lampCount;
 };
 
 float4 texel(texture2d<float, access::read> t, int2 at) {
@@ -187,7 +193,7 @@ float heightAt(texture2d<float, access::read> t, float2 at) {
     return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
 }
 
-// From each place toward the lamp: wherever what stands there rises above the ray to the lamp, it is in shadow; where
+// From each place toward each lamp: wherever what stands there rises above the ray to the lamp, it is in shadow; where
 // the ray passes just over it, partly, by how near against how far the lamp's light has come (its size).
 kernel void relightShadow(texture2d<float, access::read> fields [[texture(0)]],
                           texture2d<float, access::write> result [[texture(1)]],
@@ -195,22 +201,25 @@ kernel void relightShadow(texture2d<float, access::read> fields [[texture(0)]],
                           uint2 pixel [[thread_position_in_grid]]) {
     if (pixel.x >= result.get_width() || pixel.y >= result.get_height()) return;
     float2 here = float2(pixel) + 0.5 + p.origin.xy;
-    float2 toward = p.lamp.xy - here;
-    float distance = length(toward);
-    float h0 = heightAt(fields, here) * p.gain * p.side, top = p.lamp.z;
-    float seen = 1.0;
-    if (distance > 1.0 && top > h0) {
-        float run = length(float3(toward, top - h0));
-        for (int i = 1; i <= 48; i++) {
-            float t = float(i) / 48.0;
-            float there = heightAt(fields, here + toward * t) * p.gain * p.side;
-            float ray = h0 + t * (top - h0);
-            // Against how wide the lamp looks from that far: open ground keeps all of it, however near the lamp.
-            seen = min(seen, (ray - there) / max(1e-3, t * run * p.size) + 0.5);
+    float h0 = heightAt(fields, here) * p.gain * p.side;
+    float3 all = float3(1.0);
+    for (int lamp = 0; lamp < p.lampCount; lamp++) {
+        float2 toward = p.lamps[lamp].xy - here;
+        float distance = length(toward), top = p.lamps[lamp].z;
+        float seen = 1.0;
+        if (distance > 1.0 && top > h0) {
+            float run = length(float3(toward, top - h0));
+            for (int i = 1; i <= 48; i++) {
+                float t = float(i) / 48.0;
+                float there = heightAt(fields, here + toward * t) * p.gain * p.side;
+                float ray = h0 + t * (top - h0);
+                // Against how wide the lamp looks from that far: open ground keeps all of it, however near the lamp.
+                seen = min(seen, (ray - there) / max(1e-3, t * run * p.size) + 0.5);
+            }
         }
+        all[lamp] = clamp(seen, 0.0, 1.0);
     }
-    float v = clamp(seen, 0.0, 1.0);
-    result.write(float4(v, v, v, 1.0), pixel);
+    result.write(float4(all, 1.0), pixel);
 }
 
 kernel void relight(texture2d<float, access::read> image [[texture(0)]],
@@ -220,9 +229,7 @@ kernel void relight(texture2d<float, access::read> image [[texture(0)]],
                     texture2d<float, access::read> fields [[texture(4)]],
                     texture2d<float, access::read> surroundings [[texture(5)]],
                     texture2d<float, access::read> skinMask [[texture(6)]],
-                    texture2d<float, access::read> visibility2 [[texture(7)]],
-                    texture2d<float, access::read> visibility3 [[texture(8)]],
-                    texture2d<float, access::write> result [[texture(9)]],
+                    texture2d<float, access::write> result [[texture(7)]],
                     constant Parameters &p [[buffer(0)]],
                     uint2 pixel [[thread_position_in_grid]]) {
     if (pixel.x >= result.get_width() || pixel.y >= result.get_height()) return;
@@ -244,12 +251,16 @@ kernel void relight(texture2d<float, access::read> image [[texture(0)]],
     float level = max(0.02, dot(around, float3(0.2126, 0.7152, 0.0722)));
     float3 fill = mix(float3(1.0), around / level, 0.5);
     float onSkin = p.skin > 0 ? clamp(texel(skinMask, here + offsetOf(p, 6)).r, 0.0, 1.0) : 0.0;
+    // How much of each lamp is seen from here, a lamp to a channel.
+    float3 seenFromHere = clamp(texel(visibility, here + offsetOf(p, 3)).rgb, 0.0, 1.0);
     // Every lamp at once: what faces each gains, what turns away loses, and what its light falls on takes its hue.
     float3 gain = float3(1.0), lampTint = float3(1.0), sheenLight = float3(0.0);
-    float loss = 0.0, edge = 0.0;
+    float loss = 0.0, edge = 0.0, darkest = 0.0;
     float px = float(pixel.x) + 0.5, py = float(pixel.y) + 0.5;
     for (int i = 0; i < p.lampCount; i++) {
         float4 lamp = p.lights[i], lampColor = p.colors[i], lampTintRow = p.tints[i];
+        // With neither strength nor shadows it lights nothing, skin included.
+        if (lampColor.w <= 0.0 && lampTintRow.w <= 0.0) continue;
         // From this pixel toward the lamp: x right, y up, z toward the camera, in pixels; the lamp stands lamp.z longer
         // sides in front of the picture, which is that times the picture's longer side.
         float3 toward = float3(lamp.x - px, py - lamp.y, lamp.z * p.side);
@@ -257,10 +268,7 @@ kernel void relight(texture2d<float, access::read> image [[texture(0)]],
         float3 ray = toward / range;
         float lit = clamp((dot(normal, ray) + p.wrap) / (1.0 + p.wrap), 0.0, 1.0);
         // Where something stands between it and the lamp, the lamp's light is taken, as much as Cast Shadows says.
-        float seen = 1.0;
-        if (i == 0) seen = clamp(texel(visibility, here + offsetOf(p, 3)).r, 0.0, 1.0);
-        else if (i == 1) seen = clamp(texel(visibility2, here + offsetOf(p, 7)).r, 0.0, 1.0);
-        else seen = clamp(texel(visibility3, here + offsetOf(p, 8)).r, 0.0, 1.0);
+        float seen = seenFromHere[i];
         lit *= 1.0 - p.cast * (1.0 - seen);
         // Against a surface facing the camera, which keeps its brightness: what turns toward the lamp gains and what
         // turns away loses, down to 1 - shadow where none reaches. With distance across the picture that change fades,
@@ -273,6 +281,7 @@ kernel void relight(texture2d<float, access::read> image [[texture(0)]],
         float difference = (lit - flat) * reach;
         gain += max(difference, 0.0) * lampColor.rgb;
         loss += min(difference, 0.0) * lampTintRow.w / max(flat, 0.05);
+        darkest = max(darkest, lampTintRow.w);
         // The lamp's own color where its light falls: what faces it takes the lamp's hue, more the more light reaches
         // it, at the brightness the light gave (the hue's channels sum as white's). White leaves colors as they were.
         lampTint *= mix(float3(1.0), lampTintRow.rgb, clamp(lit * reach, 0.0, 1.0) * lampColor.w);
@@ -283,11 +292,15 @@ kernel void relight(texture2d<float, access::read> image [[texture(0)]],
             edge += exp(-pow((lit - flat * 0.6) / 0.18, 2.0)) * p.skin * onSkin * 0.5 * reach;
         }
     }
+    // Turned away from several lamps, a place is as dark as the darkest of their shadows and no darker: added up, they
+    // would take more light than there is.
+    loss = max(loss, -darkest);
     // Below white, the gain is taken where white is endlessly far (b / (1 - b)), so a bright cheek nears white without
-    // reaching it and keeps its texture; light already brighter than white is multiplied as it is.
+    // reaching it and keeps its texture; light already brighter than white, or a color past sRGB's (below 0), is
+    // multiplied as it is.
     float3 below = clamp(base, 0.0, 0.999);
     float3 far = below / (1.0 - below) * gain;
-    float3 relit = select(far / (1.0 + far), base * gain, base >= 1.0);
+    float3 relit = select(far / (1.0 + far), base * gain, base >= 1.0 || base < 0.0);
     relit = relit * (1.0 + loss) + base * (-loss) * p.ambient * 0.4 * fill;
     relit *= lampTint;
     // Skin answers the light as skin does: a sheen where the lamps glance off it toward the camera, and a warm edge
@@ -310,20 +323,19 @@ final class RelightKernel: CIImageProcessorKernel {
 
     override class func process(with inputs: [CIImageProcessorInput]?, arguments: [String: Any]?,
                                 output: CIImageProcessorOutput) throws {
-        guard let inputs, inputs.count == 9, let destination = output.metalTexture,
+        guard let inputs, inputs.count == 7, let destination = output.metalTexture,
               let command = output.metalCommandBuffer, let gpu = MetalRelight.shared,
               let data = arguments?["parameters"] as? Data, data.count >= MemoryLayout<MetalRelight.Parameters>.size,
               let encoder = command.makeComputeCommandEncoder() else { throw ExportError.render }
         var parameters = data.withUnsafeBytes { $0.loadUnaligned(as: MetalRelight.Parameters.self) }
         // Core Image hands over textures with their first row at the top of their region.
-        var offsets = [Float](repeating: 0, count: 20)
+        var offsets = [Float](repeating: 0, count: 16)
         for (index, input) in inputs.enumerated() {
             offsets[index * 2] = Float(output.region.minX - input.region.minX)
             offsets[index * 2 + 1] = Float(input.region.maxY - output.region.maxY)
         }
         parameters.offsets = (SIMD4(offsets[0], offsets[1], offsets[2], offsets[3]), SIMD4(offsets[4], offsets[5], offsets[6], offsets[7]),
-                              SIMD4(offsets[8], offsets[9], offsets[10], offsets[11]), SIMD4(offsets[12], offsets[13], offsets[14], offsets[15]),
-                              SIMD4(offsets[16], offsets[17], offsets[18], offsets[19]))
+                              SIMD4(offsets[8], offsets[9], offsets[10], offsets[11]), SIMD4(offsets[12], offsets[13], offsets[14], offsets[15]))
         // The lamps into this output's pixels, rows running down.
         var lampRows = [parameters.lights.0, parameters.lights.1, parameters.lights.2]
         for index in 0..<3 {

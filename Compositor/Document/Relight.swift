@@ -65,6 +65,17 @@ nonisolated struct RelightSettings: Equatable, Sendable {
         return lamp
     }
 
+    /// Stands every lamp in `area`, as the panel opens: the first above and to the left, each other one in the corner
+    /// farthest from those before it. Where they stood was on the picture lit last.
+    mutating func place(in area: CGRect) {
+        var places: [CGPoint] = []
+        for index in lamps.indices {
+            places.append(index == 0 ? CGPoint(x: area.minX + area.width * Relighting.defaultLight.x, y: area.minY + area.height * Relighting.defaultLight.y)
+                          : Relighting.corner(of: area, awayFrom: places))
+            lamps[index].position = places[index]
+        }
+    }
+
     /// How far round the form the light wraps before it gives way to shadow, 0–100.
     var softness: Double = 40
     /// How much the photo's depth shapes the light, 0–100: noses, brows and folds.
@@ -101,7 +112,7 @@ nonisolated struct RelightSettings: Equatable, Sendable {
 
     var normalized: Self {
         var result = self
-        result.lamps = Array(lamps.prefix(Self.maximumLamps)).map(\.normalized)
+        result.lamps = lamps.isEmpty ? [RelightLamp()] : lamps.prefix(Self.maximumLamps).map(\.normalized)
         result.softness = ImageAdjustmentPixels.clamp(softness, 0...100, 40)
         result.depth = ImageAdjustmentPixels.clamp(depth, 0...100, 60)
         result.roundness = ImageAdjustmentPixels.clamp(roundness, 0...100, 60)
@@ -229,6 +240,23 @@ nonisolated enum Relighting {
     /// little over 40 degrees above the picture, so the side toward it lights and the far side shades.
     static let startReach: CGFloat = 0.42
 
+    /// The box the lamps start in, and the panel's Direction turns them round: what shows on a `canvas` of a layer placed
+    /// by `transform`, or the whole canvas when none of it does.
+    static func area(of transform: LayerTransform, on canvas: CGSize) -> CGRect {
+        let canvas = CGRect(origin: .zero, size: canvas)
+        let shown = CGRect(origin: transform.origin, size: transform.size).intersection(canvas)
+        return shown.isNull || shown.isEmpty ? canvas : shown
+    }
+
+    /// Where a lamp joining those at `lamps` starts in `area`: the corner farthest from them all, so no two start on top
+    /// of each other; the upper right with none there yet.
+    static func corner(of area: CGRect, awayFrom lamps: [CGPoint]) -> CGPoint {
+        let corners = [CGPoint(x: 0.85, y: 0.15), CGPoint(x: 0.85, y: 0.85), CGPoint(x: 0.15, y: 0.85), CGPoint(x: 0.15, y: 0.15)]
+            .map { CGPoint(x: area.minX + area.width * $0.x, y: area.minY + area.height * $0.y) }
+        func room(_ corner: CGPoint) -> CGFloat { lamps.map { hypot($0.x - corner.x, $0.y - corner.y) }.min() ?? 0 }
+        return lamps.isEmpty ? corners[0] : corners.max { room($0) < room($1) } ?? corners[0]
+    }
+
     /// Where a lamp starts for a subject spanning `subject`, a unit rect of the picture (rows running down), in an
     /// image `width` × `height`: up and to its left at 45°, `startReach` of the longer side from its middle (further
     /// for a subject larger than that), kept inside the picture. `subject` nil: `defaultLight`.
@@ -240,6 +268,22 @@ nonisolated enum Relighting {
         let reach = max(startReach, span * 0.85) / CGFloat(2).squareRoot()
         let light = CGPoint(x: subject.midX - reach / across, y: subject.midY - reach / along)
         return CGPoint(x: min(0.97, max(0.03, light.x)), y: min(0.97, max(0.03, light.y)))
+    }
+
+    /// Where a lamp starts beside the subject in `mask`, found in an image `width` × `height` that `mapping` places on the
+    /// canvas: above and to the left of it as it is seen there, however the layer is turned or mirrored, a little inside `area`.
+    /// Nil when nothing in the mask is lit.
+    static func startingPlace(beside mask: CGImage, width: Int, height: Int, mapping: CGAffineTransform, in area: CGRect) -> CGPoint? {
+        guard let bounds = subjectBounds(of: mask) else { return nil }
+        let picture = CGRect(x: 0, y: 0, width: width, height: height).applying(mapping)
+        let subject = bounds.applying(CGAffineTransform(scaleX: CGFloat(width), y: CGFloat(height))).applying(mapping)
+        guard picture.width > 0, picture.height > 0 else { return nil }
+        let unit = CGRect(x: (subject.minX - picture.minX) / picture.width, y: (subject.minY - picture.minY) / picture.height,
+                          width: subject.width / picture.width, height: subject.height / picture.height)
+        let light = startingLight(subject: unit, width: Int(picture.width.rounded(.up)), height: Int(picture.height.rounded(.up)))
+        let inside = area.insetBy(dx: area.width * 0.03, dy: area.height * 0.03)
+        return CGPoint(x: min(inside.maxX, max(inside.minX, picture.minX + light.x * picture.width)),
+                       y: min(inside.maxY, max(inside.minY, picture.minY + light.y * picture.height)))
     }
 
     /// Where the subject in `mask` stands: its bounding box as a unit rect of the picture (across, rows running down);
@@ -746,14 +790,10 @@ nonisolated enum Relighting {
         let unitLights = lamps.indices.map { $0 < lights.count ? lights[$0] : defaultLight }
         // Which places each lamp reaches, worked out on the grid: nothing is in shadow when nothing casts one.
         let casts = settings.castShadows > 0 && shape.hasDepth && settings.depth > 0
-        var visibilities: [CIImage] = []
-        for index in lamps.indices {
-            visibilities.append(casts ? spread(try MetalRelight.visibility(of: grids.fields, light: unitLights[index], lamp: lamps[index],
-                                                                           settings: settings)) : everywhere)
-        }
+        let visibility = casts ? spread(try MetalRelight.visibility(of: grids.fields, lights: unitLights, settings: settings)) : everywhere
         // Where the lamps stand in the image's own coordinates, rows running up as Core Image's do.
         let at = unitLights.map { CGPoint(x: extent.minX + $0.x * extent.width, y: extent.maxY - $0.y * extent.height) }
-        return try MetalRelight.lit(image, coverage: coverage ?? everywhere, slopes: spread(grids.slopes), visibilities: visibilities,
+        return try MetalRelight.lit(image, coverage: coverage ?? everywhere, slopes: spread(grids.slopes), visibility: visibility,
                                     fields: spread(evening ?? grids.fields), surroundings: spread(grids.surroundings), skin: skin ?? nowhere,
                                     settings: settings, lights: at).cropped(to: extent)
     }

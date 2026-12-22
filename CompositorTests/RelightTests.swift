@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CoreImage
 import Foundation
@@ -245,6 +246,41 @@ struct RelightTests {
         #expect(channel(2, 0.68) > channel(0, 0.68) + 3, "right flank, facing the cool lamp: red \(channel(0, 0.68)), blue \(channel(2, 0.68))")
     }
 
+    /// Where no lamp reaches, the picture darkens to what the darkest lamp's Shadows says and no further: three lamps on
+    /// one side don't add their shadows up past black.
+    @Test func lampsTogetherDarkenNoFurtherThanTheDarkestOne() throws {
+        let shape = dome()
+        var three = settings(strength: 0, shadows: 100)
+        three.lamps = [three.lamps[0], three.lamps[0], three.lamps[0]]
+        for index in three.lamps.indices { three.lamps[index].id = UUID() }
+        let lit = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: three, lights: [fromLeft, fromLeft, fromLeft]))
+        let plain = try levels(gray())
+        let floor = (plain.min() ?? 0) * Float(1 - Relighting.fullShadow)
+        #expect((lit.min() ?? 0) > floor - 1.5, "darkest \(lit.min() ?? 0), Shadows 100 leaves \(floor)")
+        #expect(mean(lit, x: 0.68, y: 0.45) < mean(plain, x: 0.68, y: 0.45) - 30, "still in shadow")
+    }
+
+    /// A lamp with neither Strength nor Shadows lights nothing, skin included: adding one leaves the picture as it was.
+    @Test func aLampTurnedAllTheWayDownChangesNothing() throws {
+        let shape = dome(), skin = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
+        var one = settings()
+        one.skin = 100
+        var two = one
+        two.lamps.append(RelightLamp(height: 0, falloff: 0, strength: 0, shadows: 0))
+        let alone = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: one, lights: [fromLeft], skin: skin))
+        let both = try levels(Relighting.lit(gray(), coverage: nil, shape: shape, settings: two, lights: [fromLeft, fromRight], skin: skin))
+        let most = zip(alone, both).map { abs($0 - $1) }.max() ?? 0
+        #expect(most < 1, "differs by up to \(most)")
+    }
+
+    /// There is always a lamp, as the panel and the light itself count on.
+    @Test func settingsKeepAtLeastOneLamp() {
+        var none = RelightSettings()
+        none.lamps = []
+        none.flatten = 50
+        #expect(none.normalized.lamps.count == 1)
+    }
+
     /// Up to three lamps light at once; a fourth is dropped, and a new one starts across from the last in a cool color
     /// with no place yet.
     @Test func settingsKeepUpToThreeLampsAndAddThemCool() {
@@ -359,6 +395,13 @@ struct RelightTests {
         empty.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
         let emptyMask = try #require(empty.makeImage())
         #expect(Relighting.subjectBounds(of: emptyMask) == nil)
+        // Of a layer ten times the mask, reaching past a 400 × 300 canvas on every side, with the subject's middle on it:
+        // the lamp starts on the canvas, not up and to the left of it where the layer goes on.
+        let canvas = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let mapping = CGAffineTransform(a: 10, b: 0, c: 0, d: 10, tx: -150, ty: -50)
+        let place = try #require(Relighting.startingPlace(beside: mask, width: width, height: height, mapping: mapping, in: canvas))
+        #expect(canvas.insetBy(dx: 8, dy: 8).contains(place), "\(place)")
+        #expect(Relighting.startingPlace(beside: emptyMask, width: 8, height: 8, mapping: .identity, in: canvas) == nil)
     }
 
     /// The presets are looks the sliders start from: each is already normalized, keeps the lamp where it stands, and reads
@@ -540,6 +583,119 @@ struct RelightTests {
         #expect(session.filterEdit == nil && session.history.undoCount == steps + 1, "nothing to apply, no step")
     }
 
+    /// A canvas the figure's size with the figure on it, for opening the panel on.
+    @MainActor private func figureSession() throws -> EditorSession {
+        let session = EditorSession()
+        session.createDocument(width: 600, height: 400)
+        let image = try figure()
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Figure"))
+        return session
+    }
+
+    /// Waits for the lamp to be moved from where the panel first put it to beside the subject.
+    @MainActor private func placed(_ edit: FilterEdit, from first: CGPoint?) async throws -> CGPoint {
+        for _ in 0..<1500 where edit.settings.relight.position == first { try await Task.sleep(for: .milliseconds(20)) }
+        let position = try #require(edit.settings.relight.position)
+        #expect(position != first, "the subject was found")
+        return position
+    }
+
+    /// The lamps kept from the last time stood on another picture: opened again, every one of them stands on this one,
+    /// apart from the others, where it can be seen and picked up.
+    @MainActor @Test func everyLampStartsOnThePictureThePanelOpensOn() async throws {
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
+        let session = try figureSession()
+        session.filterSettings.relight.lamps = [RelightLamp(position: CGPoint(x: 5000, y: 4000)),
+                                                RelightLamp(position: CGPoint(x: 5600, y: 300)), RelightLamp(position: nil)]
+        session.beginFilter(.relight)
+        let lamps = try #require(session.filterEdit).settings.relight.lamps
+        let places = lamps.compactMap(\.position)
+        #expect(lamps.count == 3 && places.count == 3)
+        #expect(places.allSatisfy { CGRect(x: 0, y: 0, width: 600, height: 400).contains($0) }, "on the canvas: \(places)")
+        for (index, place) in places.enumerated() {
+            for other in places[(index + 1)...] { #expect(hypot(place.x - other.x, place.y - other.y) > 100, "apart: \(places)") }
+        }
+        try await close(session)
+    }
+
+    /// Above and to the left of the subject as it's seen, on a mirrored layer too, whose own left is the canvas's right.
+    @MainActor @Test func theLampStartsToTheLeftOfAMirroredSubject() async throws {
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
+        let session = try figureSession()
+        let index = try #require(session.document?.layers.firstIndex { $0.id == session.activeLayerID })
+        session.document?.layers[index].transform.flipX = true
+        session.beginFilter(.relight)
+        let edit = try #require(session.filterEdit)
+        let position = try await placed(edit, from: edit.settings.relight.position)
+        #expect(position.x < 300 && position.y < 200, "up and to the left of the figure in the middle: \(position)")
+        try await close(session)
+    }
+
+    /// A slider moved while the subject is still being found is undone as that slider alone: the lamp stays beside the
+    /// subject, rather than going back to where it stood before.
+    @MainActor @Test func undoingASliderLeavesTheLampBesideTheSubject() async throws {
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
+        let session = try figureSession()
+        session.beginFilter(.relight)
+        let edit = try #require(session.filterEdit)
+        let first = edit.settings.relight.position, strength = edit.settings.relight.strength
+        var changed = edit.settings
+        changed.relight.strength = 20
+        session.updateFilter(changed, preview: true)
+        let position = try await placed(edit, from: first)
+        session.undoFilterChange()
+        #expect(edit.settings.relight.strength == strength)
+        #expect(edit.settings.relight.position == position, "\(String(describing: edit.settings.relight.position)), was \(position)")
+        try await close(session)
+    }
+
+    /// While the first preview waits for the depth model, finding the subject moves the lamp and draws nothing: the preview
+    /// would guess at the depth, and then jump. A lamp placed by hand in the meantime stays where it is.
+    @MainActor @Test func theLampSettlesWithoutDrawingWhileTheDepthIsAwaited() async throws {
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
+        let session = try figureSession()
+        session.beginFilter(.relight)
+        let edit = try #require(session.filterEdit), first = try #require(edit.settings.relight.position)
+        edit.previewTask?.cancel(); edit.previewTask = nil; edit.pending = nil
+        edit.waitsForDepth = true
+        let beside = CGPoint(x: 120, y: 70)
+        session.settleRelightLight(in: edit, from: first, to: beside)
+        #expect(edit.settings.relight.position == beside)
+        #expect(edit.previewTask == nil && edit.pending == nil, "nothing drawn yet")
+        session.settleRelightLight(in: edit, from: first, to: CGPoint(x: 300, y: 200))
+        #expect(edit.settings.relight.position == beside, "moved already")
+        try await close(session)
+    }
+
+    /// Asked for the same picture from two places at once, as the preview and the lamp's first place do, the subject is
+    /// looked for once and both get that mask.
+    @Test func theSubjectIsLookedForOnceForTwoAtATime() async throws {
+        let image = try figure()
+        let masks = await withTaskGroup(of: CGImage?.self) { group in
+            for _ in 0..<2 { group.addTask { try? RimLighting.subject(image) } }
+            return await group.reduce(into: [CGImage?]()) { $0.append($1) }
+        }
+        let first = try #require(masks[0]), second = try #require(masks[1])
+        #expect(first === second)
+    }
+
+    /// A color past sRGB's, as an HDR layer holds one, keeps its component below 0 where the light falls and where it
+    /// doesn't, rather than being pulled in to sRGB.
+    @Test func aColorPastSRGBKeepsItsHue() throws {
+        let extent = CGRect(x: 0, y: 0, width: side, height: side)
+        let vivid = CIImage(color: CIColor(red: -0.2, green: 0.7, blue: 0.2, colorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB)!)!)
+            .cropped(to: extent)
+        let lit = try Relighting.lit(vivid, coverage: nil, shape: dome(), settings: settings(), light: fromLeft)
+        var pixels = [Float](repeating: 0, count: side * side * 4)
+        DeepLayer.ciContext.render(lit, toBitmap: &pixels, rowBytes: side * 16, bounds: extent, format: .RGBAf, colorSpace: nil)
+        let reds = stride(from: 0, to: pixels.count, by: 4).map { pixels[$0] }
+        #expect((reds.max() ?? 0) < -0.02, "red between \(reds.min() ?? 0) and \(reds.max() ?? 0)")
+    }
+
     /// Through the Filter menu's own path, on a drawn figure: its outline alone rounds it (Depth 0, so it's the same
     /// whether the depth model has been downloaded or not), so a lamp at its left brightens its left edge, darkens its
     /// right, and leaves the backdrop alone.
@@ -582,5 +738,90 @@ struct RelightTests {
         #expect(CanvasView.relightLamp(at: CGPoint(x: 40, y: 75), lamps: lamps) == 0)
         #expect(CanvasView.relightLamp(at: CGPoint(x: 40, y: 77), lamps: lamps) == nil)
         #expect(CanvasView.relightLamp(at: CGPoint(x: 200, y: 60), lamps: lamps) == nil)
+    }
+}
+
+/// Closes the panel, and waits for its look for the depth model to be over: left going, it would find the real address
+/// back once the test had ended, and download the model.
+@MainActor private func close(_ session: EditorSession) async throws {
+    session.cancelFilter()
+    while session.preparingDepth { try await Task.sleep(for: .milliseconds(20)) }
+}
+
+/// Lighting Effects' lamps pressed and dragged on the canvas, with the panel open.
+@MainActor struct RelightCanvasTests {
+    private let spots = [CGPoint(x: 100, y: 80), CGPoint(x: 300, y: 220)]
+
+    /// A 400 × 300 canvas with a gray layer over it and the panel open with two lamps, at `spots`.
+    private func makeCanvas() throws -> (EditorSession, CanvasView, NSWindow) {
+        let session = EditorSession()
+        session.createDocument(width: 400, height: 300)
+        let context = try BrushRaster.context(width: 400, height: 300, mask: false)
+        context.setFillColor(CGColor(srgbRed: 0.2, green: 0.6, blue: 0.4, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+        let image = try #require(context.makeImage())
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Gray"))
+        let view = CanvasView(session: session)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.contentView = view
+        session.viewport.resize(to: view.bounds.size, backingScale: 1, documentSize: try #require(session.document?.size))
+        session.beginFilter(.relight)
+        var settings = try #require(session.filterEdit).settings
+        settings.relight.lamps = spots.map { RelightLamp(position: $0) }
+        session.updateFilter(settings, preview: false)
+        view.synchronizeDisplay()
+        return (session, view, window)
+    }
+
+    private func press(_ session: EditorSession, _ view: CanvasView, in window: NSWindow, from start: CGPoint, to end: CGPoint? = nil) throws {
+        let size = try #require(session.document?.size)
+        func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
+            let spot = session.viewport.viewPoint(from: point, documentSize: size)
+            return try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: spot.x, y: view.bounds.height - spot.y),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        view.mouseDown(with: try event(.leftMouseDown, at: start))
+        if let end { view.mouseDragged(with: try event(.leftMouseDragged, at: end)) }
+        view.mouseUp(with: try event(.leftMouseUp, at: end ?? start))
+    }
+
+    private func near(_ a: CGPoint?, _ b: CGPoint) -> Bool { a.map { abs($0.x - b.x) < 0.5 && abs($0.y - b.y) < 0.5 } ?? false }
+
+    /// A press on a lamp's marker picks that lamp up where it stands, and a drag moves it by as much as the pointer; a
+    /// press away from every marker brings the chosen lamp there.
+    @Test func aPressPicksUpTheLampUnderItOrBringsTheChosenOne() async throws {
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
+        let (session, view, window) = try makeCanvas()
+        let edit = try #require(session.filterEdit)
+        let scale = session.viewport.pointsPerPixel
+        // A little off the marker's middle, within its reach.
+        let grab = CGPoint(x: spots[1].x + 5 / scale, y: spots[1].y)
+        try press(session, view, in: window, from: grab)
+        #expect(edit.relightLamp == 1 && near(edit.settings.relight.lamps[1].position, spots[1]), "picked, not moved")
+        try press(session, view, in: window, from: grab, to: CGPoint(x: grab.x - 60, y: grab.y - 40))
+        #expect(near(edit.settings.relight.lamps[1].position, CGPoint(x: spots[1].x - 60, y: spots[1].y - 40)))
+        try press(session, view, in: window, from: CGPoint(x: 200, y: 40))
+        #expect(near(edit.settings.relight.lamps[1].position, CGPoint(x: 200, y: 40)), "the chosen lamp comes to the press")
+        #expect(near(edit.settings.relight.lamps[0].position, spots[0]), "the other stays")
+        try await close(session)
+    }
+
+    /// With a lamp's color picker open, a press on the canvas samples the light's color from the picture, as it does for
+    /// every other color, and leaves the lamps where they stand.
+    @Test func aPressSamplesTheColorWhileTheColorPickerIsOpen() async throws {
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
+        let (session, view, window) = try makeCanvas()
+        let edit = try #require(session.filterEdit)
+        session.openRelightColorPicker(index: 0)
+        #expect(session.colorPicker != nil)
+        try press(session, view, in: window, from: CGPoint(x: 200, y: 150))
+        #expect(edit.settings.relight.lamps.map(\.position) == spots, "\(edit.settings.relight.lamps.map(\.position))")
+        let color = try #require(session.colorPicker?.color)
+        #expect(abs(color.red - 0.2) < 0.02 && abs(color.green - 0.6) < 0.02 && abs(color.blue - 0.4) < 0.02, "sampled \(color)")
+        try await close(session)
     }
 }

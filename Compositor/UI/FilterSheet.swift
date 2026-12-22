@@ -465,7 +465,7 @@ struct FilterSheet: View {
             Text("Light Source").fixedSize()
                 .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
                 .frame(width: labelWidth, alignment: .leading)
-            Picker("Light Source", selection: Binding<Int>(get: { selected }, set: { edit?.relightLamp = $0 })) {
+            Picker("Light Source", selection: Binding<Int>(get: { selected }, set: { session.selectRelightLight($0) })) {
                 ForEach(Array(lamps.enumerated()), id: \.element.id) { index, _ in
                     Text("Light \(index + 1)").tag(index)
                 }
@@ -474,7 +474,7 @@ struct FilterSheet: View {
             if lamps.count > 1 {
                 Button {
                     if case .relightLight = session.colorPicker?.target { session.closeColorPicker(commit: true) }
-                    update { $0.relight.lamps.remove(at: selected) }
+                    update { $0.relight.lamps.removeAll { $0.id == lamp.id } }
                     edit?.relightLamp = max(0, min(selected, lamps.count - 2))
                 } label: { Image(systemName: "minus.circle") }
                 .buttonStyle(.borderless)
@@ -484,21 +484,7 @@ struct FilterSheet: View {
                 Button {
                     if case .relightLight = session.colorPicker?.target { session.closeColorPicker(commit: true) }
                     var fresh = settings.relight.nextLamp
-                    // In the corner of the visible part farthest from the lamps already there, so no two start on
-                    // top of each other; the first goes to the upper right.
-                    if let area = relightArea {
-                        let corners = [CGPoint(x: 0.85, y: 0.15), CGPoint(x: 0.85, y: 0.85),
-                                       CGPoint(x: 0.15, y: 0.85), CGPoint(x: 0.15, y: 0.15)].map {
-                            CGPoint(x: area.minX + area.width * $0.x, y: area.minY + area.height * $0.y)
-                        }
-                        let placed = lamps.compactMap(\.position)
-                        fresh.position = placed.isEmpty ? corners[0] : corners.max { first, second in
-                            let far = { (corner: CGPoint) in
-                                placed.map { hypot($0.x - corner.x, $0.y - corner.y) }.min() ?? 0
-                            }
-                            return far(first) < far(second)
-                        }
-                    }
+                    fresh.position = relightArea.map { Relighting.corner(of: $0, awayFrom: lamps.compactMap(\.position)) }
                     update { $0.relight.lamps.append(fresh) }
                     edit?.relightLamp = lamps.count
                 } label: { Image(systemName: "plus.circle") }
@@ -570,9 +556,7 @@ struct FilterSheet: View {
     private var relightArea: CGRect? {
         guard let edit, let document = session.document,
               let layer = document.layers.first(where: { $0.id == edit.layerID }) else { return nil }
-        let shown = CGRect(origin: layer.transform.origin, size: layer.transform.size)
-            .intersection(CGRect(origin: .zero, size: document.size))
-        return shown.isNull || shown.isEmpty ? CGRect(origin: .zero, size: document.size) : shown
+        return Relighting.area(of: layer.transform, on: document.size)
     }
 
     /// Lighting Effects' direction: an angle and field that turn the lamp round the middle of the layer's visible part,

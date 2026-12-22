@@ -977,14 +977,10 @@ extension EditorSession {
                 settings.volumetric.center = VolumetricLighting.brightestPoint(in: image)
                     .applying(BrushRaster.pixelToDocument(layer.transform, width: image.width, height: image.height))
             }
-            // Lighting Effects' lamp starts above and to the left of the layer's visible part, where a light from the
-            // upper left would stand.
-            if kind == .relight, !repeating {
-                let shown = CGRect(origin: layer.transform.origin, size: layer.transform.size)
-                    .intersection(CGRect(origin: .zero, size: document.size))
-                let area = shown.isNull || shown.isEmpty ? CGRect(origin: .zero, size: document.size) : shown
-                settings.relight.position = CGPoint(x: area.minX + area.width * 0.15, y: area.minY + area.height * 0.15)
-            }
+            // Lighting Effects' lamps start on the layer's visible part, the first above and to the left, where a light from
+            // the upper left would stand.
+            let relightArea = Relighting.area(of: layer.transform, on: document.size)
+            if kind == .relight, !repeating { settings.relight.place(in: relightArea) }
             // Detailed Shape left on from before: its model loaded again, if it was downloaded; never fetched here.
             if kind == .relight, settings.relight.detailedShape, NormalModel.isDownloaded, !NormalModel.isReady {
                 Task { await prepareShapeModel() }
@@ -1009,25 +1005,19 @@ extension EditorSession {
             edit.repeating = repeating
             filterEdit = edit
             measureCurvesHistogram(edit)
-            // Lighting Effects' lamp starts above and to the left of the layer's visible part, and moves above and to
-            // the left of the subject once the preview has found one, so the light falls across it rather than beside
-            // it. The first place stands until then, and without a subject.
-            if kind == .relight, !repeating, let fallback = settings.relight.position {
-                let source = edit.previewSource, mapping = edit.previewMapping
-                let width = source.width, height = source.height
+            // The first lamp moves above and to the left of the subject once one has been found, so the light falls across
+            // it rather than beside it. Its first place stands until then, and without a subject. Looked for in the pixels
+            // the preview is made from, so the two share one search.
+            if kind == .relight, !repeating, let first = settings.relight.position {
+                let source = edit.hdrPreviewSource ?? edit.previewSource, mapping = edit.previewMapping
                 Task { [weak self, weak edit] in
-                    let mask = await Task.detached(priority: .userInitiated) { try? RimLighting.subject(source) }.value
-                    guard let self, let edit, self.filterEdit === edit, !edit.committing, !edit.repeating,
-                          let mask, let bounds = Relighting.subjectBounds(of: mask) else { return }
-                    let unit = Relighting.startingLight(subject: bounds, width: width, height: height)
-                    let point = CGPoint(x: unit.x * CGFloat(width), y: unit.y * CGFloat(height)).applying(mapping)
-                    // Only while the lamp still stands where the panel put it: a drag, or a chosen place, keeps its own.
-                    guard edit.settings.relight.position == fallback else { return }
-                    var updated = edit.settings
-                    updated.relight.position = point
-                    edit.restoringSettings = true
-                    self.updateFilter(updated, preview: edit.preview)
-                    edit.restoringSettings = false
+                    let place = await Task.detached(priority: .userInitiated) {
+                        (try? RimLighting.subject(source)).flatMap {
+                            Relighting.startingPlace(beside: $0, width: source.width, height: source.height, mapping: mapping, in: relightArea)
+                        }
+                    }.value
+                    guard let self, let edit, let place else { return }
+                    self.settleRelightLight(in: edit, from: first, to: place)
                 }
             }
             // Volumetric Light's and Lighting Effects' depth model, downloaded the first time: the first preview waits for it,
@@ -1111,7 +1101,6 @@ extension EditorSession {
         updateFilter(settings, preview: edit.preview)
     }
 
-    /// Lighting Effects' lamp, clicked or dragged on the canvas (document coordinates), where it stands on the picture.
     /// Lighting Effects' Detailed Shape turned on: its model (`NormalModel`) fetched the first time and loaded, then the
     /// preview drawn again with it. Fetching it is only ever asked for by turning Detailed Shape on.
     func prepareShapeModel() async {
@@ -1123,6 +1112,31 @@ extension EditorSession {
         updateFilter(edit.settings, preview: edit.preview)
     }
 
+    /// Lighting Effects' first lamp moved from `first`, where the panel put it, to `place`, beside the subject found since;
+    /// one dragged or placed in the meantime stays. It isn't a step of the panel's undo, and undoing a step taken before
+    /// it leaves the lamp here.
+    func settleRelightLight(in edit: FilterEdit, from first: CGPoint, to place: CGPoint) {
+        guard filterEdit === edit, !edit.committing, edit.settings.relight.position == first else { return }
+        func settled(_ settings: FilterSettings) -> FilterSettings {
+            var settings = settings
+            if settings.relight.position == first { settings.relight.position = place }
+            return settings
+        }
+        edit.settingsPast = edit.settingsPast.map(settled)
+        edit.settingsFuture = edit.settingsFuture.map(settled)
+        // While the first preview waits for the depth model, only the marker moves: that preview draws with the lamp here.
+        if edit.waitsForDepth {
+            edit.settings = settled(edit.settings)
+            brushRevision += 1
+            return
+        }
+        edit.restoringSettings = true
+        updateFilter(settled(edit.settings), preview: edit.preview)
+        edit.restoringSettings = false
+    }
+
+    /// One of Lighting Effects' lamps, clicked or dragged on the canvas (document coordinates), where it stands on the
+    /// picture.
     func moveRelightLight(to point: CGPoint, lamp index: Int = 0) {
         guard let edit = filterEdit, edit.kind == .relight, !edit.committing,
               edit.settings.relight.lamps.indices.contains(index) else { return }
