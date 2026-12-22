@@ -47,6 +47,8 @@ final class DocumentHistory {
     var redoName: String { future.last?.name ?? "" }
     var isModified: Bool { revision != savedRevision }
     var undoCount: Int { past.count }
+    /// Whether an edit has begun and not ended: a slider being dragged, say, already shows in the document.
+    var isEditing: Bool { depth > 0 }
     func markSaved() { savedRevision = revision }
     /// The document as it stands, for a save that captures it now and finishes later.
     var currentRevision: UUID { revision }

@@ -24,7 +24,16 @@ nonisolated enum PSDDocumentBuilder {
         var conversions: [PSDConversion] = []
         var layers: [ImageLayer] = []
         let canvas = CGSize(width: document.width, height: document.height)
-        for record in document.layers {
+        for var record in document.layers {
+            // Further out than a layer can be: where it's just as far from showing.
+            let far = CGRect(x: -1_000_000, y: -1_000_000, width: 2_000_000, height: 2_000_000)
+            if record.bounds.origin.x < far.minX || record.bounds.origin.x > far.maxX
+                || record.bounds.origin.y < far.minY || record.bounds.origin.y > far.maxY {
+                record.bounds.origin = CGPoint(x: min(far.maxX, max(far.minX, record.bounds.origin.x)),
+                                               y: min(far.maxY, max(far.minY, record.bounds.origin.y)))
+                conversions.append(PSDConversion(layerName: record.name,
+                                                 message: String(localized: "This layer lies too far outside the canvas, so it was brought closer. It still doesn’t show.")))
+            }
             if record.croppedToCanvas {
                 conversions.append(PSDConversion(layerName: record.name,
                                                  message: String(localized: "Cropped to the canvas so the file fits in memory. Pixels outside the canvas weren't imported.")))
@@ -65,8 +74,8 @@ nonisolated enum PSDDocumentBuilder {
             }
             if record.kind == .adjustment {
                 if record.adjustment == nil {
-                    notes.append(String(localized: "This adjustment type isn’t supported and was skipped."))
-                } else {
+                    notes.append(record.adjustmentNote ?? String(localized: "This adjustment type isn’t supported and was skipped."))
+                } else if record.adjustment?.kind != .invert {
                     notes.append(String(localized: "Adjustment parameters may not match Photoshop exactly."))
                 }
             }

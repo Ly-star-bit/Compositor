@@ -203,7 +203,7 @@ nonisolated enum PSDReader {
         try cursor.skip(ranges)
         let nameCount = Int(try cursor.u8())
         let nameBytes = try cursor.bytes(nameCount)
-        layer.name = String(bytes: nameBytes, encoding: .macOSRoman) ?? String(bytes: nameBytes, encoding: .isoLatin1) ?? "Layer"
+        layer.name = String(bytes: nameBytes, encoding: .macOSRoman) ?? String(bytes: nameBytes, encoding: .isoLatin1) ?? String(localized: "Layer")
         let namePad = (4 - ((nameCount + 1) % 4)) % 4
         try cursor.skip(namePad)
         while cursor.offset + 12 <= extraEnd {
@@ -382,8 +382,9 @@ nonisolated enum PSDReader {
             }
             let isGroup = layer.section == 1 || layer.section == 2
             let id = isGroup ? (groups.popLast() ?? UUID()) : UUID()
-            var record = PSDRecord(id: id, name: layer.name.isEmpty ? "Layer" : layer.name)
-            record.parentID = groups.last
+            var record = PSDRecord(id: id, name: ProjectManifest.layerName(layer.name))
+            // Folders nested deeper than a project's can be come in side by side in the deepest one that fits.
+            record.parentID = groups.prefix(60).last
             record.isGroup = isGroup
             record.isVisible = !layer.hidden
             record.blendKey = isGroup && (layer.blendKey == "pass" || layer.blendKey == "norm") ? "pass" : layer.blendKey
@@ -416,13 +417,23 @@ nonisolated enum PSDReader {
                 record.kind = .vector
                 remaining = max(0, remaining - raster.image.width * raster.image.height)
             }
-            record.mask = layer.maskFromRender ? nil : layer.maskImage
+            if !isGroup, let settings = PSDAdjustments.parse(layer.extra) {
+                record.adjustment = settings.adjustment
+                record.adjustmentNote = settings.note
+            }
+            // A vector mask comes as the pixels Photoshop made of it too: all an adjustment has to show one with.
+            let takesMask = !layer.maskFromRender || record.adjustment != nil
+            record.mask = takesMask ? layer.maskImage : nil
             record.maskBounds = CGRect(x: layer.maskLeft, y: layer.maskTop,
                                        width: layer.maskRight - layer.maskLeft, height: layer.maskBottom - layer.maskTop)
+            // A mask that hides everything holds no pixels, only what lies around them.
+            if layer.hasMask, takesMask, layer.maskDefault < 255, record.maskBounds.width <= 0 || record.maskBounds.height <= 0 {
+                record.mask = try PSDChannelCoder.maskImage(width: 1, height: 1, gray: [layer.maskDefault])
+                record.maskBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+            }
             record.maskDefault = layer.maskDefault
             record.maskEnabled = !layer.maskDisabled
             record.maskLinked = layer.maskLinked
-            if !isGroup { record.adjustment = PSDAdjustments.parse(layer.extra) }
             if isGroup { record.artboard = PSDText.artboard(extra: layer.extra) }
             if record.adjustment != nil { record.kind = .adjustment }
             result.append(record)
@@ -443,7 +454,7 @@ nonisolated enum PSDReader {
 
     static let adjustmentKeys: Set<String> = [
         "levl", "curv", "hue2", "hue ", "expA", "grdm", "brit", "blnc", "nvrt",
-        "thrs", "post", "mixr", "selc", "blwh", "phfl", "vibA"
+        "thrs", "post", "mixr", "selc", "blwh", "phfl", "vibA", "clrL"
     ]
 
     private static func u32(_ data: Data, _ offset: Int) -> UInt32 {
@@ -507,10 +518,22 @@ nonisolated private struct PSDCursor: Sendable {
 }
 
 nonisolated enum PSDAdjustments {
-    static func parse(_ extra: [String: Data]) -> LayerAdjustment? {
-        if let data = extra["levl"] { return levels(data) }
+    /// An adjustment layer's settings, or why it can't be one here; nil for a layer of any other kind.
+    static func parse(_ extra: [String: Data]) -> (adjustment: LayerAdjustment?, note: String?)? {
+        guard let settings = settings(extra) else { return nil }
+        // Settings a project can't hold can't be saved: the layer is skipped, as one of an unknown kind is.
+        return settings.adjustment?.isValid == false ? (nil, settings.note) : settings
+    }
+
+    private static func settings(_ extra: [String: Data]) -> (adjustment: LayerAdjustment?, note: String?)? {
+        if let data = extra["levl"] { return (levels(data), nil) }
         if let data = extra["curv"] { return curves(data) }
-        if let data = extra["hue2"] ?? extra["hue "] { return hue(data) }
+        if let data = extra["hue2"] ?? extra["hue "] { return (hue(data), nil) }
+        if let data = extra["expA"] { return (exposure(data), nil) }
+        if let data = extra["blwh"] { return (blackWhite(data), nil) }
+        if let data = extra["blnc"] { return (colorBalance(data), nil) }
+        if extra["nvrt"] != nil { return (LayerAdjustment(kind: .invert), nil) }
+        if let data = extra["grdm"] { return gradientMap(data) }
         return nil
     }
 
@@ -532,41 +555,6 @@ nonisolated enum PSDAdjustments {
         return LayerAdjustment(kind: .levels, levels: settings)
     }
 
-    private static func curves(_ data: Data) -> LayerAdjustment? {
-        guard data.count >= 5 else { return nil }
-        var offset = 0
-        if data[offset] == 0 { offset += 1 }
-        guard offset + 2 <= data.count else { return nil }
-        let version = u16(data, offset)
-        offset += 2
-        guard version == 1 || version == 4 else { return nil }
-        guard offset + 2 <= data.count else { return nil }
-        let count = Int(u16(data, offset))
-        offset += 2
-        var settings = CurvesSettings()
-        for channel in 0..<min(4, count) {
-            guard offset + 2 <= data.count else { return nil }
-            let points = Int(u16(data, offset))
-            offset += 2
-            var curve = [CurvePoint]()
-            for _ in 0..<points {
-                guard offset + 4 <= data.count else { return nil }
-                let output = Double(u16(data, offset))
-                let input = Double(u16(data, offset + 2))
-                offset += 4
-                curve.append(CurvePoint(x: min(255, max(0, input)), y: min(255, max(0, output))))
-            }
-            if curve.count >= 2 {
-                curve.sort { $0.x < $1.x }
-                if curve.first?.x != 0 { curve.insert(CurvePoint(x: 0, y: curve.first!.y), at: 0) }
-                if curve.last?.x != 255 { curve.append(CurvePoint(x: 255, y: curve.last!.y)) }
-                settings.channels[channel] = curve
-            }
-        }
-        guard settings.isValid else { return nil }
-        return LayerAdjustment(kind: .curves, curves: settings)
-    }
-
     /// Photoshop's 'hue2': a version, the Colorize switch and a pad byte, the Colorize hue, saturation and lightness,
     /// the Master's, then for Reds through Magentas the band (where the range fades in, is full, and fades out, in
     /// degrees) and its hue, saturation and lightness.
@@ -575,11 +563,13 @@ nonisolated enum PSDAdjustments {
         let colorize = data[2] != 0
         var settings = HueSaturationSettings(colorize: colorize)
         func values(at offset: Int) -> RangeAdjustment {
-            RangeAdjustment(hue: Double(i16(data, offset)), saturation: Double(i16(data, offset + 2)),
-                            lightness: Double(i16(data, offset + 4)))
+            func value(_ at: Int, _ limit: Double) -> Double { min(limit, max(-limit, Double(i16(data, at)))) }
+            return RangeAdjustment(hue: value(offset, 360), saturation: value(offset + 2, 100), lightness: value(offset + 4, 100))
         }
         // Colorize has values of its own; the Master applies otherwise.
         settings.adjustments[.master] = values(at: colorize ? 4 : 10)
+        // Kept as −180 to 180, and turned round the wheel from 0 here.
+        if colorize, settings.hue < 0 { settings.hue += 360 }
         guard !colorize else { return LayerAdjustment(kind: .hsv, hsvSettings: settings) }
         var offset = 16
         for range in ColorRange.colorRanges {

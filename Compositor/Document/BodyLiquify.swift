@@ -48,9 +48,11 @@ nonisolated enum BodyJoint: CaseIterable, Sendable {
 /// nearer its left edge, whichever of the person's sides that is.
 nonisolated struct BodyPose: Equatable, Sendable {
     var joints: [BodyJoint: CGPoint]
+    /// How much of the sliders this body takes, 0…1: less where a recipe is lighter on some of the people.
+    var share = 1.0
 
     func scaled(by factor: CGFloat) -> BodyPose {
-        BodyPose(joints: joints.mapValues { CGPoint(x: $0.x * factor, y: $0.y * factor) })
+        BodyPose(joints: joints.mapValues { CGPoint(x: $0.x * factor, y: $0.y * factor) }, share: share)
     }
 }
 
@@ -66,6 +68,10 @@ nonisolated struct BodyAdjustments: Equatable, Sendable {
                     legLength: clamp(legLength), headSize: clamp(headSize))
     }
     var isNeutral: Bool { self == Self() }
+
+    func scaled(by share: Double) -> Self {
+        Self(waist: waist * share, shoulders: shoulders * share, arms: arms * share, legs: legs * share, legLength: legLength * share, headSize: headSize * share)
+    }
 }
 
 nonisolated enum BodyLiquify {
@@ -123,7 +129,7 @@ nonisolated enum BodyLiquify {
     }
 
     static func primitives(_ settings: BodyAdjustments, body: BodyPose) -> [warp_primitive] {
-        let a = settings.normalized
+        let a = settings.normalized.scaled(by: body.share)
         guard !a.isNeutral else { return [] }
         typealias Vector = SIMD2<Double>
         func vec(_ joint: BodyJoint) -> Vector? { body.joints[joint].map { Vector(Double($0.x), Double($0.y)) } }

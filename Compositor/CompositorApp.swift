@@ -10,18 +10,20 @@ struct CompositorApp: App {
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
         Button(kind.title + "…") { session.beginFilter(kind) }
+            .assignableShortcut(kind.rawValue)
             .disabled(!session.canBeginFilter(kind))
     }
     /// Filter › Liquify: the Liquify tool in each of its modes, and the commands that act on what it has done.
     private var liquifyMenu: some View {
         Menu("Liquify") {
             ForEach(LiquifyMode.allCases, id: \.self) { mode in
-                Button(mode.title) { session.selectLiquify(mode) }
+                Button(mode.title) { session.selectLiquify(mode) }.assignableShortcut(mode.shortcutTitle)
             }
             Divider()
-            Button("Restore All") { session.restoreLiquify() }.disabled(!session.canRestoreLiquify)
-            Button("Thaw All") { session.thawLiquify() }.disabled(!session.canThawLiquify)
+            Button("Restore All") { session.restoreLiquify() }.assignableShortcut("Liquify Restore All").disabled(!session.canRestoreLiquify)
+            Button("Thaw All") { session.thawLiquify() }.assignableShortcut("Liquify Thaw All").disabled(!session.canThawLiquify)
             Toggle("Show Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
+                .assignableShortcut("Liquify Show Mesh")
         }
             .disabled(!session.hasDocument)
     }
@@ -117,7 +119,7 @@ struct CompositorApp: App {
                         Task { await applicationDelegate.projects.newCanvas() }
                     }.configuredKeyboardShortcut("n")
                         .disabled(!applicationDelegate.projects.canStart)
-                    Button("Open Project…") {
+                    Button("Open…") {
                         applicationDelegate.showEditor?()
                         Task { await applicationDelegate.projects.open() }
                     }
@@ -131,10 +133,12 @@ struct CompositorApp: App {
                         }
                         Divider()
                         Button("Clear Menu") { RecentProjects.shared.clear() }
+                            .assignableShortcut("Clear Open Recent")
                             .disabled(RecentProjects.shared.urls.isEmpty)
                     }
                         .disabled(!applicationDelegate.projects.canStart)
                     Button("Import…") { session.showsImporter = true }
+                        .assignableShortcut("Import")
                         .disabled(session.levels != nil || session.showsBusy || session.isImporting || session.showsNewDocument)
                 }
                 CommandGroup(replacing: .saveItem) {
@@ -151,6 +155,10 @@ struct CompositorApp: App {
                     // Save and Save As. Its newer Export As key, ⌥⇧⌘W, works too (see the app delegate).
                     Button("Export As…") { Task { await applicationDelegate.projects.exportAs() } }
                         .configuredKeyboardShortcut("s", modifiers: [.command, .option, .shift])
+                        .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
+                    // The same files again without the dialog: after a change, or for the next photo.
+                    Button("Export Again") { Task { await applicationDelegate.projects.exportAgain() } }
+                        .assignableShortcut("Export Again")
                         .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Divider()
                     Button("Close Project") {
@@ -169,6 +177,7 @@ struct CompositorApp: App {
                 Group {
                     CommandGroup(after: .appInfo) {
                         Button("Check for Updates…") { applicationDelegate.updater.checkForUpdates() }
+                            .assignableShortcut("Check for Updates")
                     }
                     CommandGroup(after: .toolbar) {
                         Button("Search Commands…") {
@@ -200,8 +209,10 @@ struct CompositorApp: App {
                         }
                             .configuredKeyboardShortcut("-").disabled(!session.hasDocument)
                         Toggle("Navigator (300% and above)", isOn: $showsNavigator)
+                            .assignableShortcut("Navigator")
                         Toggle("Pixel Grid (800% and above)", isOn: Binding(get: { session.showsPixelGrid },
                                                                               set: { session.showsPixelGrid = $0 }))
+                            .assignableShortcut("Pixel Grid")
                         // The whole picture's tones, apart from the filter dialogs' own histograms.
                         Toggle("Histogram", isOn: Binding(get: { showsHistogram },
                                                           set: { HistogramPanels.setVisible($0, workspace: applicationDelegate.workspace) }))
@@ -236,6 +247,7 @@ struct CompositorApp: App {
                                 }
                                 Divider()
                                 Button("Load Profile…") { loadCMYKProfile() }
+                                    .assignableShortcut("Load CMYK Profile")
                             }
                         }
                         Group {
@@ -246,9 +258,11 @@ struct CompositorApp: App {
                                 Toggle("Guides", isOn: Binding(get: { session.showsGuides }, set: { session.showsGuides = $0 }))
                                     .configuredKeyboardShortcut(";").disabled(!session.hasDocument)
                                 Toggle("Distances", isOn: Binding(get: { session.showsDistances }, set: { session.showsDistances = $0 }))
+                                    .assignableShortcut("Show Distances")
                                     .disabled(!session.hasDocument)
                             }
                             Button("Grid Settings…") { applicationDelegate.projects.gridSettings() }
+                                .assignableShortcut("Grid Settings")
                                 .disabled(!session.hasDocument)
                             Toggle("Rulers", isOn: Binding(get: { session.showsRulers }, set: { session.showsRulers = $0 }))
                                 .configuredKeyboardShortcut("r").disabled(!session.hasDocument)
@@ -257,19 +271,24 @@ struct CompositorApp: App {
                                 .configuredKeyboardShortcut(";", modifiers: [.command, .shift]).disabled(!session.hasDocument)
                             Menu("Snap To") {
                                 Toggle("Guides", isOn: Binding(get: { session.snapToGuides }, set: { session.snapToGuides = $0 }))
+                                    .assignableShortcut("Snap to Guides")
                                     .disabled(!session.hasDocument)
                                 Toggle("Grid", isOn: Binding(get: { session.snapToGrid }, set: { session.snapToGrid = $0 }))
+                                    .assignableShortcut("Snap to Grid")
                                     .disabled(!session.hasDocument)
                                 Toggle("Layers", isOn: Binding(get: { session.snapToLayers }, set: { session.snapToLayers = $0 }))
+                                    .assignableShortcut("Snap to Layers")
                                     .disabled(!session.hasDocument)
                                 Toggle("Document Bounds", isOn: Binding(get: { session.snapToDocumentBounds },
                                                                         set: { session.snapToDocumentBounds = $0 }))
+                                    .assignableShortcut("Snap to Document Bounds")
                                     .disabled(!session.hasDocument)
                             }
                             Divider()
                             Toggle("Lock Guides", isOn: Binding(get: { session.locksGuides }, set: { session.locksGuides = $0 }))
                                 .configuredKeyboardShortcut(";", modifiers: [.command, .option]).disabled(!session.hasDocument)
                             Button("Clear Guides") { session.clearGuides() }
+                                .assignableShortcut("Clear Guides")
                                 .disabled(!session.canClearGuides)
                         }
                     }
@@ -281,6 +300,7 @@ struct CompositorApp: App {
                         Button("Hide Others") { NSApp.hideOtherApplications(nil) }
                             .configuredKeyboardShortcut("h", modifiers: [.command, .option])
                         Button("Show All") { NSApp.unhideAllApplications(nil) }
+                            .assignableShortcut("Show All")
                     }
                     // No Services: it acts on selected text and files, which an image editor rarely has.
                     CommandGroup(replacing: .systemServices) {}
@@ -331,9 +351,12 @@ struct CompositorApp: App {
                     }
                         .configuredKeyboardShortcut(.delete, modifiers: .command).disabled(!session.canEditPixels)
                     Button("Clear Selection Pixels") { Task { await session.clearSelectedPixels() } }
+                        .assignableShortcut("Clear Selection Pixels")
                         .disabled(session.selection == nil || !session.canEditPixels)
                     Button("Content-Aware Fill…") { session.beginFilter(.contentAwareFill) }
                         .configuredKeyboardShortcut(.delete, modifiers: .shift).disabled(!session.canContentAwareFill)
+                    Divider()
+                    KeyboardShortcutsMenuItem()
                 }
                 CommandMenu("Select") {
                     // A field being edited keeps its own Select All: offer it to the responder chain
@@ -356,22 +379,33 @@ struct CompositorApp: App {
                     Button("Layer's Pixels") {
                         if let id = session.activeLayerID { session.loadLayerSelection(layerID: id) }
                     }
+                        .assignableShortcut("Layer's Pixels")
                         .disabled(session.activeLayer?.asset == nil || !session.canEditSelection)
                     Button("Subject") { Task { await session.selectSubject() } }
                         .configuredKeyboardShortcut("a", modifiers: [.command, .option])
                         .disabled(!session.canSelectSubject)
                     Button("Color Range…") { session.beginColorRange() }
+                        .assignableShortcut("Color Range")
                         .disabled(!session.canSelectColorRange)
                     Button("Mask's Black Areas") {
                         if let id = session.activeLayerID { session.loadMaskSelection(layerID: id) }
                     }
+                        .assignableShortcut("Mask's Black Areas")
                         .disabled(session.activeLayer.flatMap { session.selectedMask(for: $0) } == nil || !session.canEditSelection)
                     Divider()
+                    Group {
+                        Button("Select and Mask…") { session.beginRefineEdge() }
+                            .configuredKeyboardShortcut("r", modifiers: [.command, .option]).disabled(!session.canRefineEdge)
+                        Divider()
+                    }
                     Button("Expand…") { session.promptSelectionAmount(.expand) }
+                        .assignableShortcut("Expand")
                         .disabled(!session.canModifySelection)
                     Button("Contract…") { session.promptSelectionAmount(.contract) }
+                        .assignableShortcut("Contract")
                         .disabled(!session.canModifySelection)
                     Button("Feather…") { session.promptSelectionAmount(.feather) }
+                        .assignableShortcut("Feather")
                         .disabled(!session.canModifySelection)
                 }
                 CommandMenu("Image") {
@@ -381,10 +415,14 @@ struct CompositorApp: App {
                         .configuredKeyboardShortcut("l").disabled(!session.canAdjustColors || session.hueSaturation != nil)
                     Button("Hue/Saturation…") { session.beginHueSaturation() }
                         .configuredKeyboardShortcut("u").disabled(!session.canAdjustColors)
-                    ForEach([FilterKind.blackWhite, .colorBalance, .exposure, .gradientMap, .colorLookup, .grain], id: \.self) { kind in
+                    ForEach(FilterKind.imageMenu, id: \.self) { kind in
                         Button(kind.title + "…") { session.beginFilter(kind) }
+                            .assignableShortcut(kind.rawValue)
                             .disabled(!session.canAdjustColors || session.hueSaturation != nil)
                     }
+                    Button("Match Color…") { session.beginMatchColor(projects: applicationDelegate.workspace.matchColorProjects(besides: session)) }
+                        .assignableShortcut("Match Color")
+                        .disabled(!session.canMatchColor)
                     Button(session.isMaskSelected ? "Invert Mask" : "Invert") { Task { await session.invertPixels() } }
                         .configuredKeyboardShortcut("i")
                         .disabled(!session.canInvert)
@@ -396,16 +434,21 @@ struct CompositorApp: App {
                         .configuredKeyboardShortcut("i", modifiers: [.command, .option])
                         .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Button("Trim…") { Task { await applicationDelegate.projects.trim() } }
+                        .assignableShortcut("Trim")
                         .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Group {
                         Divider()
                         Button("Rotate Canvas 90° Clockwise") { session.rotateCanvas(clockwise: true) }
+                            .assignableShortcut("Rotate Canvas 90° Clockwise")
                             .disabled(!session.canEditLayers)
                         Button("Rotate Canvas 90° Counterclockwise") { session.rotateCanvas(clockwise: false) }
+                            .assignableShortcut("Rotate Canvas 90° Counterclockwise")
                             .disabled(!session.canEditLayers)
                         Button("Flip Canvas Horizontal") { session.flipCanvas(horizontally: true) }
+                            .assignableShortcut("Flip Canvas Horizontal")
                             .disabled(!session.canEditLayers)
                         Button("Flip Canvas Vertical") { session.flipCanvas(horizontally: false) }
+                            .assignableShortcut("Flip Canvas Vertical")
                             .disabled(!session.canEditLayers)
                     }
                 }
@@ -418,6 +461,7 @@ struct CompositorApp: App {
                     Divider()
                     // Opens with no document too: a RAW file can be opened in the window itself.
                     Button("Film Simulation…") { FilmLab.show(session) }
+                        .assignableShortcut("Film Simulation")
                     ForEach(filterGroups, id: \.self) { group in
                         Divider()
                         ForEach(group, id: \.self) { kind in
@@ -433,7 +477,9 @@ struct CompositorApp: App {
                     }
                     Divider()
                     Button("Background Blur") { Task { await session.buildBackgroundBlur(amount: 40) } }
+                        .assignableShortcut("Background Blur")
                         .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                    Button("Remove Stray Hairs…") { session.beginRemoveStrayHairs() }.assignableShortcut("Remove Stray Hairs").disabled(!session.canRemoveStrayHairs)
                 }
                 Group {
                 CommandMenu("Layer") {
@@ -441,17 +487,19 @@ struct CompositorApp: App {
                         // The Image menu's adjustments, then the Filter menu's filters.
                         ForEach(AdjustmentKind.imageAdjustments, id: \.self) { kind in
                             Button(kind.title + (kind.isEditable ? "…" : "")) { session.addAdjustment(kind) }
+                                .assignableShortcut(kind.shortcutTitle)
                         }
                         if !filterLayers.isEmpty {
                             Divider()
                             ForEach(filterLayers, id: \.self) { kind in
                                 Button(kind.title + "…") { session.addAdjustment(kind) }
+                                    .assignableShortcut(kind.shortcutTitle)
                             }
                         }
                     }.disabled(!session.canEditLayers || !session.hasDocument)
                     Button("Edit Adjustment…") {
                         session.adjustmentEditingID = session.activeLayerID
-                    }.disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
+                    }.assignableShortcut("Edit Adjustment").disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
                     Divider()
                     Button(session.canTransformSelection ? "Free Transform Selection" : "Free Transform") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)
@@ -459,9 +507,11 @@ struct CompositorApp: App {
                     Button(session.transformPhase.isFloating || session.canTransformSelection ? "Warp Selection" : "Warp Layer") {
                         session.beginWarp()
                     }
+                    .assignableShortcut("Warp Layer / Selection")
                     .disabled(!session.canStartWarp)
                     // Photoshop's Edit › Puppet Warp: pins on the selected pixels, or the layer.
                     Button("Puppet Warp") { session.beginPuppetWarp() }
+                        .assignableShortcut("Puppet Warp")
                         .disabled(!session.canStartWarp)
                     Button(session.selection == nil ? "Duplicate Layer" : "Layer via Copy") { session.layerViaCopy() }
                         .configuredKeyboardShortcut("j").disabled(!session.canCopyPixels && !(session.selection == nil && session.canEditLayers && session.activeLayer != nil))
@@ -475,14 +525,16 @@ struct CompositorApp: App {
                     Button("Ungroup Layers") { session.ungroupLayers() }
                         .configuredKeyboardShortcut("g", modifiers: [.command, .shift]).disabled(!session.canUngroupLayers)
                     Button("Move Out of Folder") { session.moveActiveLayerOutOfGroup() }
+                        .assignableShortcut("Move Out of Folder")
                         .disabled(!session.canEditLayers || session.activeLayer?.parentID == nil)
                     Button("New Blank Layer") { session.addBlankLayer() }
                         .configuredKeyboardShortcut("n", modifiers: [.command, .shift]).disabled(!session.canEditLayers)
                     Button("Rename Layer…") { session.renamingLayerID = session.activeLayerID }
+                        .assignableShortcut("Rename Layer")
                         .disabled(!session.canEditLayers || session.activeLayer == nil)
                     Button(session.visibilityTitle) {
                         session.toggleSelectedLayersVisibility()
-                    }.disabled(!session.canEditLayers || session.activeLayer == nil)
+                    }.assignableShortcut("Show / Hide Layers").disabled(!session.canEditLayers || session.activeLayer == nil)
                     Divider()
                     Button("Move Layer Up") { session.moveActiveLayer(by: 1) }
                         .configuredKeyboardShortcut("]").disabled(!session.canMoveActiveLayer(by: 1))
@@ -497,25 +549,31 @@ struct CompositorApp: App {
                         // As in the Layers panel's menu: whichever would change a selected layer, both for a mix.
                         if session.canConvertToSixteenBit || !session.canConvertToEightBit {
                             Button("Convert to 16-Bit") { session.convertLayers(toSixteenBit: true) }
+                                .assignableShortcut("Convert to 16-Bit")
                                 .disabled(!session.canConvertToSixteenBit)
                         }
                         if session.canConvertToEightBit {
                             Button("Convert to 8-Bit") { session.convertLayers(toSixteenBit: false) }
+                                .assignableShortcut("Convert to 8-Bit")
                         }
                         Divider()
                         Button("Flip Layer Horizontal") { session.flipLayers(horizontally: true) }
+                            .assignableShortcut("Flip Layer Horizontal")
                             .disabled(!session.canTransform)
                         Button("Flip Layer Vertical") { session.flipLayers(horizontally: false) }
+                            .assignableShortcut("Flip Layer Vertical")
                             .disabled(!session.canTransform)
                         Menu("Align") {
                             ForEach(LayerAlignment.allCases, id: \.self) { alignment in
                                 Button(alignment.title) { session.alignLayers(alignment) }
+                                    .assignableShortcut(alignment.shortcutTitle)
                             }
                         }
                             .disabled(!session.canAlignLayers)
                         Menu("Distribute") {
                             ForEach(LayerDistribution.allCases, id: \.self) { distribution in
                                 Button(distribution.title) { session.distributeLayers(distribution) }
+                                    .assignableShortcut(distribution.shortcutTitle)
                             }
                         }
                             .disabled(!session.canDistributeLayers)
@@ -524,22 +582,30 @@ struct CompositorApp: App {
                     Button(session.selectedEffect.map { String(localized: "Delete \($0.kind.title)") } ?? (session.isMaskSelected && session.activeLayer.flatMap({ session.selectedMask(for: $0) }) != nil ? String(localized: "Delete Layer Mask") : session.selectedLayerIDs.count > 1 ? String(localized: "Delete Layers") : String(localized: "Delete Layer"))) {
                         session.deleteLayerOrMask()
                     }
+                        .assignableShortcut("Delete Layer / Mask / Effect")
                         .disabled(!session.canEditLayers || session.activeLayer == nil)
                 }
                 // Portrait work: the panel that sets a retouch up in one go, the AI panel, and each part on its own.
                 CommandMenu("Retouch") {
                     Button("Portrait Retouch Panel…") { RetouchPanels.showPortrait(applicationDelegate.workspace) }
+                        .assignableShortcut("Portrait Retouch Panel")
                     Button("AI Panel…") { RetouchPanels.showAI(applicationDelegate.workspace) }
+                        .assignableShortcut("AI Panel")
                     Divider()
                     Button("Frequency Separation") { buildRetouch { $0.frequencySeparation = true } }
+                        .assignableShortcut("Frequency Separation")
                         .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
                     Button("Skin Smoothing") { buildRetouch { $0.skinSmoothing = true } }
+                        .assignableShortcut("Skin Smoothing")
                         .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
                     Button("Neutral Gray Layer") { buildRetouch { $0.neutralGray = true } }
+                        .assignableShortcut("Neutral Gray Layer")
                         .disabled(!session.canBuildPortraitRetouch)
                     Button("Dual Curves") { buildRetouch { $0.dualCurves = true } }
+                        .assignableShortcut("Dual Curves")
                         .disabled(!session.canBuildPortraitRetouch)
                     Button("Inspection Layers") { buildRetouch { $0.inspection = true } }
+                        .assignableShortcut("Inspection Layers")
                         .disabled(!session.canBuildPortraitRetouch)
                 }
                 }

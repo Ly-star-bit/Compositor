@@ -43,8 +43,11 @@ nonisolated enum PortraitRetouchNames {
     static let frequencyMark = "🎚️", skinMark = "🧴", lightMark = "🌓", inspectionMark = "🔍"
     static let smoothingMark = "🔥✋", grayMark = "🩶", lightenMark = "☀️", darkenMark = "🌑"
     static var frequencyFolder: String { "🎚️ " + String(localized: "Frequency Separation") }
-    static func low(radius: Double) -> String {
-        String(localized: "Low Frequency · color and tone (σ \(radius.formatted(.number.precision(.fractionLength(0...1)))) px)")
+    static func low(radius: Double, least: Double? = nil) -> String {
+        func number(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0...1))) }
+        // From the smallest face's to the largest's, where they were taken apart at sizes of their own.
+        let radii = least.map { $0 < radius ? number($0) + "–" + number(radius) : number(radius) } ?? number(radius)
+        return String(localized: "Low Frequency · color and tone (σ \(radii) px)")
     }
     static var high: String { String(localized: "High Frequency · texture (Linear Light)") }
     static var skinFolder: String { "🧴 " + String(localized: "Skin") }
@@ -66,12 +69,17 @@ nonisolated enum PortraitRetouchNames {
 nonisolated enum PortraitPixels {
     /// The largest face in `image`, in its pixels with the top-left origin, or nil.
     static func largestFace(in image: CGImage) -> CGRect? {
+        faces(in: image).first
+    }
+
+    /// The faces in `image`, the largest first, in its pixels with the top-left origin.
+    static func faces(in image: CGImage) -> [CGRect] {
         let request = VNDetectFaceRectanglesRequest()
-        guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil,
-              let face = request.results?.max(by: { $0.boundingBox.width * $0.boundingBox.height
-                                                    < $1.boundingBox.width * $1.boundingBox.height }) else { return nil }
-        let box = face.boundingBox, width = CGFloat(image.width), height = CGFloat(image.height)
-        return CGRect(x: box.minX * width, y: (1 - box.maxY) * height, width: box.width * width, height: box.height * height)
+        guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil else { return [] }
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        return (request.results ?? []).map(\.boundingBox).sorted { $0.width * $0.height > $1.width * $1.height }.map { box in
+            CGRect(x: box.minX * width, y: (1 - box.maxY) * height, width: box.width * width, height: box.height * height)
+        }
     }
 
     /// Frequency separation's blur: a 200th of the face's width, as compositor-retouch sizes it, so a head shot and a
@@ -86,6 +94,10 @@ nonisolated enum PortraitPixels {
         if let faceWidth { return max(3, (Double(faceWidth) / 60).rounded()) }
         return max(3, (Double(min(width, height)) / 150).rounded())
     }
+
+    /// Both for a face beside a larger one, which may go lower than one that sets the size for a whole photo.
+    static func ownFrequencyRadius(faceWidth: CGFloat) -> Double { max(1, (Double(faceWidth) / 200 * 10).rounded() / 10) }
+    static func ownSmoothingRadius(faceWidth: CGFloat) -> Double { max(1.2, Double(faceWidth) / 60) }
 
     static func blurred(_ image: CGImage, sigma: Double, sixteenBit: Bool) throws -> CGImage {
         let source = CIImage(cgImage: image)
@@ -102,9 +114,15 @@ nonisolated enum PortraitPixels {
 
     /// The low and high layers' pixels: the photo blurred, and half its difference from that about middle gray, which
     /// Linear Light over the low layer turns back into the photo. `deep`: the photo at 16 bits, for a 16-bit pair.
-    static func frequencySeparation(_ image: CGImage, deep: CGImage?, radius: Double) throws -> (low: CGImage, high: CGImage) {
+    /// With `sizes`, the blur round each smaller face is the one for that face, `radius` standing for the largest one's.
+    static func frequencySeparation(_ image: CGImage, deep: CGImage?, radius: Double, sizes: FaceSizes? = nil) throws -> (low: CGImage, high: CGImage) {
         let source = deep ?? image, sixteenBit = deep != nil
-        let low = try blurred(source, sigma: radius, sixteenBit: sixteenBit)
+        var low = try blurred(source, sigma: radius, sixteenBit: sixteenBit)
+        if let sizes {
+            low = try sizes.blended([low], width: image.width, height: image.height, reach: { CGFloat(ownFrequencyRadius(faceWidth: $0) * 3.6) }) { face, part in
+                [try blurred(Self.part(source, part), sigma: ownFrequencyRadius(faceWidth: face.width), sixteenBit: sixteenBit)]
+            }[0]
+        }
         let high = try pixels(source, sixteenBit: sixteenBit), under = try pixels(low, sixteenBit: sixteenBit)
         guard let highData = high.data, let lowData = under.data, high.bytesPerRow == under.bytesPerRow else { throw ExportError.render }
         withExtendedLifetime(under) {
@@ -123,29 +141,58 @@ nonisolated enum PortraitPixels {
     /// The photo with its blemish-sized unevenness taken out and its texture and edges kept (see `retouch_smooth8`): the
     /// band between a blur at a third of `radius`, which keeps the pores, and one past the blemishes.
     static func smoothed(_ image: CGImage, deep: CGImage?, radius: Double, settings: SkinSmoothingSettings) throws -> CGImage {
-        let source = deep ?? image, sixteenBit = deep != nil
+        try smoothed(image, deep: deep, radius: radius, settings: [settings])[0]
+    }
+
+    /// The same once for each of `settings`, from one pair of blurs, which take most of the time.
+    static func smoothed(_ image: CGImage, deep: CGImage?, radius: Double, settings: [SkinSmoothingSettings], sixteenBit: Bool = false) throws -> [CGImage] {
+        let source = deep ?? image, sixteenBit = sixteenBit || deep != nil
         let fineRadius = max(1, radius / 3)
         let fine = try pixels(try blurred(source, sigma: fineRadius, sixteenBit: sixteenBit), sixteenBit: sixteenBit)
         // The fine blur and then `radius` more, in one: Gaussian radii add as their squares do.
         let broad = try pixels(try blurred(source, sigma: (radius * radius + fineRadius * fineRadius).squareRoot(),
                                            sixteenBit: sixteenBit), sixteenBit: sixteenBit)
-        let result = try pixels(source, sixteenBit: sixteenBit)
-        guard let data = result.data, let fineData = fine.data, let broadData = broad.data,
-              fine.bytesPerRow == result.bytesPerRow, broad.bytesPerRow == result.bytesPerRow else { throw ExportError.render }
-        let texture = Float(min(100, max(0, settings.texture)) / 100), threshold = Float(max(1, settings.threshold) / 255)
-        withExtendedLifetime((fine, broad)) {
-            if sixteenBit {
-                retouch_smooth16(data.assumingMemoryBound(to: UInt16.self), fineData.assumingMemoryBound(to: UInt16.self),
-                                 broadData.assumingMemoryBound(to: UInt16.self), result.bytesPerRow,
-                                 Int32(source.width), Int32(source.height), texture, threshold)
-            } else {
-                retouch_smooth8(data.assumingMemoryBound(to: UInt8.self), fineData.assumingMemoryBound(to: UInt8.self),
-                                broadData.assumingMemoryBound(to: UInt8.self), result.bytesPerRow,
-                                Int32(source.width), Int32(source.height), texture, threshold)
+        return try settings.map { settings in
+            let result = try pixels(source, sixteenBit: sixteenBit)
+            guard let data = result.data, let fineData = fine.data, let broadData = broad.data,
+                  fine.bytesPerRow == result.bytesPerRow, broad.bytesPerRow == result.bytesPerRow else { throw ExportError.render }
+            let texture = Float(min(100, max(0, settings.texture)) / 100), threshold = Float(max(1, settings.threshold) / 255)
+            withExtendedLifetime((fine, broad)) {
+                if sixteenBit {
+                    retouch_smooth16(data.assumingMemoryBound(to: UInt16.self), fineData.assumingMemoryBound(to: UInt16.self),
+                                     broadData.assumingMemoryBound(to: UInt16.self), result.bytesPerRow,
+                                     Int32(source.width), Int32(source.height), texture, threshold)
+                } else {
+                    retouch_smooth8(data.assumingMemoryBound(to: UInt8.self), fineData.assumingMemoryBound(to: UInt8.self),
+                                    broadData.assumingMemoryBound(to: UInt8.self), result.bytesPerRow,
+                                    Int32(source.width), Int32(source.height), texture, threshold)
+                }
             }
+            guard let image = result.makeImage() else { throw ExportError.render }
+            return image
         }
-        guard let image = result.makeImage() else { throw ExportError.render }
-        return image
+    }
+
+    /// A part of `image` as an image of its own, 8 bits a channel or 16 as `image` is.
+    static func part(_ image: CGImage, _ rect: CGRect) throws -> CGImage {
+        let width = Int(rect.width), height = Int(rect.height)
+        let context = image.bitsPerComponent > 8 ? try DeepLayer.context(width: width, height: height)
+                                                 : try BrushRaster.context(width: width, height: height, mask: false)
+        guard let piece = image.cropping(to: rect) else { throw ExportError.render }
+        BrushRaster.draw(piece, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
+        guard let result = context.makeImage() else { throw ExportError.render }
+        return result
+    }
+
+    /// `smoothed` at `radius` of each face's width: the largest one's over the whole photo, each smaller one's round it.
+    /// `sizes` is asked for once the whole photo is done.
+    static func smoothed(_ image: CGImage, deep: CGImage?, largest: CGFloat, sizes: () throws -> FaceSizes, radius: (CGFloat) -> Double,
+                         settings: [SkinSmoothingSettings]) throws -> [CGImage] {
+        let whole = try smoothed(image, deep: deep, radius: radius(largest), settings: settings)
+        // Three times the broad blur's radius and a little: what is beyond doesn't reach the part's own pixels.
+        return try sizes().blended(whole, width: image.width, height: image.height, reach: { CGFloat(max(3, radius($0)) * 3.6) }) { face, part in
+            try smoothed(Self.part(deep ?? image, part), deep: nil, radius: radius(face.width), settings: settings, sixteenBit: deep != nil)
+        }
     }
 
     /// `image` at `factor` of its size.
@@ -158,7 +205,7 @@ nonisolated enum PortraitPixels {
         return result
     }
 
-    /// A canvas-sized layer of 50% gray: in Soft Light it changes nothing until painted lighter or darker.
+    /// A layer of 50% gray: in Soft Light it changes nothing until painted lighter or darker.
     static func neutralGray(width: Int, height: Int) throws -> CGImage {
         let context = try BrushRaster.context(width: width, height: height, mask: false)
         context.setFillColor(CGColor(srgbRed: 128 / 255, green: 128 / 255, blue: 128 / 255, alpha: 1))
@@ -258,7 +305,7 @@ nonisolated extension BlackWhiteSettings {
 
 /// Holds a result across `Task.detached`.
 private nonisolated struct Built: @unchecked Sendable {
-    var low: CGImage?, high: CGImage?, smooth: CGImage?, frequencyRadius = 0.0, faceWidth: CGFloat?
+    var low: CGImage?, high: CGImage?, smooth: CGImage?, frequencyRadius = 0.0, leastFrequencyRadius: Double?, faceWidth: CGFloat?
     var inspection: InspectionCurves?
 }
 
@@ -422,17 +469,31 @@ extension EditorSession {
                     // Faces found on a copy no larger than 1024 pixels: as reliable, and far quicker.
                     let factor = min(1, 1024 / CGFloat(max(image.width, image.height)))
                     let small = factor < 1 ? try? PortraitPixels.scaled(image, by: factor) : image
-                    built.faceWidth = small.flatMap(PortraitPixels.largestFace).map { $0.width / factor }
+                    let faces = (small.map(PortraitPixels.faces) ?? []).map {
+                        FacePlace(box: CGRect(x: $0.minX / factor, y: $0.minY / factor, width: $0.width / factor, height: $0.height / factor))
+                    }
+                    // The largest by its area comes first, as the one the brush is sized by.
+                    built.faceWidth = faces.first?.width
+                    let sizes = faces.count > 1 ? FaceSizes(faces, width: image.width, height: image.height) : nil
                     if options.frequencySeparation {
                         let radius = options.frequencyRadius
                             ?? PortraitPixels.frequencyRadius(faceWidth: built.faceWidth, width: image.width, height: image.height)
                         built.frequencyRadius = radius
-                        (built.low, built.high) = try PortraitPixels.frequencySeparation(image, deep: deep, radius: radius)
+                        // A radius asked for is the photo's, whoever is in it.
+                        let own = options.frequencyRadius == nil ? sizes : nil
+                        built.leastFrequencyRadius = own?.own.map { PortraitPixels.ownFrequencyRadius(faceWidth: $0.width) }.min()
+                        (built.low, built.high) = try PortraitPixels.frequencySeparation(image, deep: deep, radius: radius, sizes: own)
                     }
                     if options.skinSmoothing {
                         let radius = options.smoothing.radius
                             ?? PortraitPixels.smoothingRadius(faceWidth: built.faceWidth, width: image.width, height: image.height)
-                        built.smooth = try PortraitPixels.smoothed(image, deep: deep, radius: radius, settings: options.smoothing)
+                        let whole = try PortraitPixels.smoothed(image, deep: deep, radius: radius, settings: options.smoothing)
+                        built.smooth = try options.smoothing.radius != nil ? whole : sizes?.blended(
+                            [whole], width: image.width, height: image.height, reach: { CGFloat(max(3, PortraitPixels.ownSmoothingRadius(faceWidth: $0)) * 3.6) }
+                        ) { face, part in
+                            try PortraitPixels.smoothed(PortraitPixels.part(deep ?? image, part), deep: nil, radius: PortraitPixels.ownSmoothingRadius(faceWidth: face.width),
+                                                        settings: [options.smoothing], sixteenBit: deep != nil)
+                        }[0] ?? whole
                     }
                 }
                 if let composite {
@@ -453,6 +514,7 @@ extension EditorSession {
         // The project may have moved on while the pixels were worked out.
         guard canEditLayers, let current = self.document, current.id == document.id else { return }
         if let photo, current.layers.first(where: { $0.id == photo.id }).map({ pixelEditTargetMatches($0, original: photo) }) != true {
+            brushError = String(localized: "The photo changed while its retouch was being made. Try again.")
             return
         }
         do { try insertPortraitRetouch(options, built: built, photo: photo) }
@@ -469,7 +531,8 @@ extension EditorSession {
                 : ImportedImage(image: image, thumbnail: try PixelAdjust.thumbnail(of: image), name: name)
         }
         func folder(_ name: String, parent: UUID?, visible: Bool = true) -> ImageLayer {
-            var folder = ImageLayer(name: name, blankSize: canvas)
+            // The inspection folders are over everything, not the photo's.
+            var folder = ImageLayer(name: name, over: visible ? photo : nil, canvas: canvas)
             folder.isGroup = true
             folder.parentID = parent
             folder.isVisible = visible
@@ -482,7 +545,7 @@ extension EditorSession {
         }
         func curves(_ name: String, parent: UUID?, blend: LayerBlendMode = .normal, mask: LayerMask? = nil,
                     channels: [Int: [CurvePoint]]) -> ImageLayer {
-            var layer = ImageLayer(name: name, blankSize: canvas)
+            var layer = ImageLayer(name: name, over: mask == nil ? nil : photo, canvas: canvas)
             var adjustment = LayerAdjustment(kind: .curves)
             for (channel, points) in channels { adjustment.curves.channels[channel] = points }
             layer.adjustment = adjustment
@@ -528,7 +591,7 @@ extension EditorSession {
         var paintOn: (id: UUID, mask: Bool)?
         if let photo, let low = built.low, let high = built.high {
             let made = folder(names.frequencyFolder, parent: parent)
-            let lowName = names.low(radius: built.frequencyRadius), highName = names.high
+            let lowName = names.low(radius: built.frequencyRadius, least: built.leastFrequencyRadius), highName = names.high
             anchor = insert([made, pixels(try asset(low, name: lowName), name: lowName, transform: photo.transform, parent: made.id),
                              pixels(try asset(high, name: highName), name: highName, transform: photo.transform, parent: made.id,
                                     blend: .linearLight)], above: anchor)
@@ -551,9 +614,10 @@ extension EditorSession {
             paintOn = (lighten.id, true)
         }
         if options.neutralGray {
-            let gray = try PortraitPixels.neutralGray(width: document.width, height: document.height)
+            // Over the photo, in its own pixels, to go where it goes; without one, over the canvas.
+            let gray = try PortraitPixels.neutralGray(width: photo?.asset?.image.width ?? document.width, height: photo?.asset?.image.height ?? document.height)
             let layer = pixels(ImportedImage(image: gray, thumbnail: try PixelAdjust.thumbnail(of: gray), name: names.neutralGray),
-                               name: names.neutralGray, transform: LayerTransform(origin: .zero, size: canvas), parent: nil,
+                               name: names.neutralGray, transform: photo?.transform ?? LayerTransform(origin: .zero, size: canvas), parent: nil,
                                blend: .softLight)
             light.append(layer)
             paintOn = (layer.id, false)

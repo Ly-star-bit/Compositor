@@ -30,6 +30,7 @@ actor ImageResizer {
         // the two factors when the image is stretched. Live text and shapes are resampled into plain pixels.
         let effectScale = (sx * sy).squareRoot()
         manifest.guides = old.guides?.map { $0.scaled(x: sx, y: sy) }
+        let move = CanvasMove(CGAffineTransform(scaleX: sx, y: sy), scale: effectScale)
         var images: [UUID: ImportedImage] = [:]
         var masks: [UUID: ImportedImage] = [:]
         var animations = snapshot.animations
@@ -67,7 +68,7 @@ actor ImageResizer {
             }
             if layer.maskFile != nil {
                 guard let source = snapshot.masks[layer.id] else { throw ProjectError.missingImage }
-                masks[layer.id] = try resizedMask(source, placement: layer.maskPlacement, from: layer.transform,
+                masks[layer.id] = try resizedMask(source, placement: layer.maskPlacement, over: snapshot.images[layer.id]?.image, from: layer.transform,
                     to: transform, scaleX: sx, scaleY: sy, usedPixels: &usedMaskPixels)
             }
             var gif = layer.gif
@@ -83,11 +84,12 @@ actor ImageResizer {
                 gif?.geometry = resized.geometry
             }
             manifest.layers.append(ProjectLayerRecord(id: layer.id, name: layer.name, isVisible: layer.isVisible,
-                transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID, adjustment: layer.adjustment,
+                transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID,
+                adjustment: layer.adjustment?.moved(by: move, canvas: CGSize(width: old.width, height: old.height)),
                 maskPlacement: layer.maskPlacement.map { $0.placing($0.unitToDocument.concatenating(CGAffineTransform(scaleX: sx, y: sy))) },
                 maskLinked: layer.maskLinked, effects: layer.effects?.scaled(by: effectScale), gif: gif))
         }
-        return ProjectSnapshot(manifest: manifest, images: images, masks: masks, animations: animations)
+        return ProjectSnapshot(manifest: manifest, images: images, masks: masks, animations: animations, move: move)
     }
 
     /// A movie layer at the new size, still a movie: its frames keep the movie's own pixels, as every other frame it shows
@@ -131,13 +133,21 @@ actor ImageResizer {
         }
     }
 
-    private func resizedMask(_ source: ImportedImage, placement: LayerTransform?, from original: LayerTransform,
+    private func resizedMask(_ source: ImportedImage, placement: LayerTransform?, over pixels: CGImage?, from original: LayerTransform,
                              to transform: LayerTransform, scaleX: CGFloat, scaleY: CGFloat,
                              usedPixels: inout Int) throws -> ImportedImage {
-        // Uniform masks are resolution independent. Placed masks keep their pixels while their placement scales.
+        // A mask with a grid of its own, coarser than its layer (a retouch's, stretched over many more pixels), stays about
+        // as coarse as it was.
+        let coarse = (source.image.width != pixels?.width || source.image.height != pixels?.height)
+            && source.image.width < max(pixels?.width ?? 0, Int(original.size.width.rounded()))
+            && source.image.height < max(pixels?.height ?? 0, Int(original.size.height.rounded()))
+        // Uniform masks are resolution independent. Placed masks keep their pixels while their placement scales, and so does
+        // a coarse one on a layer square to the canvas.
         let keepsPixels = (source.image.width == 1 && source.image.height == 1) || placement != nil
-        let width = keepsPixels ? source.image.width : Int(transform.size.width)
-        let height = keepsPixels ? source.image.height : Int(transform.size.height)
+            || (coarse && original.rotation == 0 && !original.flipX && !original.flipY)
+        let share = coarse ? min(1, CGFloat(source.image.width) / max(1, original.size.width * scaleX)) : 1
+        let width = keepsPixels ? source.image.width : max(1, Int(transform.size.width * share))
+        let height = keepsPixels ? source.image.height : max(1, Int(transform.size.height * share))
         guard (1...DocumentLimits.maxSide).contains(width), (1...DocumentLimits.maxSide).contains(height),
               width * height <= DocumentLimits.documentPixelBudget - usedPixels else { throw ProjectError.tooLarge }
         usedPixels += width * height
@@ -146,6 +156,7 @@ actor ImageResizer {
             bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { throw ExportError.render }
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: 1, y: -1)
+        context.scaleBy(x: CGFloat(width) / transform.size.width, y: CGFloat(height) / transform.size.height)
         context.translateBy(x: -transform.origin.x, y: -transform.origin.y)
         context.scaleBy(x: scaleX, y: scaleY)
         var sourceTransform = original
@@ -166,9 +177,10 @@ extension EditorSession {
     func applyDocumentSize(_ snapshot: ProjectSnapshot, actionName: String, keepingZoom: Bool = false) {
         guard document?.id == snapshot.manifest.documentID else { return }
         beginEdit(actionName)
-        let m = snapshot.manifest
+        let m = snapshot.manifest, place = document?.place.moved(by: snapshot.move)
         document = CanvasDocument(id: m.documentID, width: m.width, height: m.height,
-            layers: snapshot.documentLayers, resolution: m.resolution ?? 72, guides: m.guides ?? [])
+            layers: snapshot.documentLayers, resolution: m.resolution ?? 72, guides: m.guides ?? [], photo: document?.photo)
+        if let place { document?.place = place }
         endEdit()
         if keepingZoom { viewport.recenter() } else { viewport.fit(documentSize: document!.size) }
     }

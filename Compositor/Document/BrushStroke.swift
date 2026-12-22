@@ -36,6 +36,8 @@ nonisolated struct BrushSettings: Sendable {
     var erasing = false
     var healing = false
     var healingMode: SpotHealingMode = .contentAware
+    /// Spot-healing from what shows of the layer and those below it, rather than from the layer alone.
+    var healsFromAllLayers = false
     /// A pen's pressure sets the size of each part of the stroke, and how strongly it lays down, as Photoshop's two
     /// pressure buttons do. A mouse or trackpad always presses fully.
     var pressureSize = false
@@ -230,7 +232,8 @@ final class BrushStroke {
     var deepCloneRender: ((CGRect) -> CGImage?)?
     /// A Blur stroke: `clone` holds the layer blurred, painted in place through the tip.
     var isBlur = false
-    /// The clone sample replaces what's under the tip rather than drawing over it, so it can also clear pixels.
+    /// The clone sample replaces what's under the tip rather than drawing over it, so it can also clear pixels. The
+    /// stroke's opacity is then the sample's own business.
     var replacesWithClone = false
     /// The undo name, when the stroke's kind doesn't say it.
     var editName: String?
@@ -272,14 +275,32 @@ final class BrushStroke {
     static let tileSize = 256
     /// The part of each tile the stroke touched since the last publish, in tile-local pixels.
     private var dirtyTiles: [Int: CGRect] = [:]
-    var patches: [BrushPatch] { tiles.values.compactMap { tile in tile.image.map { BrushPatch(rect: tile.rect, image: $0) } } }
+    var patches: [BrushPatch] {
+        tiles.values.compactMap { tile in tile.image.map { BrushPatch(rect: tile.rect, image: $0) } }
+            + marks.filter { tiles[$0.key]?.image == nil }.values
+    }
+    /// Spot Healing's strokes laid on the layer before this one and not healed yet: their dark wash, by tile, which shows
+    /// under this one's. Only shown, never kept.
+    private var marks: [Int: BrushPatch] = [:]
+    func show(over earlier: BrushStroke) {
+        marks = earlier.marks
+        for (key, tile) in earlier.tiles { marks[key] = tile.image.map { BrushPatch(rect: tile.rect, image: $0) } }
+    }
 
     /// `growsMask`: a brush on a mask can paint anywhere on the canvas, as Photoshop's does, growing the mask past its
     /// layer. Other edits of a mask stay within it.
     init(layer: ImageLayer, mask: Bool, settings: BrushSettings, canvas: CGSize, useGPU: Bool = true, growsMask: Bool = false) throws {
         gpu = useGPU ? MetalBrushCoverage.shared : nil
-        self.layer = layer
         originalLayer = layer
+        var layer = layer
+        // A mask with a pixel grid of its own, coarser than its layer's or finer, as a retouch's are, is painted in it, as
+        // one on its own placement is: taken into the layer's, it would turn blocky away from the paint.
+        if mask, let own = layer.mask, own.placement == nil, own.asset.image.width > 2 || own.asset.image.height > 2,
+           own.asset.image.width != layer.asset?.image.width ?? Int(layer.size.width.rounded())
+            || own.asset.image.height != layer.asset?.image.height ?? Int(layer.size.height.rounded()) {
+            layer.mask?.placement = layer.transform
+        }
+        self.layer = layer
         isMask = mask
         self.settings = settings
         self.canvas = CGRect(origin: .zero, size: canvas)
@@ -296,7 +317,7 @@ final class BrushStroke {
         let originalBounds = CGRect(x: 0, y: 0, width: originalWidth, height: originalHeight)
         let extent = mask && !growsMask ? originalBounds : originalBounds.union(self.canvas.applying(originalMapping.inverted()).integral)
         // What a mask is past its pixels, and so what new mask area starts as: white reveals, black hides.
-        maskBackground = mask ? layer.mask.map { LayerMask.background(of: $0.asset.thumbnail) } ?? 1 : 1
+        maskBackground = mask ? layer.maskBackground : 1
         width = Int(extent.width)
         height = Int(extent.height)
         sourceRect = originalBounds.offsetBy(dx: -extent.minX, dy: -extent.minY)
@@ -759,7 +780,7 @@ final class BrushStroke {
                 tile.context.saveGState()
                 tile.context.clip(to: dirty)
                 tile.context.clear(dirty)
-                if let base = tile.base { BrushRaster.draw(base, in: local, mask: isMask, context: tile.context) }
+                if let base = marks[key]?.image ?? tile.base { BrushRaster.draw(base, in: local, mask: isMask, context: tile.context) }
                 if let selectionClip {
                     tile.context.translateBy(x: -tile.rect.minX, y: -tile.rect.minY)
                     tile.context.concatenate(pixelToDocument.inverted())
@@ -807,7 +828,7 @@ final class BrushStroke {
         context.clip(to: local, mask: mask)
         context.scaleBy(x: 1, y: -1)
         context.translateBy(x: 0, y: -local.height)
-        context.setAlpha(settings.opacity)
+        context.setAlpha(replacesWithClone ? 1 : settings.opacity)
         if replacesWithClone { context.setBlendMode(.copy) }
         context.interpolationQuality = .medium
         // Into the space the sample lives in: the stroke's grid, or document coordinates.
@@ -1212,18 +1233,7 @@ final class BrushStroke {
     /// one undo step. Reads the layer's original pixels, never the dark wash shown while painting.
     func heal() throws {
         guard settings.healing, !isMask else { return }
-        var painted: CGRect?
-        for (key, context) in coverage {
-            guard let tile = tiles[key], let data = context.data else { continue }
-            var edges = [Int](repeating: 0, count: 4)
-            heal_coverage_bounds(data.assumingMemoryBound(to: UInt8.self), Int(tile.rect.width), Int(tile.rect.height),
-                                 context.bytesPerRow, &edges)
-            guard edges[2] > edges[0], edges[3] > edges[1] else { continue }
-            let rect = CGRect(x: edges[0], y: edges[1], width: edges[2] - edges[0], height: edges[3] - edges[1])
-                .offsetBy(dx: tile.rect.minX, dy: tile.rect.minY)
-            painted = painted.map { $0.union(rect) } ?? rect
-        }
-        guard let painted else { return }
+        guard let painted = paintedArea else { return }
         // Room for the kernel's patch search, which looks up to about three spot-widths away.
         let reach = (max(painted.width, painted.height) + 32) * 3.2
         let region = painted.insetBy(dx: -reach, dy: -reach)
@@ -1265,6 +1275,44 @@ final class BrushStroke {
         }
     }
 
+    /// What the stroke has painted, in its grid; nil when nothing.
+    var paintedArea: CGRect? {
+        var painted: CGRect?
+        for (key, context) in coverage {
+            guard let tile = tiles[key], let data = context.data else { continue }
+            var edges = [Int](repeating: 0, count: 4)
+            heal_coverage_bounds(data.assumingMemoryBound(to: UInt8.self), Int(tile.rect.width), Int(tile.rect.height),
+                                 context.bytesPerRow, &edges)
+            guard edges[2] > edges[0], edges[3] > edges[1] else { continue }
+            let rect = CGRect(x: edges[0], y: edges[1], width: edges[2] - edges[0], height: edges[3] - edges[1])
+                .offsetBy(dx: tile.rect.minX, dy: tile.rect.minY)
+            painted = painted.map { $0.union(rect) } ?? rect
+        }
+        return painted
+    }
+
+    /// The stroke's coverage as it stands, tile by tile, in its grid.
+    var paintedCoverage: [BrushPatch] {
+        coverage.compactMap { key, context in
+            guard let tile = tiles[key], let image = context.makeImage() else { return nil }
+            return BrushPatch(rect: tile.rect, image: image)
+        }
+    }
+
+    /// Spot Healing sampling all layers, once the stroke ends: `patch`, lying at `place` on the document, painted through
+    /// the stroke's coverage in place of the dark wash, as Clone Stamp paints its sample (see `healFromAllLayers`).
+    /// `replacing`: in place of the layer's own pixels rather than over them, the stroke's opacity already in it.
+    /// `sixteenBit`: into the layer's 16-bit pixels, or as a 16-bit layer's when it has none.
+    func paintHealed(_ patch: CGImage, at place: CGRect, replacing: Bool, sixteenBit: Bool) throws {
+        marks = [:]
+        clone = (patch, place, false)
+        if sixteenBit { deepClone = clone }
+        replacesWithClone = replacing
+        editName = "Spot Healing"
+        dirtyTiles = [:]
+        try publish(Set(coverage.keys))
+    }
+
     /// Painting only adds alpha. Existing content bounds remain valid, so only the
     /// changed 256px tiles need inspecting; there is no full-document bounds scan.
     func paintSnapshot() throws -> (asset: ImportedImage, transform: LayerTransform, bounds: CGRect) {
@@ -1282,7 +1330,7 @@ final class BrushStroke {
         let crop = isMask ? committedBounds : bounds ?? committedBounds
         let raster = RasterSnapshot.replacing(source: isMask ? layer.mask?.asset : layer.asset, sourceRect: sourceRect, patches: patches, crop: crop,
                                               isMask: isMask, fill: maskBackground)
-        if !isMask, let asset = layer.asset, deepClone != nil, let deep = try deepPainted(asset, crop: crop) {
+        if !isMask, deepClone != nil, let deep = try deepPainted(layer.asset, crop: crop) {
             return (try DeepLayer.asset(deep, name: layer.name), transform(for: crop), crop)
         }
         // Painted over a region at once (a Smudge or Liquify result): drawn again over the 16-bit pixels.
@@ -1320,11 +1368,14 @@ final class BrushStroke {
     }
 
     /// A clone stroke (Blur, Smudge, Liquify) on a 16-bit layer, at 16 bits: the layer's 16-bit pixels with `deepClone`
-    /// painted through each tile's coverage, as `publish` paints `clone` at 8, over `crop` of the stroke's grid.
-    private func deepPainted(_ asset: ImportedImage, crop: CGRect) throws -> CGImage? {
-        guard let deepClone, let deep = try DeepLayer.flattened(asset) else { return nil }
-        let wide = try DeepLayer.context(width: Int(crop.width), height: Int(crop.height), hdr: DeepLayer.isHDR(deep))
-        BrushRaster.draw(deep, in: sourceRect.offsetBy(dx: -crop.minX, dy: -crop.minY), mask: false, context: wide)
+    /// painted through each tile's coverage, as `publish` paints `clone` at 8, over `crop` of the stroke's grid. A layer
+    /// without pixels yet starts clear.
+    private func deepPainted(_ asset: ImportedImage?, crop: CGRect) throws -> CGImage? {
+        guard let deepClone else { return nil }
+        let deep = try asset.flatMap(DeepLayer.flattened)
+        guard deep != nil || asset == nil else { return nil }
+        let wide = try DeepLayer.context(width: Int(crop.width), height: Int(crop.height), hdr: deep.map(DeepLayer.isHDR) ?? false)
+        if let deep { BrushRaster.draw(deep, in: sourceRect.offsetBy(dx: -crop.minX, dy: -crop.minY), mask: false, context: wide) }
         for (key, tile) in tiles {
             guard let coverage = coverage[key], let mask = coverage.makeImage(),
                   let piece = Self.piece(of: deepClone, render: deepCloneRender, tile: tile.rect, pixelToDocument: pixelToDocument)

@@ -36,6 +36,8 @@ nonisolated struct ProjectManifest: Codable, Sendable {
     var layers: [ProjectLayerRecord]
     /// Alignment guides. Missing on versions 1–7.
     var guides: [CanvasGuide]? = nil
+    /// The camera data of the first photo imported. Not gated on the version: older builds ignore it.
+    var photo: PhotoMetadata? = nil
 }
 
 nonisolated struct ProjectLayerRecord: Codable, Sendable {
@@ -125,6 +127,25 @@ nonisolated struct ProjectGIFTimingRecord: Codable, Sendable {
     }
 }
 
+extension ProjectManifest {
+    /// `name` as a project takes a layer's: never blank, and no longer than 16,384 bytes. A file's name for a layer, or a
+    /// file named with nothing but spaces, goes through this before it becomes one, or the work couldn't be saved.
+    nonisolated static func layerName(_ name: String) -> String {
+        func isBlank(_ name: String) -> Bool { name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        var kept = name
+        if name.utf8.count > 16_384 {
+            var scalars = String.UnicodeScalarView(), bytes = 0
+            for scalar in name.unicodeScalars {
+                bytes += UTF8.width(scalar)
+                guard bytes <= 16_384 else { break }
+                scalars.append(scalar)
+            }
+            kept = String(scalars)
+        }
+        return isBlank(kept) ? String(localized: "Layer") : kept
+    }
+}
+
 nonisolated struct ProjectGIFDelayRecord: Codable, Sendable {
     let index: Int
     let duration: TimeInterval
@@ -141,6 +162,8 @@ nonisolated struct ProjectSnapshot: @unchecked Sendable {
     let images: [UUID: ImportedImage]
     var masks: [UUID: ImportedImage] = [:]
     var animations: [UUID: GIFAnimation] = [:]
+    /// What Crop, Canvas Size or Image Size did to the canvas, in the snapshot it returns (see `CanvasPlace`). Not saved.
+    var move: CanvasMove?
 }
 
 nonisolated enum ProjectError: LocalizedError {
@@ -163,7 +186,15 @@ actor ProjectStore {
         let version: Int
     }
 
-    func save(_ snapshot: ProjectSnapshot, to url: URL, quickLook: QuickLookImages? = nil) throws {
+    /// A project checked against the limits and taken apart into its package's files, its pixels not yet encoded.
+    nonisolated struct Package: Sendable {
+        let metadata: Data
+        let layerFiles: [LayerFile]
+        /// Files of the images folder that are ready as they are: a GIF's source, a Color Lookup layer's table.
+        let others: [String: Data]
+    }
+
+    func package(_ snapshot: ProjectSnapshot) throws -> Package {
         var manifest = snapshot.manifest
         // An imported Color Lookup table goes in a file of its own. Without anything version 25 brought, the project
         // keeps the version before it, so older builds still open it.
@@ -182,13 +213,13 @@ actor ProjectStore {
         try validate(manifest)
         let animatedIDs = Set(manifest.layers.filter { $0.gif != nil }.map(\.id))
         guard Set(snapshot.animations.keys) == animatedIDs else { throw ProjectError.invalid }
-        var images: [String: FileWrapper] = [:]
+        var others: [String: Data] = [:]
         var pixels = 0, maskPixels = 0
         var gifBytes = 0, thumbnailPixels = 0
         var layerFiles: [LayerFile] = []
         for layer in manifest.layers {
             if let look = layer.adjustment?.colorLookSettings, let file = look.tableFile, let table = look.table {
-                images[file] = FileWrapper(regularFileWithContents: ColorLook.cubeFile(table, title: look.importedName))
+                others[file] = ColorLook.cubeFile(table, title: look.importedName)
             }
           for isMask in [false, true] {
             guard let filename = isMask ? layer.maskFile : layer.imageFile else { continue }
@@ -206,20 +237,26 @@ actor ProjectStore {
             }
             try validateAnimation(animation, record: gif, image: image)
             try checkGIFBudget(animation.source, bytes: &gifBytes, thumbnails: &thumbnailPixels)
-            images[gif.sourceFile] = FileWrapper(regularFileWithContents: animation.source.data)
+            others[gif.sourceFile] = animation.source.data
             for record in gif.framePixels {
                 guard let asset = animation.framePixels[record.index] else { throw ProjectError.missingImage }
                 try checkSize(width: asset.image.width, height: asset.image.height, used: &pixels)
-                images[record.imageFile] = FileWrapper(regularFileWithContents: try pngData(asset.image))
+                layerFiles.append(LayerFile(name: record.imageFile, asset: asset, isMask: false))
             }
         }
-        for (name, data) in try encode(layerFiles) { images[name] = FileWrapper(regularFileWithContents: data) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let metadata = try encoder.encode(manifest)
         guard metadata.count <= 4 * 1024 * 1024 else { throw ProjectError.tooLarge }
+        return Package(metadata: metadata, layerFiles: layerFiles, others: others)
+    }
+
+    func save(_ snapshot: ProjectSnapshot, to url: URL, quickLook: QuickLookImages? = nil) throws {
+        let project = try package(snapshot)
+        var images = project.others.mapValues { FileWrapper(regularFileWithContents: $0) }
+        for (name, data) in try encode(project.layerFiles) { images[name] = FileWrapper(regularFileWithContents: data) }
         var contents = [
-            "manifest.json": FileWrapper(regularFileWithContents: metadata),
+            "manifest.json": FileWrapper(regularFileWithContents: project.metadata),
             "images": FileWrapper(directoryWithFileWrappers: images)
         ]
         // Quick Look's Space-bar preview reads this by name; loading ignores it.
@@ -241,35 +278,61 @@ actor ProjectStore {
         if let error = coordinationError ?? writeError as NSError? { throw error }
     }
 
-    /// A layer's image or mask to be saved.
-    private struct LayerFile {
+    /// A layer's image or mask, or an edited GIF frame, to be saved.
+    nonisolated struct LayerFile: Sendable {
         let name: String
         let asset: ImportedImage
         let isMask: Bool
         var pixels: Int { asset.image.width * asset.image.height }
+
+        /// `keepsRaster` false draws a painted layer's pieces together for this file only. Reading its `image` leaves the
+        /// whole grid in memory for as long as the layer lives, and the undo history is charged for it.
+        func encoded(keepsRaster: Bool = true) throws -> Data {
+            let data = NSMutableData()
+            // An HDR layer saves as OpenEXR, which keeps light brighter than white (`ImportedImage.file(for:)`).
+            let type = !isMask && name.hasSuffix(".exr") ? UTType.openEXR : .png
+            guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
+                throw ProjectError.encode
+            }
+            // A 16-bit or HDR layer saves its full pixels; `image` is only their dithered copy.
+            var image = isMask ? asset.image : try DeepLayer.flattened(asset) ?? asset.image
+            if !keepsRaster, image === asset.image, let raster = asset.raster, !raster.hasMaterializedPixels {
+                let drawn = try BrushRaster.context(width: raster.width, height: raster.height, mask: raster.isMask)
+                raster.draw(in: CGRect(x: 0, y: 0, width: raster.width, height: raster.height), context: drawn)
+                guard let whole = drawn.makeImage() else { throw ProjectError.encode }
+                image = whole
+            }
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else { throw ProjectError.encode }
+            guard data.length <= 512 * 1024 * 1024 else { throw ProjectError.tooLarge }
+            return data as Data
+        }
     }
 
-    /// A layer's file as last saved, and the pixels it was made from. They're held weakly, so this keeps no layer's
-    /// pixels alive; and as an image never changes, the same one means the same file.
-    private struct SavedFile {
-        weak var image: CGImage?
-        weak var deep: CGImage?
-        weak var raster: RasterSnapshot?
-        let isDeep: Bool, isRaster: Bool
-        let data: Data
+    /// The pixels a file was made from. They're held weakly, so this keeps no layer's pixels alive; and as an image never
+    /// changes, the same one means the same file.
+    nonisolated struct PixelIdentity {
+        private(set) weak var image: CGImage?
+        private weak var deep: CGImage?
+        private weak var raster: RasterSnapshot?
+        private let isDeep: Bool, isRaster: Bool
 
-        init(_ asset: ImportedImage, data: Data) {
+        init(_ asset: ImportedImage) {
             image = asset.image
             deep = asset.deep
             raster = asset.raster
             isDeep = asset.deep != nil
             isRaster = asset.raster != nil
-            self.data = data
         }
         func matches(_ asset: ImportedImage) -> Bool {
             image === asset.image && deep === asset.deep && raster === asset.raster
                 && isDeep == (asset.deep != nil) && isRaster == (asset.raster != nil)
         }
+    }
+    /// A layer's file as last saved.
+    private struct SavedFile {
+        let pixels: PixelIdentity
+        let data: Data
     }
     /// Most saves follow a change to a layer or two: the others' files go out again as they were, not compressed anew.
     private var savedFiles: [String: SavedFile] = [:]
@@ -281,23 +344,10 @@ actor ProjectStore {
         var result: [String: Data] = [:]
         var changed: [LayerFile] = []
         for file in files {
-            if let saved = savedFiles[file.name], saved.matches(file.asset) { result[file.name] = saved.data }
+            if let saved = savedFiles[file.name], saved.pixels.matches(file.asset) { result[file.name] = saved.data }
             else { changed.append(file) }
         }
-        let made = try ParallelWork.map(changed, pixels: changed.map(\.pixels).max() ?? 0) { file in
-            let data = NSMutableData()
-            // An HDR layer saves as OpenEXR, which keeps light brighter than white (`ImportedImage.file(for:)`).
-            let type = !file.isMask && file.name.hasSuffix(".exr") ? UTType.openEXR : .png
-            guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
-                throw ProjectError.encode
-            }
-            // A 16-bit or HDR layer saves its full pixels; `image` is only their dithered copy.
-            let image = file.isMask ? file.asset.image : try DeepLayer.flattened(file.asset) ?? file.asset.image
-            CGImageDestinationAddImage(destination, image, nil)
-            guard CGImageDestinationFinalize(destination) else { throw ProjectError.encode }
-            guard data.length <= 512 * 1024 * 1024 else { throw ProjectError.tooLarge }
-            return data as Data
-        }
+        let made = try ParallelWork.map(changed, pixels: changed.map(\.pixels).max() ?? 0) { try $0.encoded() }
         for (file, data) in zip(changed, made) { result[file.name] = data }
         // This project's files first; then others', while there's room and their pixels are still in use.
         var kept: [String: SavedFile] = [:]
@@ -307,8 +357,8 @@ actor ProjectStore {
             kept[name] = file
             bytes += file.data.count
         }
-        for file in files { if let data = result[file.name] { keep(file.name, SavedFile(file.asset, data: data)) } }
-        for (name, file) in savedFiles where file.image != nil { keep(name, file) }
+        for file in files { if let data = result[file.name] { keep(file.name, SavedFile(pixels: PixelIdentity(file.asset), data: data)) } }
+        for (name, file) in savedFiles where file.pixels.image != nil { keep(name, file) }
         savedFiles = kept
         return result
     }
@@ -584,8 +634,7 @@ actor ProjectStore {
         var ids = Set<UUID>()
         for layer in manifest.layers {
             guard ids.insert(layer.id).inserted, layer.transform.isValid,
-                  !layer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  layer.name.utf8.count <= 16_384,
+                  layer.name == ProjectManifest.layerName(layer.name),
                   layer.imageFile == nil || layer.imageFile == "\(layer.id.uuidString).png"
                     || (manifest.version >= 13 && layer.imageFile == "\(layer.id.uuidString).exr") else { throw ProjectError.invalid }
         }
@@ -658,19 +707,6 @@ actor ProjectStore {
             guard (1...GIFTimelineLimits.thumbnailSide).contains(width), (1...GIFTimelineLimits.thumbnailSide).contains(height),
                   width * height <= GIFSource.totalThumbnailPixelBudget - thumbnails else { throw ProjectError.tooLarge }
             thumbnails += width * height
-        }
-    }
-
-    private func pngData(_ image: CGImage) throws -> Data {
-        try autoreleasepool {
-            let data = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
-                throw ProjectError.encode
-            }
-            CGImageDestinationAddImage(destination, image, nil)
-            guard CGImageDestinationFinalize(destination) else { throw ProjectError.encode }
-            guard data.length <= 512 * 1024 * 1024 else { throw ProjectError.tooLarge }
-            return data as Data
         }
     }
 

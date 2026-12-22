@@ -161,7 +161,7 @@ struct NewCanvasSheet: View {
                     .font(.callout).foregroundStyle(.orange)
             }
             HStack(spacing: 10) {
-                Button("Open project") { onOpen?() }.buttonStyle(.bordered)
+                Button("Open") { onOpen?() }.buttonStyle(.bordered)
                 Button("Import") { session.showsImporter = true }.buttonStyle(.bordered)
                 Spacer()
                 Button("Create canvas") {

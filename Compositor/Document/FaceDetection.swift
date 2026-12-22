@@ -10,8 +10,12 @@ extension FaceLandmarks {
                          width: abs(corners[1].x - corners[0].x), height: abs(corners[1].y - corners[0].y))
         return FaceLandmarks(bounds: box, leftEye: map(leftEye), rightEye: map(rightEye), leftBrow: map(leftBrow),
                              rightBrow: map(rightBrow), nose: map(nose), outerLips: map(outerLips), contour: map(contour),
-                             innerLips: map(innerLips), leftPupil: leftPupil.map(transform), rightPupil: rightPupil.map(transform))
+                             innerLips: map(innerLips), leftPupil: leftPupil.map(transform), rightPupil: rightPupil.map(transform), yaw: yaw)
     }
+}
+
+private extension CGRect {
+    nonisolated var area: CGFloat { isNull ? 0 : width * height }
 }
 
 /// Finding the faces for a retouch, more carefully than Face-Aware Liquify needs: small faces in a wide shot are looked for
@@ -26,38 +30,130 @@ nonisolated enum FaceDetection {
         return found.map { refined($0, in: image) }.sorted { $0.bounds.midX < $1.bounds.midX }
     }
 
+    /// The faces a retouch of the whole picture works on: the ones a first look finds, and beside them the smaller ones it
+    /// passes over once it has a large one, which are looked for while the first are worked on.
+    static func everyone(in image: CGImage) throws -> (first: [FaceLandmarks], more: Later<[FaceLandmarks]>) {
+        let seen = try FaceLiquify.detect(in: image)
+        guard !seen.isEmpty else {
+            let found = try faces(in: image)
+            return (found, Later { [] })
+        }
+        let more = Later { try others(than: seen, in: image) }
+        return (try FaceMasks.inParallel(seen) { refined($0, in: image) }.sorted { $0.bounds.midX < $1.bounds.midX }, more)
+    }
+
+    /// The people `seen` leaves out: small faces found close up, large enough to have something to retouch, and not a face on a
+    /// poster, a photo or a screen. Rather one too few than a face made of a pattern.
+    static func others(than seen: [FaceLandmarks], in image: CGImage) throws -> [FaceLandmarks] {
+        let found = try inTiles(image, besides: seen.map(\.bounds), least: leastWidth(in: image))
+        return zip(found, try FaceMasks.inParallel(found) { isPerson($0, in: image) }).filter(\.1).map(\.0)
+    }
+
+    /// The narrowest face worth adding, in pixels: narrower, its eyes and lips are a few pixels each.
+    static func leastWidth(in image: CGImage) -> CGFloat { max(72, CGFloat(max(image.width, image.height)) * 0.012) }
+
+    /// Whether `face` is a person's standing there rather than one in a picture on the wall: there is a body under it, and no
+    /// frame round it that the body keeps within.
+    static func isPerson(_ face: FaceLandmarks, in image: CGImage) -> Bool {
+        let b = face.bounds, bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        for reach in [3, 5.5] as [CGFloat] {
+            let around = CGRect(x: b.midX - b.width * reach, y: b.midY - b.width * reach * 0.75, width: b.width * reach * 2, height: b.width * reach * 2)
+                .intersection(bounds).integral
+            guard around.width > 32, around.height > 32, let piece = image.cropping(to: around) else { return false }
+            let frames = VNDetectRectanglesRequest(), body = VNGeneratePersonSegmentationRequest()
+            frames.minimumSize = 0.2
+            frames.maximumObservations = 12
+            frames.minimumAspectRatio = 0.3
+            frames.quadratureTolerance = 25
+            frames.minimumConfidence = 0.4
+            body.qualityLevel = .balanced
+            body.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            guard (try? VNImageRequestHandler(cgImage: piece).perform([frames, body])) != nil,
+                  let buffer = body.results?.first?.pixelBuffer, let person = BodySkin.plane(buffer) else { return false }
+            /// Whether there is a person at a point, 0…1 across the part and down it.
+            func covers(_ x: CGFloat, _ y: CGFloat) -> Bool {
+                guard x >= 0, y >= 0, x < 1, y < 1 else { return false }
+                let column = Int(x * CGFloat(person.width)), row = Int(y * CGFloat(person.height))
+                return person.data[row * person.width + column] > 128
+            }
+            let middle = CGPoint(x: (b.midX - around.minX) / around.width, y: (b.midY - around.minY) / around.height)
+            let chest = CGPoint(x: middle.x, y: middle.y + b.width * 1.1 / around.height)
+            guard covers(middle.x, middle.y), chest.y >= 1 || covers(chest.x, chest.y) else { return false }
+            for frame in frames.results ?? [] {
+                let corners = [frame.topLeft, frame.topRight, frame.bottomRight, frame.bottomLeft].map { CGPoint(x: $0.x, y: 1 - $0.y) }
+                if holds(corners, middle), !crosses(corners, covers) { return false }
+            }
+        }
+        return true
+    }
+
+    /// Whether `point` is inside the four `corners`, in order round them.
+    static func holds(_ corners: [CGPoint], _ point: CGPoint) -> Bool {
+        let turns = corners.indices.map { index -> CGFloat in
+            let a = corners[index], b = corners[(index + 1) % corners.count]
+            return (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)
+        }
+        return turns.allSatisfy { $0 > 0 } || turns.allSatisfy { $0 < 0 }
+    }
+
+    /// Whether someone inside a frame goes on past its edge, as a person before a window does and one in a photo can't.
+    static func crosses(_ corners: [CGPoint], _ covers: (CGFloat, CGFloat) -> Bool) -> Bool {
+        let middle = CGPoint(x: corners.map(\.x).reduce(0, +) / 4, y: corners.map(\.y).reduce(0, +) / 4)
+        var across = 0, count = 0
+        for index in corners.indices {
+            let a = corners[index], b = corners[(index + 1) % corners.count]
+            for t in stride(from: CGFloat(0.02), to: 1, by: 0.02) {
+                let edge = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                func off(_ by: CGFloat) -> CGPoint { CGPoint(x: edge.x + (edge.x - middle.x) * by, y: edge.y + (edge.y - middle.y) * by) }
+                let within = off(-0.08), beyond = off(0.14)
+                guard beyond.x > 0, beyond.y > 0, beyond.x < 1, beyond.y < 1 else { continue }
+                count += 1
+                if covers(within.x, within.y), covers(beyond.x, beyond.y) { across += 1 }
+            }
+        }
+        return count > 0 && across >= 8
+    }
+
     /// Faces too small to see in a shrunken whole, found in overlapping squares a half and a quarter of the short side,
     /// each moved back into the photo's pixels; one found only in a tile must be found again close up, which keeps the leaves
     /// and shadows that look a little like faces out.
-    static func inTiles(_ image: CGImage) throws -> [FaceLandmarks] {
+    /// `besides`: faces known already, not looked for again; `least`: the narrowest one wanted.
+    static func inTiles(_ image: CGImage, besides: [CGRect] = [], least: CGFloat = 0) throws -> [FaceLandmarks] {
         let side = min(image.width, image.height)
-        var candidates: [FaceLandmarks] = []
         let width = CGFloat(image.width), height = CGFloat(image.height)
         /// Where tiles start along a side of `length`, half a tile apart, the last one flush with the far edge.
         func origins(_ length: CGFloat, _ tile: CGFloat) -> [CGFloat] {
             guard length > tile else { return [0] }
             return Array(stride(from: CGFloat(0), to: length - tile, by: max(1, tile / 2))) + [length - tile]
         }
+        var tiles: [(rect: CGRect, side: CGFloat)] = []
         for fraction in [2, 4] as [CGFloat] {
             let tile = max(64, (CGFloat(side) / fraction).rounded())
             for top in origins(height, tile) {
                 for left in origins(width, tile) {
                     let rect = CGRect(x: left, y: top, width: min(tile, width), height: min(tile, height)).integral
-                    guard let piece = image.cropping(to: rect), let faces = try? FaceLiquify.detect(in: piece) else { continue }
-                    for face in faces {
-                        // A face against an inner edge of the tile is cut off there: the next tile has it whole.
-                        let b = face.bounds, slack = tile * 0.02
-                        let cut = (b.minX < slack && rect.minX > 0) || (b.maxX > rect.width - slack && rect.maxX < width)
-                            || (b.minY < slack && rect.minY > 0) || (b.maxY > rect.height - slack && rect.maxY < height)
-                        if !cut { candidates.append(face.mapped { CGPoint(x: $0.x + rect.minX, y: $0.y + rect.minY) }) }
-                    }
+                    // A tile that is mostly a face known already has no room for another.
+                    if besides.contains(where: { $0.insetBy(dx: -$0.width * 0.1, dy: -$0.height * 0.1).intersection(rect).area > rect.area * 0.6 }) { continue }
+                    tiles.append((rect, tile))
                 }
             }
         }
+        let candidates = try FaceMasks.inParallel(tiles) { rect, tile -> [FaceLandmarks] in
+            guard let piece = image.cropping(to: rect), let faces = try? FaceLiquify.detect(in: piece) else { return [] }
+            return faces.compactMap { face in
+                // A face against an inner edge of the tile is cut off there: the next tile has it whole.
+                let b = face.bounds, slack = tile * 0.02
+                let cut = (b.minX < slack && rect.minX > 0) || (b.maxX > rect.width - slack && rect.maxX < width)
+                    || (b.minY < slack && rect.minY > 0) || (b.maxY > rect.height - slack && rect.maxY < height)
+                return cut ? nil : face.mapped { CGPoint(x: $0.x + rect.minX, y: $0.y + rect.minY) }
+            }
+        }.flatMap { $0 }
         // The widest of each face, found once close up to be sure.
         var kept: [FaceLandmarks] = []
         for face in candidates.sorted(by: { $0.bounds.width > $1.bounds.width }) {
-            if kept.contains(where: { overlap($0.bounds, face.bounds) > 0.3 }) { continue }
+            if kept.contains(where: { overlap($0.bounds, face.bounds) > 0.3 }) || face.bounds.width < least { continue }
+            // Nor in another's own face, where a nostril and an eye can pass for one.
+            if besides.contains(where: { overlap($0, face.bounds) > 0.3 }) { continue }
             if (try? closeConfirms(face, in: image)) == true { kept.append(refined(face, in: image)) }
         }
         return kept
@@ -107,9 +203,24 @@ nonisolated enum FaceDetection {
         let sx = CGFloat(piece.width) / CGFloat(source.width), sy = CGFloat(piece.height) / CGFloat(source.height)
         let toPhoto: (CGPoint) -> CGPoint = { CGPoint(x: $0.x * sx + rect.minX, y: $0.y * sy + rect.minY) }
         let best = faces.map { $0.mapped(toPhoto) }.max { overlap($0.bounds, face.bounds) < overlap($1.bounds, face.bounds) }
-        guard let best, overlap(best.bounds, face.bounds) > 0.5, !best.leftEye.isEmpty, !best.rightEye.isEmpty,
+        guard var best, overlap(best.bounds, face.bounds) > 0.5, !best.leftEye.isEmpty, !best.rightEye.isEmpty,
               !best.nose.isEmpty, !best.outerLips.isEmpty else { return face }
+        // The landmarks tell a face straight ahead from one turned an eighth or a quarter round and nothing between.
+        if best.yaw != 0, let turned = yaw(of: best.bounds, in: source, toPhoto) { best.yaw = turned }
         return best
+    }
+
+    /// How far the face at `bounds` is turned, to the degree, found in a crop whose pixels `toPhoto` puts in the photo's.
+    private static func yaw(of bounds: CGRect, in crop: CGImage, _ toPhoto: (CGPoint) -> CGPoint) -> CGFloat? {
+        let request = VNDetectFaceRectanglesRequest()
+        guard (try? VNImageRequestHandler(cgImage: crop).perform([request])) != nil else { return nil }
+        let width = CGFloat(crop.width), height = CGFloat(crop.height)
+        let found = (request.results ?? []).map { face -> (yaw: CGFloat?, overlap: CGFloat) in
+            let box = face.boundingBox
+            let from = toPhoto(CGPoint(x: box.minX * width, y: (1 - box.maxY) * height)), to = toPhoto(CGPoint(x: box.maxX * width, y: (1 - box.minY) * height))
+            return (face.yaw.map { CGFloat($0.doubleValue) }, overlap(CGRect(x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y), bounds))
+        }.max { $0.overlap < $1.overlap }
+        return found.flatMap { $0.overlap > 0.5 ? $0.yaw : nil }
     }
 
     /// `image` with its shadows opened up, for a second look at a low-key photo that showed no face.

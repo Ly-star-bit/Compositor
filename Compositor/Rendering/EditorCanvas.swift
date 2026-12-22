@@ -36,6 +36,10 @@ final class CanvasView: NSView {
     /// What each such layer was made from on the last frame, and the one waiting to be made.
     private var exactLatest: [UUID: [String]] = [:]
     private var exactWaiting: [UUID: [String]] = [:]
+    /// The exact pictures being made, and the last of them: they are made one after another, never two at once.
+    private var exactMaking: [UUID: (key: [String], number: Int, task: Task<Void, Never>)] = [:]
+    private var exactLast: Task<Void, Never>?
+    private var exactCount = 0
     /// Whether every Reduce Noise and Lens Effects layer on the last frame has its picture made for what it showed.
     var adjustmentsSettled: Bool { exactLatest.allSatisfy { exactAdjustments[$0.key]?.key == $0.value } }
     /// The adjustments too slow to work out every frame, which `exactAdjustments` keeps instead.
@@ -665,7 +669,7 @@ final class CanvasView: NSView {
     func synchronizeDisplay() -> Bool {
         // The stroke is over: what its surface holds stands in until the layer's own effects have been rebuilt from
         // the pixels it left, so nothing blinks at the end of a stroke.
-        if session.brushStroke == nil, let surface = strokeSurface {
+        if let surface = strokeSurface, session.strokeShown(on: surface.layerID) == nil {
             if let built = surface.image, let placement = surface.placement {
                 session.effectsPreviews.seed(surface.layerID, image: built, placement: placement)
             }
@@ -1096,7 +1100,7 @@ final class CanvasView: NSView {
     private func drawMaskAlone(_ mask: LayerMask, of layer: ImageLayer, document: CanvasDocument, scale: CGFloat,
                                center: (CGPoint) -> CGPoint, in context: CGContext) {
         let origin = center(.zero)
-        context.setFillColor(gray: LayerMask.background(of: mask.asset.thumbnail), alpha: 1)
+        context.setFillColor(gray: layer.maskBackground, alpha: 1)
         context.fill(CGRect(x: origin.x, y: origin.y, width: document.size.width * scale, height: document.size.height * scale))
         if let stroke = session.brushStroke ?? session.gradientEdit?.raster, stroke.isMask, stroke.layer.id == layer.id {
             let placed = stroke.paintTransform
@@ -1173,9 +1177,9 @@ final class CanvasView: NSView {
                 defer { normalBlendLayerID = nil }
                 if SeparableBlend.draw(mode, in: context, body: { drawOwn(id, $0) }) { return }
             }
-            let stroke = session.brushStroke?.layer.id == layer.id ? session.brushStroke
-                : session.gradientEdit?.raster.layer.id == layer.id ? session.gradientEdit?.raster
-                : session.pixelMove?.raster.layer.id == layer.id ? session.pixelMove?.raster : nil
+            let stroke = session.strokeShown(on: layer.id)
+                ?? (session.gradientEdit?.raster.layer.id == layer.id ? session.gradientEdit?.raster
+                : session.pixelMove?.raster.layer.id == layer.id ? session.pixelMove?.raster : nil)
             // An empty layer has nothing to draw, unless a filter (Vignette) is previewing pixels onto it.
             guard layer.asset != nil || stroke != nil || session.filterEdit?.previewImage(for: layer.id) != nil else { return }
             // Smudge or Liquify in progress: the layer as the stroke has reshaped it so far, across the canvas.
@@ -1370,8 +1374,8 @@ final class CanvasView: NSView {
                 clip(ctx)
                 return
             }
-            if let image = layer.mask?.enabledImage {
-                FolderMaskClip(image: image, transform: layer.transform).apply(scale: scale, center: center(layer.transform.center), in: ctx)
+            if let mask = self.session.displayedAdjustmentMask(for: layer), let placed = mask.placement {
+                FolderMaskClip(image: mask.asset.image, transform: placed).apply(scale: scale, center: center(placed.center), in: ctx)
             }
         }
         if place == .bottom {
@@ -1856,14 +1860,24 @@ final class CanvasView: NSView {
         // the circle what a click would stamp there.
         var sample: CGPoint?
         var preview: CGImage?
+        if session.tool != .cloneStamp || !session.cloneSettings.sampleAllLayers || session.document == nil { session.shownComposite.forget() }
+        // Spot Healing's likewise, of what lies under the layer.
+        if session.tool != .spotHealing || !session.spotHealingSamplesAllLayers || session.document == nil { session.underHealing.forget() }
+        else if shows, brushPointer != nil, session.canPaint { session.prepareHealing() }
         if shows, session.tool == .cloneStamp, let pointer = brushPointer, let document = session.document {
             let point = session.viewport.documentPoint(from: pointer, documentSize: document.size)
             if let source = session.cloneSamplePoint(for: point) {
                 sample = session.viewport.viewPoint(from: source, documentSize: document.size)
             }
+            // Sampling all layers, what a press will copy from is made while the pointer is on its way.
+            var composite: CGImage?
+            if session.brushStroke == nil, session.cloneSettings.sampleAllLayers, session.canPaint, let shown = session.shownSnapshot() {
+                session.shownComposite.whenReady = { [weak self] in self?.updateBrushCursor() }
+                composite = session.shownComposite.picture(of: shown)
+            }
             if session.brushStroke == nil, !optionHeld, let offset = session.cloneStrokeOffset(at: point) {
                 preview = clonePreview(center: CGPoint(x: point.x + offset.width, y: point.y + offset.height),
-                                       diameter: diameter, document: document)
+                                       diameter: diameter, document: document, composite: composite)
             }
         }
         brushCursor.update(point: shows ? brushPointer : nil, diameter: max(1, diameter * session.viewport.pointsPerPixel),
@@ -1902,17 +1916,20 @@ final class CanvasView: NSView {
         let undoCount: Int
         let allLayers: Bool
         let layerID: UUID?
+        /// Sampling all layers: which picture of them, and whether it was there.
+        let state: Int
+        let isComposited: Bool
     }
     private var clonePreviewCache: (key: ClonePreviewKey, image: CGImage?)?
 
     /// What a Clone Stamp click would copy into the brush circle: the source around `center`
     /// (document pixels), rendered for just that area at screen resolution and reused until the
-    /// pointer, zoom, brush, or document changes.
-    private func clonePreview(center: CGPoint, diameter: CGFloat, document: CanvasDocument) -> CGImage? {
+    /// pointer, zoom, brush, or document changes. `composite`: all layers, once there is a picture of them to copy from.
+    private func clonePreview(center: CGPoint, diameter: CGFloat, document: CanvasDocument, composite: CGImage?) -> CGImage? {
         let scale = session.viewport.pointsPerPixel * session.viewport.backingScale
         let key = ClonePreviewKey(center: center, diameter: diameter, scale: scale, revision: session.brushRevision,
                                   undoCount: session.history.undoCount, allLayers: session.cloneSettings.sampleAllLayers,
-                                  layerID: session.activeLayerID)
+                                  layerID: session.activeLayerID, state: session.shownComposite.state, isComposited: composite != nil)
         if let cache = clonePreviewCache, cache.key == key { return cache.image }
         let side = min(1024, max(1, Int((diameter * scale).rounded(.up))))
         var image: CGImage?
@@ -1921,7 +1938,14 @@ final class CanvasView: NSView {
             context.scaleBy(x: perPixel, y: perPixel)
             context.translateBy(x: diameter / 2 - center.x, y: diameter / 2 - center.y)
             context.interpolationQuality = .medium
-            if session.cloneSettings.sampleAllLayers {
+            if let composite {
+                let around = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
+                    .insetBy(dx: -2, dy: -2).integral.intersection(CGRect(origin: .zero, size: document.size))
+                if let part = around.isEmpty ? nil : composite.cropping(to: around) {
+                    let placed = LayerTransform(origin: around.origin, size: around.size)
+                    LayerRenderer.draw(part, transform: placed, center: placed.center, in: context)
+                }
+            } else if session.cloneSettings.sampleAllLayers {
                 session.drawLiveComposite(document, in: context)
             } else if let layer = session.activeLayer, let source = layer.asset?.image {
                 let transform = session.displayedTransform(for: layer)
@@ -2217,7 +2241,7 @@ final class CanvasView: NSView {
         session.effectSelection = nil
         optionHeld = event.modifierFlags.contains(.option)
         window?.makeFirstResponder(self)
-        guard session.document != nil, !session.isProjectBusy, !session.isImporting else { return }
+        guard session.document != nil, !session.isProjectBusy || session.canQueueHealing, !session.isImporting else { return }
         let point = convert(event.locationInWindow, from: nil)
         if session.filterEdit?.samplesWhiteBalance == true, !spaceHeld, let document = session.document {
             session.sampleCameraRawWhiteBalance(at: session.viewport.documentPoint(from: point, documentSize: document.size))
@@ -2505,7 +2529,7 @@ final class CanvasView: NSView {
         }
         brushPointer = point
         updateBrushCursor()
-        if session.brushStroke != nil || session.warpStroke != nil, !session.isProjectBusy, let document = session.document {
+        if session.brushStroke != nil || session.warpStroke != nil, !session.refusesStrokes, let document = session.document {
             let pixel = brushPixel(session.viewport.documentPoint(from: point, documentSize: document.size),
                                    shift: event.modifierFlags.contains(.shift))
             session.continueBrush(at: pixel, pressure: Self.penPressure(event))
@@ -2732,7 +2756,7 @@ final class CanvasView: NSView {
             if session.colorPicker != nil { ColorPickerPanelController.refocus() }
             return
         }
-        if session.brushStroke != nil || session.warpStroke != nil, !session.isProjectBusy {
+        if session.brushStroke != nil || session.warpStroke != nil, !session.refusesStrokes {
             // The last point is kept on the Shift line too, or letting go would draw a stray segment out to the pointer.
             if let document = session.document {
                 session.continueBrush(at: brushPixel(session.viewport.documentPoint(from: convert(event.locationInWindow, from: nil),
@@ -2850,9 +2874,10 @@ final class CanvasView: NSView {
             if event.keyCode != 49 { super.keyDown(with: event); return }
         }
         if session.brushStroke != nil || session.warpStroke != nil {
-            if event.keyCode == 53 && !session.isProjectBusy { session.cancelBrush(); synchronizeDisplay() }
+            if event.keyCode == 53 && !session.refusesStrokes { session.cancelBrush(); synchronizeDisplay() }
             return
         }
+        if event.keyCode == 53, session.healing != nil { session.giveUpHealing(); synchronizeDisplay(); return }
         if session.lassoDraft != nil, [53, 36, 76, 51, 117].contains(event.keyCode) {
             if event.keyCode == 53 { session.cancelLasso() }
             else if [36, 76].contains(event.keyCode) { session.finishLasso() }
@@ -2974,7 +2999,7 @@ final class CanvasView: NSView {
     override func resignFirstResponder() -> Bool {
         // The key that held the compare view up may be let go elsewhere.
         session.endCompare()
-        if !session.isProjectBusy { session.cancelBrush() }
+        if !session.refusesStrokes { session.cancelBrush() }
         brushPointer = nil
         updateBrushCursor()
         cropDrag = nil
@@ -3480,10 +3505,10 @@ extension CanvasView {
         return true
     }
 
-    /// Makes `id`'s picture once the canvas has settled on `key`: what's under it composited as Copy Merged would, on
-    /// the main thread, then the adjustment worked on it off it (the slow part), then a redraw to show it.
+    /// Makes `id`'s picture once the canvas has settled on `key`: what's under it composited as Copy Merged would, then
+    /// the adjustment worked on it, both off the main thread, then a redraw to show it.
     private func makeExact(_ id: UUID, key: [String], adjustment: LayerAdjustment) {
-        guard exactWaiting[id] != key else { return }
+        guard exactWaiting[id] != key, exactMaking[id]?.key != key else { return }
         exactWaiting[id] = key
         // On the run loop, so it waits while a drag or a slider keeps the canvas busy.
         Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in MainActor.assumeIsolated {
@@ -3495,20 +3520,37 @@ extension CanvasView {
             for index in document.layers.indices where document.layers[index].isGroup != true && !underneath.contains(document.layers[index].id) {
                 document.layers[index].isVisible = false
             }
-            let width = Int(document.size.width.rounded()), height = Int(document.size.height.rounded())
-            guard let context = try? BrushRaster.context(width: width, height: height, mask: false) else { return }
-            self.session.drawLiveComposite(document, in: context)
-            guard let below = context.makeImage() else { return }
-            Task.detached(priority: .userInitiated) {
-                guard let image = try? adjustment.apply(below, document: document.size) else { return }
-                await MainActor.run {
-                    guard self.exactLatest[id] == key else { return }
-                    self.exactAdjustments = self.exactAdjustments.filter { self.exactLatest[$0.key] != nil }
-                    self.exactAdjustments[id] = (key, image)
-                    self.needsDisplay = true
-                }
+            guard let below = self.session.shownSnapshot(of: document.layers) else { return }
+            // One the document has moved on from ends at its next step, and this one waits for it.
+            self.exactMaking[id]?.task.cancel()
+            self.exactCount += 1
+            let size = document.size, before = self.exactLast, number = self.exactCount
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                await before?.value
+                let image = Self.exactPicture(over: below, adjustment: adjustment, size: size)
+                await self?.finishExact(id, key: key, number: number, image: image)
             }
+            self.exactMaking[id] = (key, number, task)
+            self.exactLast = task
         } }
+    }
+
+    nonisolated private static func exactPicture(over below: ProjectSnapshot, adjustment: LayerAdjustment, size: CGSize) -> CGImage? {
+        guard !Task.isCancelled, let picture = try? SnapshotCompositor.composite(below), !Task.isCancelled else { return nil }
+        return try? adjustment.apply(picture, document: size)
+    }
+
+    private func finishExact(_ id: UUID, key: [String], number: Int, image: CGImage?) {
+        // Changed and changed back, the same picture may have been asked for again meanwhile: this one will do.
+        if let making = exactMaking[id], making.number == number || (image != nil && making.key == key) {
+            making.task.cancel()
+            exactMaking[id] = nil
+        }
+        if exactMaking.isEmpty { exactLast = nil }
+        guard let image, exactLatest[id] == key else { return }
+        exactAdjustments = exactAdjustments.filter { exactLatest[$0.key] != nil }
+        exactAdjustments[id] = (key, image)
+        needsDisplay = true
     }
 
     /// The frame the GPU would draw, `size` screen pixels across, for comparing with the Core Graphics canvas.
@@ -3734,7 +3776,7 @@ extension CanvasView {
         // Option-click on a mask thumbnail: that mask by itself, gray across the canvas (its edge tone past its pixels),
         // with a stroke or gradient being laid into it, as `drawMaskAlone` draws it on the Core Graphics canvas.
         if let layer = session.maskAloneLayer, let mask = layer.mask {
-            let edge = LayerMask.background(of: mask.asset.thumbnail)
+            let edge = layer.maskBackground
             let back = CIImage(color: CIColor(red: edge, green: edge, blue: edge))
                 .cropped(to: CGRect(origin: .zero, size: document.size).applying(placement.mapping))
             let placed: CIImage?
@@ -3889,8 +3931,8 @@ extension CanvasView {
                 }
                 return GPUBlend.faded(placed, opacity)
             }
-            let stroke = session.brushStroke?.layer.id == layer.id ? session.brushStroke
-                : session.gradientEdit?.raster.layer.id == layer.id ? session.gradientEdit?.raster : nil
+            let stroke = session.strokeShown(on: layer.id)
+                ?? (session.gradientEdit?.raster.layer.id == layer.id ? session.gradientEdit?.raster : nil)
             if let stroke {
                 guard let image = painted(layer, stroke: stroke, opacity: opacity) else { unsupported = true; return nil }
                 return image
@@ -4055,7 +4097,8 @@ extension CanvasView {
             }
             if layer.mask?.isEnabled == true, let edit = liveMaskEdit(for: layer.id), let placed = paintedMask(edit) {
                 multiply(placed)
-            } else if let own = layer.mask?.enabledImage, let placed = placement.place(own, transform: layer.transform, mask: true) {
+            } else if let own = session.displayedAdjustmentMask(for: layer), let place = own.placement,
+                      let placed = placement.place(own.asset.image, transform: place, mask: true) {
                 multiply(placed)
             }
             if folders {
@@ -4110,7 +4153,9 @@ extension CanvasView {
         func adjustmentPrint(_ layer: ImageLayer, _ adjustment: LayerAdjustment) -> String {
             if liveMaskEdit(for: layer.id) != nil { return transient() }
             let mask = layer.mask.map { "\(ObjectIdentifier($0.asset.image)) \($0.isEnabled)" } ?? "unmasked"
-            return "adjustment \(layer.id) \(adjustment) \(mask) \(layer.transform) \(layer.effectiveOpacity(in: byID)) "
+            // Shaped by a transform of its group, the mask is made for that draft and those corners.
+            let moved = session.transformEdit?.group?.originals[layer.id] == nil ? "" : "\(session.transformEdit!.draft) \(session.transformEdit!.corners ?? []) "
+            return "adjustment \(layer.id) \(adjustment) \(mask) \(session.adjustmentMaskTransform(for: layer)) \(moved)\(layer.effectiveOpacity(in: byID)) "
                 + "\(session.displayedBlendMode(for: layer))"
         }
         note("frame \(placement.mapping) \(placement.scale) \(hasHDR) \(document.size)")

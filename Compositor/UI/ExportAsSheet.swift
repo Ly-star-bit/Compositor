@@ -12,24 +12,32 @@ struct ExportAsSheet: View {
     /// The document's layers, which Channel Pack and GIF read; without it, neither is offered.
     let snapshot: ProjectSnapshot?
     private var formats: [ExportFormat] {
-        ExportFormat.allCases.filter { ($0 != .exr || hdrRaster != nil) && (($0 != .channelPack && $0 != .gif && $0 != .psd) || snapshot != nil) }
+        ExportFormat.allCases.filter { ($0 != .exr || hdrRaster != nil) && ($0 != .heic || ImageExporter.writesHEIC) && (($0 != .channelPack && $0 != .gif && $0 != .psd) || snapshot != nil) }
     }
     let session: EditorSession
-    let finish: ((data: Data, format: ExportFormat)?) -> Void
-    @State private var format: ExportFormat
-    @State private var options: JPEGOptions
-    @State private var gifOptions: GIFExportOptions
-    @State private var width: Int
-    @State private var height: Int
+    /// The presets, and what was exported last, which the dialog starts from.
+    let choices: ExportChoices
+    /// The name the files take, before a suffix and the extension.
+    let stem: String
+    let finish: (ExportRequest?) -> Void
+    /// The settings shown: their own file, and what a new preset is made of.
+    @State private var export: ExportSettings
+    /// What is ticked for export: the settings themselves, and presets.
+    @State private var includesSettings: Bool
+    @State private var ticked: Set<UUID>
+    /// The preset whose settings were put in last.
+    @State private var selectedPreset: UUID?
+    @State private var folder: ExportFolder?
+    private var format: ExportFormat { export.format }
+    private var width: Int { export.size.pixels(width: raster.image.width, height: raster.image.height).width }
+    private var height: Int { export.size.pixels(width: raster.image.width, height: raster.image.height).height }
     /// Channel Pack's red, green, blue and alpha, in that order.
     @State private var channels: [ChannelPack.Source]
     /// Each document's last Channel Pack choices, while the app is open.
     @MainActor private static var channelChoices: [UUID: [ChannelPack.Source]] = [:]
-    /// JPEG's quality from the last export, which the next one starts from.
-    private static let qualityKey = "jpegExportQuality"
 
     init(raster: ExportRaster, deepRaster: ExportRaster? = nil, hdrRaster: ExportRaster? = nil, snapshot: ProjectSnapshot? = nil,
-         session: EditorSession, format: ExportFormat, finish: @escaping ((data: Data, format: ExportFormat)?) -> Void) {
+         session: EditorSession, choices: ExportChoices, format: ExportFormat, stem: String, finish: @escaping (ExportRequest?) -> Void) {
         self.raster = raster
         self.snapshot = snapshot
         self.deepRaster = deepRaster
@@ -40,26 +48,25 @@ struct ExportAsSheet: View {
         _channels = State(initialValue: remembered?.count == 4 ? remembered!
                           : ChannelPack.Channel.allCases.map { ChannelPack.defaultSource(for: $0, in: layers) })
         self.session = session
+        self.choices = choices
+        self.stem = stem
         self.finish = finish
-        var start = JPEGOptions()
-        if let saved = UserDefaults.standard.object(forKey: Self.qualityKey) as? Double, saved.isFinite {
-            start.quality = min(1, max(0, saved))
-        }
-        _options = State(initialValue: start)
-        _gifOptions = State(initialValue: GIFExportOptions())
-        _format = State(initialValue: (format == .exr && hdrRaster == nil) || ((format == .channelPack || format == .psd) && snapshot == nil) ? .png : format)
-        _width = State(initialValue: raster.image.width)
-        _height = State(initialValue: raster.image.height)
+        let unavailable = (format == .exr && hdrRaster == nil) || ((format == .channelPack || format == .psd) && snapshot == nil)
+        let last = choices.last
+        _export = State(initialValue: ExportSettings(format: unavailable ? .png : format, quality: choices.quality,
+                                                     size: last?.settings.size ?? ExportSize(), suffix: last?.settings.suffix ?? ""))
+        let presets = Set(last?.presets ?? []).intersection(choices.presets.map(\.id))
+        _ticked = State(initialValue: presets)
+        _includesSettings = State(initialValue: last?.includesSettings != false || presets.isEmpty)
+        _folder = State(initialValue: last?.folder)
     }
 
     /// What's written depends on these; a change makes a new preview.
     struct Settings: Equatable {
-        var format: ExportFormat
-        var options: JPEGOptions
-        var gifOptions: GIFExportOptions
+        var export: ExportSettings
         var width: Int
         var height: Int
-        var sixteenBit: Bool
+        var format: ExportFormat { export.format }
         /// In this CMYK profile's inks, for print (JPEG, TIFF and PDF); nil for RGB.
         var cmyk: CMYKProfile?
         /// Channel Pack's sources; empty for the other formats.
@@ -73,17 +80,22 @@ struct ExportAsSheet: View {
         var durations: [TimeInterval] = []
     }
     private var settings: Settings {
-        Settings(format: format, options: options, gifOptions: gifOptions, width: width, height: height, sixteenBit: sixteenBit && format == .png && deepRaster != nil,
-                 cmyk: cmyk && takesCMYK ? profile : nil, channels: format == .channelPack ? channels : [])
+        // The suffix is only the file's name.
+        var export = export
+        export.suffix = ""
+        export.sixteenBit = export.sixteenBit && format == .png && deepRaster != nil
+        export.keepsAdjustments = export.keepsAdjustments || format != .psd
+        return Settings(export: export, width: width, height: height,
+                        cmyk: cmyk && takesCMYK ? profile : nil, channels: format == .channelPack ? channels : [])
     }
-    /// The formats that can be written in a printer's inks.
-    private var takesCMYK: Bool { format == .jpeg || format == .tiff || format == .pdf }
+    private var hasPhotoshopAdjustments: Bool {
+        snapshot?.manifest.layers.contains { $0.adjustment.flatMap(PSDAdjustments.block) != nil } == true
+    }
+    private var takesCMYK: Bool { format.takesCMYK }
     /// CMYK for print: off each time, as most exports are for screens.
-    @State private var cmyk = false
+    private var cmyk: Bool { export.cmyk }
     /// The CMYK profile, as View › CMYK › Profile sets it.
     private var profile: CMYKProfile? { session.proofProfile ?? CMYK.chosen }
-    /// A PNG at 16 bits a channel: off by default, it's about twice the size.
-    @State private var sixteenBit = false
     @State private var result: Encoded?
     @State private var error: String?
     @State private var gifProgress: (completed: Int, total: Int)?
@@ -98,7 +110,27 @@ struct ExportAsSheet: View {
         zoom ?? JPEGPreview.fitZoom(width: width, height: height, in: JPEGPreview.frame, displayScale: displayScale)
     }
 
-    var body: some View { sheet.roundedControls().panelSurface() }
+    /// What the button exports, and what the next dialog starts from.
+    private var choice: LastExport {
+        LastExport(settings: export, includesSettings: includesSettings, presets: choices.presets.map(\.id).filter(ticked.contains), folder: folder)
+    }
+    private var outputs: [ExportSettings] { choices.outputs(of: choice) }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ExportPresetList(choices: choices, export: $export, includesSettings: $includesSettings, ticked: $ticked,
+                             selected: $selectedPreset, folder: $folder, writesSeveral: outputs.count > 1)
+                .frame(width: 250).frame(maxHeight: .infinity, alignment: .top)
+            Divider()
+            sheet
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .roundedControls().panelSurface()
+        // Changing a setting is meant to be exported; putting a preset's in is only looking at it.
+        .onChange(of: export) { _, new in
+            if !choices.presets.contains(where: { $0.id == selectedPreset && $0.settings == new }) { includesSettings = true }
+        }
+    }
     @ViewBuilder private var sheet: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
@@ -106,7 +138,7 @@ struct ExportAsSheet: View {
                 Spacer()
                 if format == .gif, let result, result.durations.count > 1 {
                     Button {
-                        if !isGIFPreviewPlaying, gifPreviewIndex == result.durations.count - 1, !gifOptions.loopsForever {
+                        if !isGIFPreviewPlaying, gifPreviewIndex == result.durations.count - 1, !export.gif.loopsForever {
                             gifPreviewIndex = 0
                             gifPreviewImage = result.preview
                         }
@@ -143,7 +175,7 @@ struct ExportAsSheet: View {
                     // The everyday formats side by side, JPEG first; the rest (PDF, and EXR with an HDR layer) in a menu beside them,
                     // which takes the chosen one's name.
                     HStack(spacing: 12) {
-                        CompositorSegmentedPicker("Format", selection: $format,
+                        CompositorSegmentedPicker("Format", selection: $export.format,
                                                  options: [ExportFormat.jpeg, .png]) {
                             Text($0.title)
                         }.fixedSize()
@@ -155,33 +187,44 @@ struct ExportAsSheet: View {
                 GridRow {
                     Text("Size")
                     HStack(spacing: 6) {
-                        sizeField(width, set: setWidth).help("Width in pixels; the height follows, keeping the proportions")
-                        Text("×").foregroundStyle(.secondary)
-                        sizeField(height, set: setHeight).help("Height in pixels; the width follows, keeping the proportions")
-                        Text("px").foregroundStyle(.secondary)
-                        Menu("\(scalePercent)%") {
-                            ForEach([25, 50, 75, 100, 200], id: \.self) { percent in
-                                Button("\(percent)%") { setScale(Double(percent) / 100) }
-                            }
+                        sizeMenu
+                        if export.size.rule != .full {
+                            TextField("", value: sizeValue, format: .number.grouping(.never).precision(.fractionLength(0)))
+                                .frame(width: 60).multilineTextAlignment(.trailing)
+                                .arrowSteps(value: { export.size.value }, change: { sizeValue.wrappedValue = $0 })
+                                .accessibilityLabel(export.size.rule.title)
+                            Text(export.size.rule == .percent ? "%" : "px").foregroundStyle(.secondary)
                         }
-                        .fixedSize().help("Scale the export: the document stays as it is")
+                        Text("\(String(width)) × \(String(height)) px").foregroundStyle(.secondary).monospacedDigit().padding(.leading, 6)
+                            .help("The size of the file, keeping the picture’s proportions")
+                        if export.size.rule != .full {
+                            Toggle("Allow enlarging", isOn: $export.size.enlarges).toggleStyle(.checkbox).padding(.leading, 6)
+                                .help("Off, a picture smaller than this goes out at its own size")
+                        }
                     }
                 }
                 }
-                if format == .psd, let notes = snapshot.flatMap({ PSDWriter.summary(PSDWriter.notes(for: $0)) }) {
+                if format == .psd, hasPhotoshopAdjustments {
+                    GridRow {
+                        Text("Layers")
+                        Toggle("Keep adjustment layers", isOn: $export.keepsAdjustments).toggleStyle(.checkbox)
+                            .help("Adjustments Photoshop also has are written as its own adjustment layers, still editable there. Off, only the flattened picture in the file shows them.")
+                    }
+                }
+                if format == .psd, let notes = snapshot.flatMap({ PSDWriter.summary(PSDWriter.notes(for: $0, keepsAdjustments: export.keepsAdjustments)) }) {
                     GridRow {
                         Text("Changes")
                         Text(notes).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: 420, alignment: .leading)
                     }
                 }
-                if format == .jpeg || format == .webp {
+                if format.hasQuality {
                     GridRow {
                         Text("Quality")
                         HStack {
-                            AppSlider(value: $options.quality, in: 0...1, step: 0.01).frame(width: 300)
+                            AppSlider(value: $export.quality, in: 0...1, step: 0.01).frame(width: 300)
                             // WebP at 100% is lossless: every pixel kept, as in a PNG.
-                            Text(format == .webp && options.quality >= 1 ? "Lossless" : "\(Int((options.quality * 100).rounded()))%")
+                            Text(format == .webp && export.quality >= 1 ? "Lossless" : "\(Int((export.quality * 100).rounded()))%")
                                 .monospacedDigit().frame(width: format == .webp ? 60 : 45, alignment: .trailing)
                         }
                         .help(format == .webp ? "At 100%, WebP is lossless: every pixel is kept, as in a PNG." : "")
@@ -190,7 +233,7 @@ struct ExportAsSheet: View {
                 if format == .png, deepRaster != nil {
                     GridRow {
                         Text("Depth")
-                        Toggle("16 bits per channel", isOn: $sixteenBit)
+                        Toggle("16 bits per channel", isOn: $export.sixteenBit)
                             .toggleStyle(.checkbox)
                             .help("Keep the 16-bit layers' full precision, in a file about twice the size")
                     }
@@ -226,7 +269,7 @@ struct ExportAsSheet: View {
                 if format == .gif {
                     GridRow {
                         Text("Loop")
-                        CompositorSegmentedPicker("Loop", selection: $gifOptions.loopsForever,
+                        CompositorSegmentedPicker("Loop", selection: $export.gif.loopsForever,
                                                  options: [true, false]) {
                             $0 ? Text("Forever") : Text("Once")
                         }.fixedSize()
@@ -234,7 +277,7 @@ struct ExportAsSheet: View {
                     }
                     GridRow {
                         Text("Transparency")
-                        Toggle("Keep transparent areas", isOn: $gifOptions.keepsTransparency)
+                        Toggle("Keep transparent areas", isOn: $export.gif.keepsTransparency)
                             .toggleStyle(.checkbox)
                             .help("GIF keeps fully transparent or opaque pixels; soft edges use a 50% threshold.")
                     }
@@ -243,8 +286,31 @@ struct ExportAsSheet: View {
                         Text(gifSummary).foregroundStyle(.secondary)
                     }
                 }
+                GridRow {
+                    Text("Suffix")
+                    HStack(spacing: 8) {
+                        TextField("None", text: $export.suffix).frame(width: 110)
+                            .help("Added to the file’s name, so several sizes of one picture can sit in one folder")
+                        Text(ExportName.files([export], stem: stem)[0]).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 340, alignment: .leading)
+                    }
+                }
+                if format.holdsPhotoMetadata, let photo = raster.photo, !photo.isEmpty {
+                    GridRow {
+                        Text("Camera Data")
+                        HStack(spacing: 12) {
+                            Text(photo.summary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                .frame(maxWidth: photo.hasLocation ? 320 : 440, alignment: .leading)
+                                .help("The camera, lens, exposure, date, author, copyright, caption and keywords go in the file")
+                            if photo.hasLocation {
+                                Toggle("Include location", isOn: $export.includesLocation).toggleStyle(.checkbox)
+                                    .help("Also put in the file where the photo was taken (GPS)")
+                            }
+                        }
+                    }
+                }
                 // JPEG has no transparency, and a PDF's page shows through it, so both fill it with a color.
-                if format == .jpeg || format == .pdf || (format == .tiff && cmyk) || (format == .gif && !gifOptions.keepsTransparency) {
+                if format == .jpeg || format == .pdf || (format == .tiff && cmyk) || (format == .gif && !export.gif.keepsTransparency) {
                     GridRow {
                         Text("Background")
                         DialogColorSwatch(title: "Export Background", color: format == .gif ? gifMatte : matte, session: session)
@@ -262,20 +328,14 @@ struct ExportAsSheet: View {
                         .foregroundStyle(.secondary).monospacedDigit()
                 }
                 Button("Cancel") { DialogColorSwatch.closePicker(session); finish(nil) }.configuredNativeShortcut(.escape)
-                Button("Export…") {
-                    DialogColorSwatch.closePicker(session)
-                    if format == .jpeg || format == .webp { UserDefaults.standard.set(options.quality, forKey: Self.qualityKey) }
-                    if format == .channelPack, let snapshot { Self.channelChoices[snapshot.manifest.documentID] = channels }
-                    if let result { finish((result.data, result.settings.format)) }
-                }
+                Button(exportTitle) { exportTicked() }
                     .configuredNativeShortcut(.return)
-                    .disabled(!isReady)
+                    .disabled(outputs.isEmpty || (!isReady && outputs.contains { $0.makesSameFile(as: export) }))
             }
             if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).frame(maxWidth: JPEGPreview.frame.width, alignment: .leading) }
         }
         .padding(24)
         .onAppear {
-            setScale(Double(width) / Double(raster.image.width))
             session.previewZoom = { command in
                 switch command {
                 case .zoomIn: zoomBy(1)
@@ -286,7 +346,6 @@ struct ExportAsSheet: View {
             }
         }
         .onDisappear { session.previewZoom = nil }
-        .onChange(of: format) { setScale(Double(width) / Double(raster.image.width)) }
         .task(id: settings) {
             let requested = settings
             error = nil
@@ -295,7 +354,7 @@ struct ExportAsSheet: View {
                 try await Task.sleep(for: .milliseconds(200))
                 if requested.format == .gif, let snapshot {
                     let encoded = try await GIFExporter.shared.encode(snapshot, width: requested.width, height: requested.height,
-                        options: requested.gifOptions) { completed, total in
+                        options: requested.export.gif) { completed, total in
                             await MainActor.run {
                                 if settings == requested { gifProgress = (completed, total) }
                             }
@@ -308,7 +367,7 @@ struct ExportAsSheet: View {
                     return
                 }
                 if requested.format == .psd, let snapshot {
-                    let written = try await ImageExporter.shared.psdData(snapshot)
+                    let written = try await ImageExporter.shared.psdData(snapshot, keepsAdjustments: requested.export.keepsAdjustments)
                     try Task.checkCancellation()
                     result = Encoded(settings: requested, data: written.data, preview: written.preview)
                     return
@@ -320,31 +379,7 @@ struct ExportAsSheet: View {
                     result = Encoded(settings: requested, data: packed.data, preview: packed.preview)
                     return
                 }
-                let source = requested.format == .exr ? hdrRaster ?? raster : requested.sixteenBit ? deepRaster ?? raster : raster
-                let sized = try await ImageExporter.shared.resized(source, width: requested.width, height: requested.height)
-                let data: Data, preview: CGImage
-                switch requested.format {
-                case .jpeg:
-                    let encoded = try await ImageExporter.shared.jpeg(sized, options: requested.options, cmyk: requested.cmyk)
-                    (data, preview) = (encoded.data, encoded.preview)
-                case .webp: (data, preview) = try await ImageExporter.shared.webp(sized, quality: requested.options.quality)
-                case .tiff:
-                    let matte = CGColor(srgbRed: requested.options.red, green: requested.options.green, blue: requested.options.blue, alpha: 1)
-                    (data, preview) = try await ImageExporter.shared.tiffData(sized, cmyk: requested.cmyk, matte: matte)
-                case .png, .channelPack: (data, preview) = (try await ImageExporter.shared.pngData(sized), sized.image)
-                // Shown as everything is, brighter than white as white.
-                case .exr: (data, preview) = (try await ImageExporter.shared.exrData(sized), try DeepLayer.dithered(sized.image))
-                case .pdf:
-                    let background = CGColor(srgbRed: requested.options.red, green: requested.options.green,
-                                             blue: requested.options.blue, alpha: 1)
-                    data = try await ImageExporter.shared.pdfData(sized, background: background, cmyk: requested.cmyk)
-                    if let cmyk = requested.cmyk {
-                        preview = try CMYK.convert(sized.image, to: cmyk, over: background)
-                    } else {
-                        preview = try await ImageExporter.shared.flattened(sized, over: background)
-                    }
-                case .gif, .psd: return
-                }
+                let (data, preview) = try await ImageExporter.shared.file(requested.export, from: rasters, cmyk: requested.cmyk)
                 try Task.checkCancellation()
                 result = Encoded(settings: requested, data: data, preview: preview)
             } catch is CancellationError {
@@ -359,7 +394,7 @@ struct ExportAsSheet: View {
                   result.durations.count > 1 else { return }
             do {
                 try await GIFPreviewPlayback.play(durations: result.durations, startingAt: gifPreviewIndex,
-                                                   loops: result.settings.gifOptions.loopsForever) { index in
+                                                   loops: result.settings.export.gif.loopsForever) { index in
                     let image = try await GIFExporter.shared.preview(result.data, index: index)
                     try Task.checkCancellation()
                     gifPreviewIndex = index
@@ -379,7 +414,7 @@ struct ExportAsSheet: View {
         let isPlaying: Bool
         let isReady: Bool
     }
-    private var gifSchedule: GIFExportSchedule? { snapshot.flatMap { try? GIFExportSchedule($0, options: gifOptions) } }
+    private var gifSchedule: GIFExportSchedule? { snapshot.flatMap { try? GIFExportSchedule($0, options: export.gif) } }
     private var gifHasAnimation: Bool {
         guard let snapshot else { return false }
         return snapshot.gifExportLayers.contains { (snapshot.animations[$0.id]?.frames.count ?? 0) > 1 }
@@ -398,15 +433,15 @@ struct ExportAsSheet: View {
         if format == .gif { return String(localized: "Up to 256 colors · sRGB") }
         if format == .exr { return String(localized: "Brighter than white kept · Transparency kept") }
         if takesCMYK && cmyk { return profile.map { String(localized: "CMYK – \($0.name)") } ?? String(localized: "CMYK – No profile") }
-        return format == .png || format == .tiff ? String(localized: "Transparency kept · sRGB") : "sRGB"
+        return format == .png || format == .tiff || format == .heic ? String(localized: "Transparency kept · sRGB") : "sRGB"
     }
 
     /// RGB or CMYK: one small menu, as few need CMYK. The profile CMYK goes through is View › CMYK › Profile's, named in
     /// the line under the settings.
     private var colorMenu: some View {
         Menu(cmyk ? "CMYK" : "RGB") {
-            Toggle("RGB", isOn: Binding(get: { !cmyk }, set: { if $0 { cmyk = false } }))
-            Toggle("CMYK", isOn: Binding(get: { cmyk }, set: { if $0 { cmyk = true } }))
+            Toggle("RGB", isOn: Binding(get: { !cmyk }, set: { if $0 { export.cmyk = false } }))
+            Toggle("CMYK", isOn: Binding(get: { cmyk }, set: { if $0 { export.cmyk = true } }))
         }
         .menuStyle(.button).buttonStyle(.bordered).fixedSize()
         .help("CMYK writes a printer's inks through the profile in View › CMYK › Profile")
@@ -421,13 +456,13 @@ struct ExportAsSheet: View {
         catch { self.error = error.localizedDescription }
     }
 
-    /// Animation formats, TIFF, PDF, and EXR with an HDR layer: a menu beside PNG and JPEG, blue with the chosen one's name while it's chosen,
+    /// Animation formats, HEIC, TIFF, PDF, and EXR with an HDR layer: a menu beside PNG and JPEG, blue with the chosen one's name while it's chosen,
     /// as the selected segment beside it would be.
     @ViewBuilder private var moreFormats: some View {
         let others = formats.filter { $0 != .png && $0 != .jpeg }
         let chosen = others.contains(format)
         let menu = Menu {
-            Picker("More formats", selection: $format) {
+            Picker("More formats", selection: $export.format) {
                 ForEach(others, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.inline).labelsHidden()
@@ -436,8 +471,8 @@ struct ExportAsSheet: View {
         }
         .menuStyle(.button).fixedSize()
         .help(others.contains(.exr)
-              ? "Other formats: WebP for the web, TIFF, PDF and GIF, EXR to keep light brighter than white, Channel Pack for game textures, and PSD to keep the layers for Photoshop"
-              : "Other formats: WebP for the web, TIFF, PDF and GIF, Channel Pack for game textures, and PSD to keep the layers for Photoshop")
+              ? "Other formats: WebP for the web, HEIC, TIFF, PDF and GIF, EXR to keep light brighter than white, Channel Pack for game textures, and PSD to keep the layers for Photoshop"
+              : "Other formats: WebP for the web, HEIC, TIFF, PDF and GIF, Channel Pack for game textures, and PSD to keep the layers for Photoshop")
         if chosen { menu.buttonStyle(.borderedProminent) } else { menu.buttonStyle(.bordered) }
     }
 
@@ -465,23 +500,49 @@ struct ExportAsSheet: View {
         }
     }
 
-    private func sizeField(_ value: Int, set: @escaping (Int) -> Void) -> some View {
-        TextField("", value: Binding(get: { value }, set: set), format: .number.grouping(.never))
-            .frame(width: 64).multilineTextAlignment(.trailing)
-            .arrowSteps(value: { Double(value) }, change: { set(max(1, Int($0.rounded()))) })
+    private var rasters: ExportRasters { ExportRasters(raster: raster, deepRaster: deepRaster, hdrRaster: hdrRaster) }
+
+    /// The size's rule, with the everyday percentages a click away.
+    private var sizeMenu: some View {
+        Menu(export.size.rule.title) {
+            ruleToggle(.full)
+            Divider()
+            ForEach([25, 50, 75, 200], id: \.self) { percent in
+                Button("\(percent)%") { export.size = ExportSize(rule: .percent, value: Double(percent), enlarges: percent > 100) }
+            }
+            ruleToggle(.percent)
+            Divider()
+            ForEach([ExportSize.Rule.longEdge, .shortEdge, .width, .height], id: \.self) { ruleToggle($0) }
+        }
+        .menuStyle(.button).buttonStyle(.bordered).fixedSize()
+        .help("How the file’s size is set. The document stays as it is.")
     }
-    /// Both sides follow one, keeping the canvas's proportions, within the export limits.
-    private func setWidth(_ value: Int) { setScale(Double(value) / Double(raster.image.width)) }
-    private func setHeight(_ value: Int) { setScale(Double(value) / Double(raster.image.height)) }
-    private func setScale(_ scale: Double) {
-        let maximumSide = DocumentLimits.maxSide
-        let largest = min(Double(maximumSide) / Double(max(raster.image.width, raster.image.height)),
-                          (Double(DocumentLimits.maxSurfacePixels) / Double(raster.image.width * raster.image.height)).squareRoot())
-        let clamped = min(largest, max(0.01, scale.isFinite ? scale : 1))
-        width = max(1, Int((Double(raster.image.width) * clamped).rounded()))
-        height = max(1, Int((Double(raster.image.height) * clamped).rounded()))
+    private func ruleToggle(_ rule: ExportSize.Rule) -> some View {
+        Toggle(rule.title, isOn: Binding(get: { export.size.rule == rule }, set: { if $0 { chooseRule(rule) } }))
     }
-    private var scalePercent: Int { Int((Double(width) / Double(raster.image.width) * 100).rounded()) }
+    /// The pixels stay as they are from one side to another; otherwise the rule starts from its own.
+    private func chooseRule(_ rule: ExportSize.Rule) {
+        let pixels: (ExportSize.Rule) -> Bool = { $0 != .full && $0 != .percent }
+        if !(pixels(rule) && pixels(export.size.rule)) { export.size.value = rule.startingValue }
+        export.size.rule = rule
+    }
+    private var sizeValue: Binding<Double> {
+        Binding(get: { export.size.value }, set: { export.size.value = min(Double(DocumentLimits.maxSide), max(1, $0.isFinite ? $0.rounded() : 1)) })
+    }
+
+    private var exportTitle: String {
+        guard outputs.count > 1 else { return String(localized: "Export…") }
+        return folder?.url == nil ? String(localized: "Export \(outputs.count) Files…") : String(localized: "Export \(outputs.count) Files")
+    }
+    private func exportTicked() {
+        DialogColorSwatch.closePicker(session)
+        if format == .channelPack, let snapshot { Self.channelChoices[snapshot.manifest.documentID] = channels }
+        let made = isReady ? result?.data : nil
+        let request = ExportRequest(outputs: outputs.map { .init(settings: $0, data: $0.makesSameFile(as: export) ? made : nil) }, folder: folder)
+        choices.last = choice
+        finish(request)
+    }
+
     /// The PDF page: the export's pixels at the document's resolution.
     private var pageSize: String {
         let dpi = raster.resolution > 0 ? raster.resolution : 72
@@ -493,12 +554,12 @@ struct ExportAsSheet: View {
         if let next = JPEGPreview.step(from: shownZoom, in: direction) { zoom = next }
     }
     private var matte: Binding<PaletteColor> {
-        Binding(get: { PaletteColor(red: options.red, green: options.green, blue: options.blue) },
-                set: { options.red = $0.red; options.green = $0.green; options.blue = $0.blue })
+        Binding(get: { PaletteColor(red: export.red, green: export.green, blue: export.blue) },
+                set: { export.red = $0.red; export.green = $0.green; export.blue = $0.blue })
     }
     private var gifMatte: Binding<PaletteColor> {
-        Binding(get: { PaletteColor(red: gifOptions.red, green: gifOptions.green, blue: gifOptions.blue) },
-                set: { gifOptions.red = $0.red; gifOptions.green = $0.green; gifOptions.blue = $0.blue })
+        Binding(get: { PaletteColor(red: export.gif.red, green: export.gif.green, blue: export.gif.blue) },
+                set: { export.gif.red = $0.red; export.gif.green = $0.green; export.gif.blue = $0.blue })
     }
 }
 

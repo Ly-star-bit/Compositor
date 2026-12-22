@@ -162,7 +162,22 @@ extension EditorSession {
 }
 
 
+extension ImageLayer {
+    /// What the mask is past its pixels: its edge's tone (see `LayerMask.background`). An adjustment's hides, as nothing
+    /// inside a folder shows past the folder's mask: with no pixels of its own to end at, one made for a photo would
+    /// otherwise reach everything beside it.
+    var maskBackground: CGFloat {
+        adjustment != nil && mask != nil ? 0 : mask.map { LayerMask.background(of: $0.asset.thumbnail) } ?? 1
+    }
+}
+
 extension EditorSession {
+    /// Where an adjustment layer's mask lies: its own place when it has one, else over the layer, each where a transform
+    /// in progress takes it. `displayedAdjustmentMask` is what to draw.
+    func adjustmentMaskTransform(for layer: ImageLayer) -> LayerTransform {
+        displayedMaskPlacement(for: layer) ?? displayedTransform(for: layer)
+    }
+
     /// `sixteenBit`: into a 16-bit context, adjustments and clipping stacks keep 16 bits; with `hdr`, they keep light
     /// brighter than white too. `previews` draws what a color
     /// adjustment or filter is previewing in place of a layer's own pixels, as the canvas does; anything that writes
@@ -220,13 +235,13 @@ extension EditorSession {
         live.adjustment = { records[$0]?.adjustment }
         live.adjustmentOpacity = { records[$0]?.effectiveOpacity(in: records) ?? 1 }
         live.adjustmentClip = { id, ctx in
-            if let layer = records[id], let image = layer.mask?.enabledImage {
-                FolderMaskClip(image: image, transform: layer.transform).apply(center: layer.transform.center, in: ctx)
+            if let layer = records[id], let mask = self.displayedAdjustmentMask(for: layer, distorted: false), let placed = mask.placement {
+                FolderMaskClip(image: mask.asset.image, transform: placed).apply(center: placed.center, in: ctx)
             }
         }
         live.adjustmentArea = { id in
-            guard let layer = records[id], let image = layer.mask?.enabledImage else { return nil }
-            return FolderMaskClip(image: image, transform: layer.transform).area(center: layer.transform.center)
+            guard let layer = records[id], let mask = self.displayedAdjustmentMask(for: layer, distorted: false), let placed = mask.placement else { return nil }
+            return FolderMaskClip(image: mask.asset.image, transform: placed).area(center: placed.center)
         }
         live.prepareStacks(document.renderLayers.map(\.id), parent: { records[$0]?.parentID }, blend: { records[$0].map { self.displayedBlendMode(for: $0) } ?? .normal })
         FolderMaskClip.draw(document.renderLayers.map(\.id), parent: { records[$0]?.parentID }, clip: { id in

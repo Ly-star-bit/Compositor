@@ -65,9 +65,9 @@ Import the photo, then retouch it. Every part is ordinary layers behind masks, i
 | Tool | What it does |
 | --- | --- |
 | `portrait_body` | Reshapes the body: `waist`, `shoulders`, `arms`, `legs`, `legLength`, `headSize`, each −100 to 100 (positive is slimmer, longer or smaller). It moves the photo’s pixels, so do it first. |
-| `portrait_auto` | The one-click retouch: skin smoothing, blemishes, even tone, glow, eyes, teeth, lips, and optionally brows, contouring, catch lights, a soft relight, de-shine, pores, wrinkles and a skin tone shift (fairer or more tanned, warmer or cooler, on the face and the body's skin). Needs a face. |
+| `portrait_auto` | The one-click retouch: skin smoothing, blemishes, even tone, glow, eyes, teeth, lips, the body's visible skin (gentler than the face), and optionally brows, contouring, catch lights, a soft relight, de-shine, pores, wrinkles and a skin tone shift (fairer or more tanned, warmer or cooler, on the face and the body's skin). Needs a face. |
 | `portrait_makeup` | A `look` (Nude, Peach, Rose, Retro Red, Warm Brown, Smoky) and changes to any item: lipstick, blush, shadow, liner, brows, lenses, hair, aegyo (the fullness under the eyes). |
-| `apply_portrait_recipe` | Body, then auto portrait, then makeup, from a recipe named in `list_portrait_recipes` or passed as an object. |
+| `apply_portrait_recipe` | Body, face shape, auto portrait, makeup, background blur, then color looks, from a recipe named in `list_portrait_recipes` or passed as an object. `people` (`women`, `men` or `children`) says who everyone in the photo is, for a recipe with versions: say it only when the person has told you. |
 | `list_portrait_recipes`, `get_portrait_recipe`, `save_portrait_recipe` | Read and keep recipes. A built-in recipe’s name can’t be reused. |
 
 ```json
@@ -84,10 +84,19 @@ A recipe is plain JSON, shared as a file from the Recipes page of the Portrait R
   "name": "Soft Rose",
   "auto": { "strength": 60, "style": "Natural" },
   "makeup": { "look": "Rose", "items": { "lipstick": { "color": "#C85A6E", "amount": 60 }, "hair": { "on": true, "color": "#6B3F2A" } } },
-  "body": { "waist": 20, "legLength": 25 }
+  "body": { "waist": 20, "legLength": 25 },
+  "faceShape": { "eyeSize": 15, "jawline": 20 },
+  "blur": { "amount": 40, "byDistance": true },
+  "looks": { "person": { "look": "Creamy Skin", "amount": 70, "skinProtection": 60 }, "background": { "look": "Muted Gray", "amount": 50 } },
+  "variants": {
+    "men": { "amounts": { "smoothing": 60, "lips": 30 }, "makeup": 0, "faceShape": 50, "body": 50 },
+    "children": { "amounts": { "smoothing": 30, "pores": 0 }, "makeup": 0, "faceShape": 0, "body": 0 }
+  }
 }
 ```
 
+Every part but the name may be left out, and a part left out isn't touched. `faceShape` holds Face-Aware Liquify’s sliders, each −100 to 100, the same for every face. `looks` takes the app’s own color looks by their English names; an imported table can’t be kept in a recipe. `variants` are the recipe’s versions for women, men and children, in percent of its own amounts: what one doesn’t name is as the recipe has it, except that men and children wear no makeup unless `makeup` says so, and a version left out altogether is the lighter one the app starts from. They are used only for people someone has said are women, men or children, face by face in the panel (Who Is Who), photo by photo in Batch, or for a whole photo with `people` here. Nobody’s age or sex is guessed.
+
 To retouch several photos from an AI app, make a project for each (`new_project` at the photo’s size), then `import_media`, `apply_portrait_recipe` and `export_png`. In the app, use Batch on the Recipes page, which retouches the files you choose into a folder of new copies. Originals are never changed. A photo with no face, or no body for a recipe that reshapes one, is reported and skipped.
 
-A recipe either goes on whole or not at all: if a part can't be done (no face for the Auto Portrait, say), what the call had already done is undone and the error says why. Applying the same recipe again replaces its Auto Portrait and makeup, and leaves the body as the first time reshaped it; a different body setting adds to what's there, so undo first.
+A recipe either goes on whole or not at all: if a part can't be done (no face for the Auto Portrait, say), what the call had already done is undone and the error says why. Applying the same recipe again replaces its Auto Portrait, makeup, blur and looks, and leaves the body and faces as the first time reshaped them; a different body setting adds to what's there, so undo first (a recipe with a `faceShape` starts again from the photo as it was before the last).

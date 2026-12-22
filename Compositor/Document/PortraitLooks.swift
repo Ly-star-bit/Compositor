@@ -96,12 +96,13 @@ extension EditorSession {
         }
         // The project may have moved on while the person was found.
         guard canEditLayers, let current = self.document, current.id == document.id,
-              current.layers.contains(where: { $0.id == photo.id }) else { return }
+              let now = current.layers.first(where: { $0.id == photo.id }), pixelEditTargetMatches(now, original: photo) else {
+            brushError = String(localized: "The photo changed while the person was being found. Try again.")
+            return
+        }
         do {
-            let personMask = try mask.map { LayerMask(asset: try LayerMask.asset(from: $0), placement: photo.transform, isLinked: false) }
-            let backgroundMask = try mask.map {
-                LayerMask(asset: try LayerMask.asset(from: try PortraitLookMasks.inverted($0)), placement: photo.transform, isLinked: false)
-            }
+            let personMask = try mask.map { LayerMask(asset: try LayerMask.asset(from: $0)) }
+            let backgroundMask = try mask.map { LayerMask(asset: try LayerMask.asset(from: try PortraitLookMasks.inverted($0))) }
             var layers = current.layers
             func title(_ look: ColorLookSettings) -> String {
                 look.isImported ? look.importedName ?? String(localized: "Imported") : look.look.localized
@@ -110,18 +111,19 @@ extension EditorSession {
             func place(_ look: ColorLookSettings?, mark: String, name: (String) -> String, mask: LayerMask?) -> ImageLayer? {
                 let existing = layers.lastIndex { $0.name.hasPrefix(mark) && $0.adjustment != nil && Self.retouch($0, isOf: photo, in: layers) }
                 guard let look else {
-                    if let existing { layers.remove(at: existing) }
+                    if let existing { layers = Self.taking([layers[existing].id], outOf: layers) }
                     return nil
                 }
                 if let existing {
                     var adjustment = layers[existing].adjustment ?? LayerAdjustment(kind: .colorLookup)
                     adjustment.kind = .colorLookup
                     adjustment.colorLook = look
+                    layers[existing] = Self.settled(layers[existing], on: photo, madeUnlinked: true)
                     layers[existing].adjustment = adjustment
                     layers[existing].name = name(title(look))
                     return nil
                 }
-                var layer = ImageLayer(name: name(title(look)), blankSize: current.size)
+                var layer = ImageLayer(name: name(title(look)), over: photo, canvas: current.size)
                 var adjustment = LayerAdjustment(kind: .colorLookup)
                 adjustment.colorLook = look
                 layer.adjustment = adjustment
@@ -137,7 +139,7 @@ extension EditorSession {
                     layers.insert(contentsOf: added.map { var layer = $0; layer.parentID = folder.id; return layer }, at: inside + 1)
                     collapsedGroupIDs.remove(folder.id)
                 } else {
-                    var folder = ImageLayer(name: names.looksFolder, blankSize: current.size)
+                    var folder = ImageLayer(name: names.looksFolder, over: photo, canvas: current.size)
                     folder.isGroup = true
                     folder.parentID = photo.parentID
                     // Above the photo and the retouch built on it (frequency separation, skin, light and shadow, Auto
@@ -167,11 +169,11 @@ extension EditorSession {
             }
             // An empty folder left behind goes too.
             let parents = Set(layers.compactMap(\.parentID))
-            layers.removeAll { $0.isGroup && $0.name.hasPrefix(names.looksMark) && !parents.contains($0.id) }
+            layers = Self.taking(Set(layers.filter { $0.isGroup && $0.name.hasPrefix(names.looksMark) && !parents.contains($0.id) }.map(\.id)), outOf: layers)
             guard layers.count <= 10_000, (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil else { throw ProjectError.invalid }
             finishOpacityEdit()
             beginEdit(String(localized: "Portrait Looks"))
-            self.document?.layers = layers
+            installRetouch(layers, selecting: photo.id)
             endEdit()
             brushRevision += 1
         } catch {

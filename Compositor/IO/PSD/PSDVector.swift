@@ -127,7 +127,8 @@ nonisolated enum PSDVector {
             let radii = keys.compactMap { unit(data, key: $0, from: radiiAt) }
             if radii.count == 4 {
                 let lo = radii.min() ?? 0, hi = radii.max() ?? 0
-                if hi - lo > 0.5 { return nil }
+                // Also when one isn't a number.
+                guard hi - lo <= 0.5 else { return nil }
                 origin.cornerRadius = CGFloat(hi)
             }
         }
@@ -209,7 +210,8 @@ nonisolated enum PSDVector {
     }
 
     static func rgb(_ data: Data) -> (r: CGFloat, g: CGFloat, b: CGFloat)? {
-        guard let r = double(data, key: "Rd  "), let g = double(data, key: "Grn "), let b = double(data, key: "Bl  ") else { return nil }
+        guard let r = double(data, key: "Rd  "), let g = double(data, key: "Grn "), let b = double(data, key: "Bl  "),
+              r.isFinite, g.isFinite, b.isFinite else { return nil }
         func channel(_ value: Double) -> CGFloat { CGFloat(value > 1 ? min(255, max(0, value)) / 255 : min(1, max(0, value))) }
         return (channel(r), channel(g), channel(b))
     }

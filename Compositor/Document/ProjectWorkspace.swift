@@ -19,10 +19,14 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class ProjectWorkspace {
-    private(set) var tabs: [ProjectTab] = []
+    private(set) var tabs: [ProjectTab] = [] { didSet { autosave?.tabsChanged() } }
     private(set) var selectedID: UUID
     var isManaging = false
     @ObservationIgnored weak var window: NSWindow?
+    /// Filter settings go from one tab to the next.
+    @ObservationIgnored private let filterMemory = FilterMemory()
+    /// Copies of unsaved work, once the app has started them (`startAutosave`).
+    @ObservationIgnored private(set) var autosave: ProjectAutosave?
     var current: ProjectTab { tabs.first { $0.id == selectedID } ?? tabs[0] }
     var canSwitch: Bool {
         let s = current.session
@@ -30,7 +34,7 @@ final class ProjectWorkspace {
             && s.gradientEdit == nil && s.pixelMove == nil && s.colorPicker == nil
     }
     init() {
-        let first = ProjectTab(name: "Untitled")
+        let first = ProjectTab(name: DefaultName.untitled)
         defer { attach(first) }
         first.session.skipsInitialClipboardCanvasSize = true
         tabs = [first]; selectedID = first.id
@@ -40,8 +44,8 @@ final class ProjectWorkspace {
     /// number them. Counting up for ever, closing the last tab made Untitled 2, then 3, and on.
     private var freeUntitledName: String {
         let taken = Set(tabs.map(\.title))
-        guard taken.contains("Untitled") else { return "Untitled" }
-        return (2...).lazy.map { "Untitled \($0)" }.first { !taken.contains($0) }!
+        guard taken.contains(DefaultName.untitled) else { return DefaultName.untitled }
+        return (2...).lazy.map { DefaultName.untitled($0) }.first { !taken.contains($0) }!
     }
     /// Whether a tab can close: not the only one while it's empty, the blank start it would only be replaced with.
     func canClose(_ tab: ProjectTab) -> Bool {
@@ -57,8 +61,9 @@ final class ProjectWorkspace {
         return tab
     }
     /// Gives `tab` the way to open a Photoshop file's artboards, each as a document in a tab of its own: the first in
-    /// `tab` while it's still empty, the rest in new tabs named for them.
+    /// `tab` while it's still empty, the rest in new tabs named for them. And the filter settings the tabs share.
     private func attach(_ tab: ProjectTab) {
+        tab.session.filterMemory = filterMemory
         tab.session.opensArtboard = { [weak self, weak tab] document, name in
             guard let self, let tab else { return }
             let target: ProjectTab
@@ -102,15 +107,18 @@ final class ProjectWorkspace {
         guard canSwitch else { return false }
         isManaging = true
         defer { isManaging = false }
-        var urls = suppliedURL.map { [$0] } ?? []
+        let urls = suppliedURL.map { [$0] } ?? []
         if urls.isEmpty {
             let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.compositorProject]
+            panel.allowedContentTypes = [.compositorProject] + UTType.importableImages
             panel.allowsMultipleSelection = true
             panel.treatsFilePackagesAsDirectories = false
             let response = if let window { await panel.beginSheetModal(for: window) } else { await panel.begin() }
             guard response == .OK else { return false }
-            urls = panel.urls
+            // Projects and pictures alike, each in a tab of its own, as when they're dropped on the Dock icon.
+            isManaging = false
+            await receive(panel.urls)
+            return current.session.document != nil
         }
         var opened = false
         for url in urls { opened = await loadProject(url) || opened }
@@ -129,7 +137,33 @@ final class ProjectWorkspace {
         tab.controller.workspace = self; tabs.append(tab); selectedID = tab.id
         return true
     }
+    /// Starts keeping copies of unsaved work in `store`'s folder. The app does so at launch; a workspace on its own keeps none.
+    @discardableResult
+    func startAutosave(in store: RecoveryStore, defaults: UserDefaults = .standard) -> ProjectAutosave {
+        let autosave = ProjectAutosave(workspace: self, store: store, defaults: defaults)
+        self.autosave = autosave
+        return autosave
+    }
+    /// Opens a recovered copy in a tab of its own, as a document with unsaved changes. `original` is the project file it
+    /// belongs to, if that's still there.
+    func openRecovered(_ snapshot: ProjectSnapshot, record: RecoveryRecord, original: URL?) -> ProjectTab {
+        // Open already, from its file or from another copy: this one is saved elsewhere rather than over that.
+        let isTaken = original.map { url in tabs.contains { $0.session.projectURL?.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() } } ?? false
+        let original = isTaken ? nil : original
+        let tab = ProjectTab(name: record.original == nil || original != nil ? record.name : String(localized: "\(record.name) (Recovered)"))
+        attach(tab)
+        tab.controller.window = window
+        tab.controller.installRecovered(snapshot, original: original, digest: record.originalDigest.map(ProjectDigest.init))
+        // A first save is offered the image's name and folder, or the lost project's.
+        if original == nil {
+            tab.session.sourceImageURL = record.original.map { $0.deletingLastPathComponent().appendingPathComponent(tab.defaultName + ".comp") } ?? record.source
+        }
+        if tabs.count == 1, current.session.document == nil { tabs.removeAll() }
+        tab.controller.workspace = self; tabs.append(tab); selectedID = tab.id
+        return tab
+    }
     func close(_ id: UUID) async {
+        await current.session.healingLanded()
         guard canSwitch, let tab = tabs.first(where: { $0.id == id }), canClose(tab) else { return }
         isManaging = true
         defer { isManaging = false }
@@ -159,6 +193,7 @@ final class ProjectWorkspace {
     func settlePendingEdits() async {
         let session = current.session
         current.controller.cancelGridSettings()
+        await session.healingLanded()
         if session.gradientEdit != nil { await session.commitGradient() }
         if session.pixelMove != nil { await session.finishPixelMove() }
         session.cancelFilter()
@@ -186,17 +221,25 @@ final class ProjectWorkspace {
         window.close()
     }
 
+    private func takeTurn() async -> Bool {
+        while !canSwitch {
+            if Task.isCancelled { return false }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        isManaging = true
+        return true
+    }
     /// Capture the destination before asynchronous provider loading. Dock/new-tab
     /// drops create one project per image; existing-tab drops add image layers.
     func receive(_ urls: [URL], into destination: UUID? = nil, at point: CGPoint? = nil) async {
         let files = urls.map { ($0, $0.startAccessingSecurityScopedResource()) }
         defer { for (url, scoped) in files where scoped { url.stopAccessingSecurityScopedResource() } }
-        while !canSwitch {
-            if Task.isCancelled { return }
-            try? await Task.sleep(for: .milliseconds(30))
-        }
-        isManaging = true; defer { isManaging = false }
-        for url in urls {
+        guard await takeTurn() else { return }
+        defer { isManaging = false }
+        var failures: [String] = []
+        for (index, url) in urls.enumerated() {
+            // Files with a tab each take turns: one waits until Camera Raw, opened on the one before, is done with.
+            if destination == nil, index > 0 { isManaging = false; guard await takeTurn() else { return } }
             if url.pathExtension.lowercased() == "comp" { _ = await loadProject(url); continue }
             let tab: ProjectTab
             if let destination {
@@ -207,7 +250,13 @@ final class ProjectWorkspace {
             await tab.session.importImages([url], at: point)
             // A document begun from this image is named after it until it's saved, as an opened project is.
             if tab.session.sourceImageURL == url { tab.defaultName = url.deletingPathExtension().lastPathComponent }
+            // Its sheet was cancelled, or it couldn't be read: no empty tab is left, and why is said on the one shown.
+            if destination == nil, tab.session.document == nil {
+                if let failure = tab.session.importError { failures.append(failure); tab.session.importError = nil }
+                if tabs.count > 1 { removeTab(tab.id) }
+            }
         }
+        if !failures.isEmpty { current.session.importError = failures.joined(separator: "\n\n") }
     }
     /// What's dropped on the canvas, a tab or New. Layers dragged together go over together, as they're arranged: each
     /// comes as an item of its own, and taken one at a time, three dropped on New made three projects.

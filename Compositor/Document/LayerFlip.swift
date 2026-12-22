@@ -35,7 +35,7 @@ extension EditorSession {
             members = [layer]
             axis = horizontally ? layer.transform.center.x : layer.transform.center.y
         }
-        let ids = Set(members.map(\.id))
+        let ids = Set((members + retouchCompanions(of: members).map(\.layer) + maskedAdjustments(with: members).map(\.layer)).map(\.id))
         guard !ids.isEmpty else { return }
         finishOpacityEdit()
         beginEdit(horizontally ? "Flip Horizontal" : "Flip Vertical")
@@ -47,6 +47,7 @@ extension EditorSession {
             }
             self.document?.layers[index].transform = flipped
         }
+        keepAdjustmentsReaching(from: document)
         endEdit()
     }
 
@@ -59,22 +60,24 @@ extension EditorSession {
         let axis = horizontally ? document.size.width / 2 : document.size.height / 2
         finishOpacityEdit()
         beginEdit(horizontally ? "Flip Canvas Horizontal" : "Flip Canvas Vertical")
+        var mirror = horizontally
+            ? CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: document.size.width, ty: 0)
+            : CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: document.size.height)
         for index in document.layers.indices {
             let layer = document.layers[index]
             self.document?.layers[index].transform = layer.transform.mirrored(horizontally: horizontally, across: axis)
+            self.document?.layers[index].adjustment = layer.adjustment?.moved(by: CanvasMove(mirror), canvas: document.size)
             if let placement = layer.mask?.placement {
                 self.document?.layers[index].mask?.placement = placement.mirrored(horizontally: horizontally, across: axis)
             }
         }
         if let selection = document.selection {
-            var mirror = horizontally
-                ? CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: document.size.width, ty: 0)
-                : CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: document.size.height)
             if let path = selection.path.copy(using: &mirror) {
                 self.document?.selection = DocumentSelection(path: path, antialiased: selection.antialiased, feather: selection.feather)
             }
         }
         self.document?.guides = document.guides.map { $0.mirrored(horizontally: horizontally, across: axis) }
+        self.document?.place = document.place.moved(by: CanvasMove(mirror))
         endEdit()
     }
 }

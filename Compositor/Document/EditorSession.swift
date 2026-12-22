@@ -36,7 +36,7 @@ struct ImageLayer: Identifiable, Equatable {
         self.id = UUID()
         self.asset = asset
         self.transform = LayerTransform(origin: origin, size: CGSize(width: asset.image.width, height: asset.image.height))
-        self.name = asset.name
+        self.name = ProjectManifest.layerName(asset.name)
     }
 
     init(name: String, blankSize: CGSize) {
@@ -75,20 +75,27 @@ struct CanvasDocument: Equatable {
     var layers: [ImageLayer] = [] // Bottom to top.
     /// User-placed alignment lines. Saved with the project; undo covers them.
     var guides: [CanvasGuide] = []
+    /// What the first photo imported says of itself, for exports; empty when it says nothing, which later ones don't make
+    /// up for. Part of the document so undoing the import takes it back.
+    var photo: PhotoMetadata?
     /// Part of the document so undo/redo covers selection changes. Not saved to disk.
     var selection: DocumentSelection?
     /// Layers the canvas leaves out while the photo is held up against its retouch (`beginCompare`): what is drawn only.
     /// Their own visibility isn't touched, nothing of it is saved or exported, and it is emptied before any edit begins,
     /// so no undo step holds it.
     var compareHidden: Set<UUID> = []
+    /// Where the canvas has come through crops, turns and resizes, for what was asked for before one and comes back
+    /// after it (`AIGeneration`). Undo covers it. Not saved to disk.
+    var place = CanvasPlace()
     var size: CGSize { CGSize(width: width, height: height) }
-    init(id: UUID = UUID(), width: Int, height: Int, layers: [ImageLayer] = [], resolution: Double = 72, guides: [CanvasGuide] = []) {
+    init(id: UUID = UUID(), width: Int, height: Int, layers: [ImageLayer] = [], resolution: Double = 72, guides: [CanvasGuide] = [], photo: PhotoMetadata? = nil) {
         self.id = id
         self.width = width
         self.height = height
         self.layers = layers
         self.resolution = resolution
         self.guides = guides
+        self.photo = photo
     }
 
     // Geometry limit; raster memory limits will be established with image import.
@@ -346,7 +353,7 @@ final class EditorSession {
     private var fileRequestWaiters: [CheckedContinuation<Void, Never>] = []
     var canStartProjectOperation: Bool {
         _ = showsBusy // Re-evaluate in the UI when a long operation starts or ends.
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && adjustmentEditingID == nil && !showsConversionSheet
+        return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && adjustmentEditingID == nil && !showsConversionSheet
     }
     func waitForFileRequest() async {
         while !canStartProjectOperation {
@@ -389,6 +396,7 @@ final class EditorSession {
     private(set) var transformPhase = TransformPhase(nil)
     @ObservationIgnored var distortPreviewCache: [UUID: DistortPreviewCache] = [:]
     @ObservationIgnored var distortEffectsCache: [UUID: DistortEffectsCache] = [:]
+    @ObservationIgnored var groupMaskCache: [UUID: GroupMaskCache] = [:]
     /// Document positions a move has just snapped to, drawn as guides while it lasts.
     @ObservationIgnored var snapGuides: (xs: [CGFloat], ys: [CGFloat]) = ([], [])
     /// Pixel gaps the Move tool shows while a layer is dragged, or with Command held over another layer.
@@ -428,6 +436,8 @@ final class EditorSession {
     @ObservationIgnored var transformDuplicate: (copies: [UUID], source: Set<UUID>, primary: UUID?)?
     var brushSettings = BrushSettings() { didSet { refreshGradient() } }
     var spotHealingMode: SpotHealingMode = .contentAware
+    /// Spot Healing: from every visible layer up to the active one rather than the active layer alone.
+    var spotHealingSamplesAllLayers = false
     var blurMode: BlurToolMode = .liquify {
         // Blur or Smudge: Liquify's working copy on the GPU can go, as when the tool changes (see `selectTool`).
         didSet {
@@ -469,6 +479,12 @@ final class EditorSession {
     @ObservationIgnored var parkedBrushTips: [Int: (diameter: CGFloat, hardness: CGFloat, opacity: CGFloat)] = [1: (40, 0, 1), 2: (40, 0, 1)]
     private static func tipFamily(_ tool: NavigationTool) -> Int { tool == .cloneStamp ? 1 : tool == .blur ? 2 : 0 }
     @ObservationIgnored var cloneOffset: CGSize?
+    /// What Clone Stamp copies from, sampling all layers.
+    @ObservationIgnored let shownComposite = ShownComposite()
+    /// What lies under the layer Spot Healing heals on, sampling all layers.
+    @ObservationIgnored let underHealing = ShownComposite()
+    /// Spot Healing's strokes still being healed (see `heal`).
+    @ObservationIgnored var healing: PendingHealing?
     var maskPaintWhite = false { didSet { refreshGradient() } }
     var backgroundColor = PaletteColor.white { didSet { refreshGradient() } }
     var gradientSettings = GradientSettings() { didSet { refreshGradient() } }
@@ -512,8 +528,15 @@ final class EditorSession {
     /// The open filter (Filter menu), and the settings the next one starts from.
     var filterEdit: FilterEdit?
     var filterSettings = FilterSettings()
+    /// What was last applied in any of the window's tabs.
+    @ObservationIgnored var filterMemory = FilterMemory()
+    /// The filters applied in this tab, whose place on the picture Last Filter keeps.
+    @ObservationIgnored var filtersPlaced: Set<FilterKind> = []
     /// What Filter › Last Filter runs again.
-    var lastFilter: FilterKind?
+    var lastFilter: FilterKind? {
+        get { filterMemory.lastFilter }
+        set { filterMemory.lastFilter = newValue }
+    }
     @ObservationIgnored var hueSaturationTask: Task<Void, Never>?
     /// The newest preview request while one is already rendering.
     @ObservationIgnored var hueSaturationPending: HueSaturationJob?
@@ -526,6 +549,8 @@ final class EditorSession {
     var selectionAmountOperation: SelectionAmountOperation? { didSet { resumeFileRequests() } }
     /// Select > Color Range's panel is open; the selection shown is its preview until OK.
     var colorRange: ColorRangeEdit? { didSet { resumeFileRequests() } }
+    /// A panel that shows its result in the document itself is open (Match Color…).
+    var panelEdit: PanelEdit? { didSet { resumeFileRequests() } }
     /// The dialog whose color the picker is open on (`ColorPickerTarget.dialog`).
     @ObservationIgnored var dialogColorChange: ((PaletteColor) -> Void)?
     /// A dialog with its own zoomable preview (Export JPEG) is open: the View menu's zoom commands zoom that instead.
@@ -591,7 +616,7 @@ final class EditorSession {
     /// Curves, the color picker…) for an F to belong to.
     var canToggleCanvasOnly: Bool {
         document != nil && textDraft == nil && filterEdit == nil && hueSaturation == nil && levels == nil
-            && colorPicker == nil && adjustmentEditingID == nil && effectsEditing == nil && colorRange == nil
+            && colorPicker == nil && adjustmentEditingID == nil && effectsEditing == nil && colorRange == nil && panelEdit == nil
             && selectionAmountOperation == nil
     }
     var showsRulers = ToolDefaults.bool("rulers", false) { didSet { ToolDefaults.set(showsRulers, "rulers") } }
@@ -674,7 +699,7 @@ final class EditorSession {
     }
     func selectTool(_ value: NavigationTool) {
         if tool != value, !finishText() { return }
-        guard !isProjectBusy, brushStroke == nil, warpStroke == nil, levels == nil else { return }
+        guard !refusesStrokes, brushStroke == nil, warpStroke == nil, levels == nil else { return }
         if tool != value { commitTransform(); cancelCrop(); resolveGradient(); cancelLasso(); cancelShape() }
         // A Liquify session holds a copy of the layer and its offsets on the GPU: let them go with the tool, keeping the
         // freeze mask for when Liquify comes back to the layer.
@@ -733,8 +758,11 @@ final class EditorSession {
         if transformsAsGroup {
             let members = groupTransformMembers
             guard let box = groupTransformBox else { return }
+            // A retouch's adjustments and folders have no pixels to size the box by, but go with the photo they lie on, as
+            // any other adjustment does with what it's masked to.
+            let moving = members + retouchCompanions(of: members).map(\.layer) + maskedAdjustments(with: members).map(\.layer)
             transformEdit = TransformEdit(layerID: layer.id, draft: box, persistent: persistent,
-                group: TransformGroup(box: box, originals: Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0.transform) })))
+                group: TransformGroup(box: box, originals: Dictionary(moving.map { ($0.id, $0.transform) }, uniquingKeysWith: { first, _ in first })))
             return
         }
         // An unlinked mask, when selected, transforms on its own; linked, layer and mask move together.
@@ -787,7 +815,7 @@ final class EditorSession {
         if edit.mask { commitMaskTransform(edit); return }
         if let corners = edit.corners { commitDistort(edit, corners: corners); return }
         if let group = edit.group {
-            guard edit.draft.isValid else { return }
+            guard edit.draft.isValid, let before = document else { return }
             beginEdit("Transform Layers")
             for (id, original) in group.originals {
                 guard let index = document?.layers.firstIndex(where: { $0.id == id }) else { continue }
@@ -799,6 +827,7 @@ final class EditorSession {
                 document?.layers[index].transform = moved
                 redrawShape(at: index)
             }
+            keepAdjustmentsReaching(from: before)
             endEdit()
             return
         }
@@ -878,6 +907,10 @@ final class EditorSession {
     var showsImporter = false { didSet { resumeFileRequests() } }
     var isImporting = false { didSet { resumeFileRequests() } }
     var importError: String? { didSet { resumeFileRequests() } }
+    /// Shown in the status bar for a few seconds (`say`).
+    var notice: EditorNotice?
+    /// An edit took the document over the size a project can have (`warnOfSize`).
+    var sizeWarning: String?
     var showsConversionSheet = false { didSet { resumeFileRequests() } }
     var conversionRequest: PSDConversionRequest?
     /// Tests assign this to skip the conversion sheet.
@@ -954,14 +987,16 @@ final class EditorSession {
     var isModified: Bool { history.isModified }
     var canUseHistory: Bool {
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && !transformPhase.isActive && !showsConversionSheet
+        return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && !transformPhase.isActive && !showsConversionSheet
     }
-    var canUndo: Bool { transformPhase.canStepBack || (canUseHistory && (history.canUndo || gradientEdit != nil)) }
+    var canUndo: Bool { transformPhase.canStepBack || (healing != nil && brushStroke == nil) || (canUseHistory && (history.canUndo || gradientEdit != nil)) }
     var canRedo: Bool { canUseHistory && history.canRedo }
 
     func undo() {
         // With the transform box up, Undo takes back the last handle adjustment, as Photoshop's Edit › Undo does.
         if transformEdit?.history.isEmpty == false { undoTransformStep(); return }
+        // The last thing done is the stroke still being healed.
+        if healing != nil { giveUpHealing(); return }
         // A shape color that was only being previewed is not an edit, so it gets out of the way first.
         cancelShapeColorPreview()
         // Like Photoshop, the first Undo discards a pending gradient.
@@ -997,8 +1032,10 @@ final class EditorSession {
     }
 
     func endEdit() {
-        if let before = history.endingEditBefore { keepLayerDepths(since: before) }
+        let before = history.endingEditBefore
+        if let before { keepLayerDepths(since: before) }
         history.end(document: document, selection: activeLayerID)
+        if !history.isEditing { warnOfSize(since: before) }
         gifTimelinesByLayerID = gifTimelinesByLayerID.filter { $0.value.source != nil }
     }
     var activeLayer: ImageLayer? { document?.layers.first { $0.id == activeLayerID } }
@@ -1010,7 +1047,7 @@ final class EditorSession {
     /// pixels) or for a moment's work, which flashed the whole panel gray for a frame. `canEditLayers` still blocks
     /// layer changes through all of them; the panel's actions check it themselves.
     var layersLookEditable: Bool {
-        selectionAmountOperation == nil && colorRange == nil && textDraft == nil && hasDocument && !showsBusy
+        selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && hasDocument && !showsBusy
             && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil
             && !transformPhase.isPersistent && cropRect == nil && gradientEdit == nil
             && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
@@ -1020,7 +1057,7 @@ final class EditorSession {
     /// stop it.
     var canEditLayersOnceTransformCommitted: Bool {
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && hasDocument && brushStroke == nil && warpStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
+        return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && hasDocument && brushStroke == nil && warpStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
     }
 
     /// Where a new layer goes in `layers`: just above the active layer, or with a folder selected, at the top of the
@@ -1046,10 +1083,7 @@ final class EditorSession {
 
     func addBlankLayer() {
         guard canEditLayers, let document else { return }
-        let names = Set(document.layers.map(\.name))
-        var number = 1
-        while names.contains("Layer \(number)") { number += 1 }
-        var layer = ImageLayer(name: "Layer \(number)", blankSize: document.size)
+        var layer = ImageLayer(name: nextLayerName(), blankSize: document.size)
         layer.parentID = activeLayer?.isGroup == true ? activeLayerID : activeLayer?.parentID
         if let parent = layer.parentID { collapsedGroupIDs.remove(parent) }
         let insertion = newLayerIndex(in: document.layers)
@@ -1258,8 +1292,12 @@ final class EditorSession {
             let type = UTType(filenameExtension: url.pathExtension)
             let isMovie = type?.conforms(to: .quickTimeMovie) == true || type?.conforms(to: .mpeg4Movie) == true
             let startsDocument = document == nil
+            let layersBefore = document?.layers.count ?? 0
             var psdProfile: CMYKProfile?
             defer {
+                if let document, document.photo == nil, document.layers.count > layersBefore, PhotoMetadata.isPhoto(type) {
+                    self.document?.photo = PhotoMetadata.read(from: url)
+                }
                 if startsDocument, document != nil {
                     if projectURL == nil { sourceImageURL = url }
                     // Read while the file's sandbox grant is still held: this defer runs before the one that drops it.
@@ -1547,7 +1585,7 @@ final class EditorSession {
             return
         }
         guard document != nil else { return }
-        var group = ImageLayer(name: named, blankSize: document!.size)
+        var group = ImageLayer(name: ProjectManifest.layerName(named), blankSize: document!.size)
         group.isGroup = true
         group.parentID = activeLayer?.isGroup == true ? activeLayerID : activeLayer?.parentID
         if let point {
@@ -1592,13 +1630,13 @@ final class EditorSession {
     /// every pixel's detail.
     private static func firstLayer(size: CGSize, background: CGColor?) -> ImageLayer {
         guard let background, let context = try? BrushRaster.context(width: Int(size.width), height: Int(size.height), mask: false)
-        else { return ImageLayer(name: "Layer 1", blankSize: size) }
+        else { return ImageLayer(name: DefaultName.layer(1), blankSize: size) }
         context.setFillColor(background)
         context.fill(CGRect(origin: .zero, size: size))
         guard let image = context.makeImage(), let thumbnail = try? PixelAdjust.thumbnail(of: image)
-        else { return ImageLayer(name: "Layer 1", blankSize: size) }
-        var layer = ImageLayer(name: "Background", blankSize: size)
-        layer.asset = ImportedImage(image: image, thumbnail: thumbnail, name: "Background")
+        else { return ImageLayer(name: DefaultName.layer(1), blankSize: size) }
+        var layer = ImageLayer(name: String(localized: "Background"), blankSize: size)
+        layer.asset = ImportedImage(image: image, thumbnail: thumbnail, name: layer.name)
         return layer
     }
 

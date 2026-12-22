@@ -14,21 +14,21 @@ extension EditorSession {
     /// nothing about the target is in the way; while the editor is busy (a transform, a dialog) a press just waits.
     var paintRefusal: String? {
         guard canEditLayers, let layer = activeLayer, !canPaint else { return nil }
-        if selectedLayerIDs.count > 1 { return "Several layers are selected. Select just one to paint on it." }
+        if selectedLayerIDs.count > 1 { return String(localized: "Several layers are selected. Select just one to paint on it.") }
         if layer.isGroup, !isMaskSelected {
-            return "“\(layer.name)” is a folder, which has no pixels of its own. Paint on a layer inside it, or on the folder’s mask."
+            return String(localized: "“\(layer.name)” is a folder, which has no pixels of its own. Paint on a layer inside it, or on the folder’s mask.")
         }
         if document?.effectiveVisibleIDs.contains(layer.id) != true {
-            return "“\(layer.name)” is hidden, or inside a hidden folder. Show it to paint on it."
+            return String(localized: "“\(layer.name)” is hidden, or inside a hidden folder. Show it to paint on it.")
         }
         if isMaskSelected, selectedMask(for: layer)?.isEnabled != true {
-            return "The layer mask is turned off. Shift-click its thumbnail to turn it on, then paint."
+            return String(localized: "The layer mask is turned off. Shift-click its thumbnail to turn it on, then paint.")
         }
         if !isMaskSelected, layer.adjustment != nil {
-            return "“\(layer.name)” is an adjustment layer, with no pixels to paint. Paint on its mask instead."
+            return String(localized: "“\(layer.name)” is an adjustment layer, with no pixels to paint. Paint on its mask instead.")
         }
         if selection?.isEmpty == true {
-            return "Nothing is selected, so there’s nowhere to paint. Choose Select › Deselect (⌘D) to paint anywhere."
+            return String(localized: "Nothing is selected, so there’s nowhere to paint. Choose Select › Deselect (⌘D) to paint anywhere.")
         }
         return nil
     }
@@ -39,7 +39,7 @@ extension EditorSession {
         pauseGIFForEditing(for: layer.id)
         let sourceLayer = pixelEditingLayer(for: layer)
         let stroke = try BrushStroke(layer: sourceLayer, mask: isMaskSelected, settings: settings, canvas: document.size,
-                                     useGPU: useGPU, growsMask: growsMask)
+                                     useGPU: useGPU, growsMask: growsMask && !Self.keepsMaskOnPhoto(sourceLayer))
         func maskPixels(_ candidate: ImageLayer) -> Int {
             candidate.mask.map { $0.asset.image.width * $0.asset.image.height } ?? 0
         }
@@ -65,11 +65,11 @@ extension EditorSession {
         // Spot Healing and Clone Stamp rework image pixels; they have nothing to do on a mask.
         if tool == .blur, blurMode != .blur { beginWarp(at: point, pressure: pressure); return }
         guard tool == .brush || tool == .blur || (tool.isBrushTool && !isMaskSelected) else { return }
-        guard canPaint, let layer = activeLayer, let document else { brushError = paintRefusal; return }
+        guard canPaint || canQueueHealing, let layer = activeLayer, let document else { brushError = paintRefusal; return }
         var sourceOffset: CGSize?
         if tool == .cloneStamp {
             guard let offset = cloneStrokeOffset(at: point) else {
-                brushError = "Option-click where Clone Stamp should copy from first."
+                brushError = String(localized: "Option-click where Clone Stamp should copy from first.")
                 return
             }
             sourceOffset = offset
@@ -83,6 +83,7 @@ extension EditorSession {
             settings.healing = tool == .spotHealing
             settings.erasing = tool == .brush && brushMode == .erase && !isMaskSelected
             settings.healingMode = spotHealingMode
+            settings.healsFromAllLayers = spotHealingSamplesAllLayers
             // The pressure buttons belong to the Brush; the other brush tools paint at full pressure.
             if tool != .brush { settings.pressureSize = false; settings.pressureOpacity = false; settings.antialiased = true }
             // A pencil is always hard.
@@ -112,6 +113,7 @@ extension EditorSession {
                 }
             }
             stroke.isBlur = tool == .blur
+            if let earlier = strokeShown(on: layer.id) { stroke.show(over: earlier) }
             limitGrowth(of: stroke)
             // A layer scaled so far down that paint across the canvas would outgrow it, and a stroke starting past its
             // edges: the stroke is likely to outgrow it, so it starts on the layer at its displayed size rather than
@@ -260,7 +262,7 @@ extension EditorSession {
             return true
         }
         guard brushStroke != nil else { return true }
-        guard !isProjectBusy else { return false }
+        guard !refusesStrokes else { return false }
         defer { cancelBrush() }
         do {
             // Smoothing leaves the brush short of the pointer; the stroke ends where the hand did.
@@ -271,13 +273,17 @@ extension EditorSession {
             try recovering(again: true) { try $0.flush() }
             // Painting may have started the stroke again, on the layer at its displayed size or on the CPU.
             guard let stroke = brushStroke else { return true }
+            if stroke.settings.healing, stroke.settings.healsFromAllLayers || healing != nil { try heal(stroke, input: brushInput); return true }
             if stroke.settings.healing { try stroke.heal() }
             if !stroke.patches.isEmpty { try commitPaintSnapshot(stroke) }
         } catch { brushError = error.localizedDescription }
         return true
     }
 
-    func finishBrush() async { finishBrushImmediately() }
+    func finishBrush() async {
+        finishBrushImmediately()
+        await healingLanded()
+    }
 
     /// Install immutable tiles immediately, including the undo entry. The next
     /// stroke and other tools can start without awaiting full-image assembly.

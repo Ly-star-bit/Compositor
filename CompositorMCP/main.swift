@@ -130,8 +130,8 @@ let autoSettings: Schema = [
     "properties": [
         "strength": ["type": "number", "minimum": 0, "maximum": 100],
         "style": ["enum": ["Natural", "Refined", "Glam"]],
-        "parts": ["type": "object", "description": "Booleans: smoothing, tone, glow, eyes, teeth, lips, blemishes, brows, dimension, catchLight, relight, deShine, pores, wrinkles, skinTone (the face's and body's skin made fairer or warmer; off by default)."],
-        "amounts": ["type": "object", "description": "Each part's own amount 0-100 by name: smoothing, blemishes, tone, glow, eyeWhites, irises, underEyes, teeth, lips, brows, highlights, contour, catchLight, relight, deShine, pores, wrinkles, skinTone."],
+        "parts": ["type": "object", "description": "Booleans: smoothing, tone, glow, eyes, teeth, lips, blemishes, brows, dimension, catchLight, relight, deShine, pores, wrinkles, skinTone (the face's and body's skin made fairer or warmer; off by default), bodySmoothing and bodyTone (the neck, chest, arms and hands smoothed and evened, more gently than the face; on by default here, off in a recipe that doesn't name them)."],
+        "amounts": ["type": "object", "description": "Each part's own amount 0-100 by name: smoothing, blemishes, tone, glow, eyeWhites, irises, underEyes, teeth, lips, brows, highlights, contour, catchLight, relight, deShine, pores, wrinkles, skinTone, bodySmoothing, bodyTone."],
         "tuning": ["type": "object", "description": "Curve settings in levels (-60 to 60 unless noted): eyeWhitesLift, eyeVeins, irisContrast, underEyeLift, teethLift, teethYellow, lipsContrast, lipsRed, lipsDepth, glowLift, browDepth, highlightLift, contourDepth, catchLightLift (0-100), relightLift, relightWarmth (-100 to 100), relightAngle (0-360 degrees counterclockwise from the right; applies when redone), deShineDepth, wrinkleLift, skinFair and skinWarmth (-100 to 100: fairer or more tanned, warmer or cooler)."],
     ],
     "additionalProperties": false,
@@ -151,10 +151,34 @@ let bodySettings: Schema = [
     "properties": ["waist": number, "shoulders": number, "arms": number, "legs": number, "legLength": number, "headSize": number],
     "additionalProperties": false,
 ]
+let percent: Schema = ["type": "number", "minimum": 0, "maximum": 100]
+let lookSettings: Schema = [
+    "type": "object",
+    "properties": ["look": ["type": "string", "description": "A built-in color look by its English name: Creamy Skin, Porcelain, Clear Glow, Peach Blush, Warm Film, Airy, Teal & Orange, Muted Gray, Golden Hour or another of Filter › Color Lookup's."],
+                   "amount": percent, "skinProtection": percent],
+    "required": ["look"],
+    "additionalProperties": false,
+]
+let variantSettings: Schema = [
+    "type": "object",
+    "properties": [
+        "amounts": ["type": "object", "description": "Percent of the recipe's own amount, 0-100, by the names auto.amounts takes; one left out is as the recipe has it."],
+        "makeup": ["type": "number", "minimum": 0, "maximum": 100, "description": "Percent of the makeup; left out, women wear all of it, men and children none."],
+        "faceShape": percent, "body": percent,
+    ],
+    "additionalProperties": false,
+]
 let recipeSchema: Schema = [
     "type": "object",
     "properties": ["version": ["type": "integer", "minimum": 1], "name": string, "auto": autoSettings, "makeup": makeupSettings,
-                   "body": bodySettings],
+                   "body": bodySettings,
+                   "faceShape": ["type": "object", "description": "Face-Aware Liquify for every face, each -100 to 100: eyeSize, eyeHeight, eyeWidth, eyeTilt, eyeDistance (and the same for one eye, as leftEyeSize, rightEyeTilt), noseHeight, noseWidth, smile, upperLip, lowerLip, mouthWidth, mouthHeight, forehead, chinHeight, jawline, faceWidth."],
+                   "blur": ["type": "object", "description": "Background Blur; byDistance (on unless false) blurs farther things more.",
+                            "properties": ["amount": percent, "byDistance": boolean], "additionalProperties": false] as Schema,
+                   "looks": ["type": "object", "description": "Color looks on the person and on the background.",
+                             "properties": ["person": lookSettings, "background": lookSettings], "additionalProperties": false] as Schema,
+                   "variants": ["type": "object", "description": "The recipe's versions for women, men and children, used for people who were said to be one.",
+                                "properties": ["women": variantSettings, "men": variantSettings, "children": variantSettings], "additionalProperties": false] as Schema],
     "required": ["name"],
     "additionalProperties": false,
 ]
@@ -169,8 +193,10 @@ tool("portrait_makeup", "Put makeup on the faces in the photo: pick a look (Nude
 tool("portrait_body", "Reshape the body in the photo: waist, shoulders, arms, legs (thickness), legLength and headSize, each "
      + "-100 to 100, positive slimmer, longer or smaller. Moves the photo's pixels, so do it before portrait_auto.",
      ["settings": bodySettings])
-tool("apply_portrait_recipe", "Apply a saved or built-in portrait recipe (body, then auto portrait, then makeup) to the "
-     + "photo. Name one from list_portrait_recipes, or pass a recipe object.", [:], ["name": string, "recipe": recipeSchema])
+tool("apply_portrait_recipe", "Apply a saved or built-in portrait recipe (body, face shape, auto portrait, makeup, background "
+     + "blur, then color looks) to the photo. Name one from list_portrait_recipes, or pass a recipe object. For a recipe with versions, "
+     + "people says who everyone in the photo is: only as the person told you, never guessed from the picture. Left out, the recipe is applied as it is.",
+     [:], ["name": string, "recipe": recipeSchema, "people": ["enum": ["women", "men", "children"]]])
 tool("list_portrait_recipes", "List the built-in and saved portrait recipes.", active: false, readOnly: true)
 tool("get_portrait_recipe", "Read a portrait recipe as JSON, to adapt it.", ["name": string], active: false, readOnly: true)
 tool("save_portrait_recipe", "Keep a portrait recipe for later use by name (it can't take a built-in recipe's name).",

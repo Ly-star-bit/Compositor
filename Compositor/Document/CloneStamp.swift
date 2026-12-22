@@ -41,9 +41,7 @@ extension EditorSession {
             guard let image = stroke.layer.asset?.image else { return nil }
             return (image, stroke.gridRect(stroke.sourceRect, copyingFrom: offset), true)
         }
-        guard let context = try? BrushRaster.context(width: document.width, height: document.height, mask: false) else { return nil }
-        drawLiveComposite(document, in: context)
-        guard let image = context.makeImage() else { return nil }
+        guard let shown = shownSnapshot(of: document.layers), let image = shownComposite.pictureNow(of: shown) else { return nil }
         return (image, CGRect(x: -offset.width, y: -offset.height, width: CGFloat(image.width), height: CGFloat(image.height)), false)
     }
 }

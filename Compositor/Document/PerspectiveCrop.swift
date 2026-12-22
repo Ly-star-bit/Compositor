@@ -47,6 +47,7 @@ nonisolated enum PerspectiveCrop {
         var images: [UUID: ImportedImage] = [:]
         var masks: [UUID: ImportedImage] = [:]
         var usedPixels = 0, usedMaskPixels = 0
+        let move = CanvasMove(upright: corners, to: size)
         for layer in old.layers {
             try Task.checkCancellation()
             var transform = LayerTransform(origin: .zero, size: size, sampling: layer.transform.sampling)
@@ -72,7 +73,8 @@ nonisolated enum PerspectiveCrop {
                     guard width * height <= DocumentLimits.documentPixelBudget - usedMaskPixels else { throw ProjectError.tooLarge }
                     usedMaskPixels += width * height
                     let mask = try uprightMask(source, placement: layer.maskPlacement ?? layer.transform,
-                        background: layer.maskPlacement == nil ? 0 : LayerMask.background(of: source.thumbnail),
+                        // Past an adjustment's own mask nothing of it shows (see `ImageLayer.maskBackground`).
+                        background: layer.maskPlacement == nil || layer.adjustment != nil ? 0 : LayerMask.background(of: source.thumbnail),
                         bounds: bounds, corners: corners, size: size)
                     // A linked mask covering its layer is cropped with it; any other covers the new canvas.
                     if layer.maskPlacement == nil, layer.maskLinked != false {
@@ -85,10 +87,11 @@ nonisolated enum PerspectiveCrop {
                 }
             }
             manifest.layers.append(ProjectLayerRecord(id: layer.id, name: layer.name, isVisible: layer.isVisible,
-                transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID, adjustment: layer.adjustment,
+                transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID,
+                adjustment: layer.adjustment?.moved(by: move, canvas: CGSize(width: old.width, height: old.height)),
                 maskPlacement: placement, maskLinked: layer.maskLinked, effects: layer.effects))
         }
-        return ProjectSnapshot(manifest: manifest, images: images, masks: masks, animations: snapshot.animations)
+        return ProjectSnapshot(manifest: manifest, images: images, masks: masks, animations: snapshot.animations, move: move)
     }
 
     /// What lies inside `corners` of a raster drawn over `bounds` (document points, top-left origin), taken upright

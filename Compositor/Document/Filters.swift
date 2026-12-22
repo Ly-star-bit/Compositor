@@ -40,16 +40,16 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     var isAutomatic: Bool { self == .contentAwareFill || self == .removeBackground }
     /// The Filter menu's own filters, which Last Filter can run again; not Content-Aware Fill or the Image menu's.
     var repeatsAsLastFilter: Bool { self != .contentAwareFill && !isImageAdjustment }
-    /// Filters made wholly in Core Image, which works at 16 bits as readily as at 8: a 16-bit layer runs them once, on its
-    /// 16-bit pixels, rather than three times through `DeepLayer.run`.
+    /// Filters made wholly in Core Image, which works at 16 bits as readily as at 8, and those whose own code does too: a
+    /// 16-bit layer runs them once, on its 16-bit pixels, rather than several times through `DeepLayer.run`.
     var runsAtSixteenBits: Bool {
         self == .gaussianBlur || self == .motionBlur || self == .progressiveBlur || self == .bloomGlow || self == .lensEffects
-            || self == .sharpen || self == .rimLight || self == .relight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
+            || self == .sharpen || self == .tonalContrast || self == .reduceNoise || self == .rimLight || self == .relight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
     }
     /// Filters whose output channels each depend on all three input channels (Camera Raw with Geometry, and the ones that
     /// work from brightness), which a 16-bit layer runs the slower, channel-by-channel way (`DeepLayer.run`).
     var mixesChannels: Bool {
-        self == .cameraRaw || self == .tonalContrast || self == .scanlines || self == .retroPrint || self == .reduceNoise
+        self == .cameraRaw || self == .scanlines || self == .retroPrint
     }
     /// For the color adjustments whose channels mix, their color lookup, to apply to a 16-bit layer
     /// (`LayerAdjustment.sixteenBitLookup`); nil for the rest.
@@ -265,7 +265,7 @@ nonisolated struct FilterJob: @unchecked Sendable {
     var canvasPart: CGRect? = nil
     /// Canvas-space origin used by live adjustment layers so partial redraws keep one noise field.
     var noiseOrigin: CGPoint = .zero
-    /// A 16-bit layer's pixels, for a filter that works in Core Image (`FilterKind.runsAtSixteenBits`): rendered at 16 bits.
+    /// A 16-bit layer's pixels, for a filter that works on them as they are (`FilterKind.runsAtSixteenBits`): rendered at 16 bits.
     var sixteenBit = false
     /// Face-Aware Liquify: the faces, in the layer's own pixels (`scale` takes them into `image`'s).
     var faces: [FaceLandmarks] = []
@@ -426,13 +426,20 @@ nonisolated enum PixelFilter {
         return image
     }
 
-    /// Reduce Noise on 8-bit premultiplied RGBA, in place: Camera Raw's noise reduction on its own, its contrast and color
+    /// Reduce Noise on premultiplied RGBA, 8 bits a channel or 16, in place: Camera Raw's noise reduction on its own, its contrast and color
     /// smoothness at their defaults. The filter, and a Reduce Noise layer on the canvas (`GPUReduceNoise`).
     static func reduceNoise(_ pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, bytesPerRow: Int, settings: FilterSettings,
-                            scale: CGFloat) {
+                            scale: CGFloat, sixteenBit: Bool = false) {
         _ = MetalNonlocalMeans.installed
-        adjust_camera_raw_detail(pixels, width, height, bytesPerRow, 0, 0, 0, 0, settings.reduceNoiseLuminance, settings.reduceNoiseDetail,
+        (sixteenBit ? adjust_camera_raw_detail_16 : adjust_camera_raw_detail)(
+                                 pixels, width, height, bytesPerRow, 0, 0, 0, 0, settings.reduceNoiseLuminance, settings.reduceNoiseDetail,
                                  0, settings.reduceNoiseColor, 50, 50, scale)
+    }
+
+    /// `image`, a 16-bit layer's pixels, through `operation`, which works at 16 bits; an HDR layer's with each highlight
+    /// divided down to within white for it.
+    private static func atSixteenBits(_ image: CGImage, _ operation: (CGImage) throws -> CGImage) throws -> CGImage {
+        DeepLayer.isHDR(image) ? try DeepLayer.normalizing(image, through: operation) : try operation(image)
     }
 
     static func run(_ job: FilterJob) throws -> CGImage {
@@ -561,6 +568,12 @@ nonisolated enum PixelFilter {
                 kCIInputIntensityKey: settings.sharpenAmount / 100,
             ])
             image = try render(sharpened.cropped(to: extent), job: job)
+        case .reduceNoise where job.sixteenBit:
+            image = try atSixteenBits(job.image) { deep in
+                try DeepLayer.adjusting(deep) { pixels, width, height, stride in
+                    reduceNoise(pixels, width: width, height: height, bytesPerRow: stride, settings: settings, scale: job.scale, sixteenBit: true)
+                }
+            }
         case .reduceNoise:
             let context = try BrushRaster.context(width: width, height: height, mask: false)
             BrushRaster.draw(job.image, in: extent, mask: false, context: context)
@@ -573,6 +586,19 @@ nonisolated enum PixelFilter {
             let bloomed = bloom(edges, radius: settings.bloomRadius * job.scale, amount: settings.bloomAmount,
                                 threshold: settings.bloomThreshold)
             image = try render(bloomed, job: job)
+        case .tonalContrast where job.sixteenBit:
+            image = try atSixteenBits(job.image) { deep in
+                let source = CIImage(cgImage: deep)
+                let blurred = (job.canvasPart == nil ? source : source.cropped(to: area)).applyingGaussianBlur(sigma: settings.tonalRadius * job.scale)
+                let base = try DeepLayer.canonical(try DeepLayer.render(blurred.cropped(to: extent), width: width, height: height))
+                guard let baseData = base.data else { throw ExportError.render }
+                return try withExtendedLifetime(base) {
+                    try DeepLayer.adjusting(deep) { pixels, width, height, stride in
+                        adjust_tonal_contrast_16(pixels, baseData.assumingMemoryBound(to: UInt8.self), width, height, stride, base.bytesPerRow,
+                                                 settings.tonalAmount, settings.tonalShadows, settings.tonalMidtones, settings.tonalHighlights)
+                    }
+                }
+            }
         case .tonalContrast:
             let blurred = edges.applyingGaussianBlur(sigma: settings.tonalRadius * job.scale)
             let base = try PixelAdjust.render(blurred.cropped(to: extent), width: width, height: height, isMask: false)
@@ -1005,7 +1031,9 @@ extension EditorSession {
                 guard let clear = try BrushRaster.context(width: width, height: height, mask: false).makeImage() else { throw ExportError.render }
                 layer.asset = ImportedImage(image: clear, thumbnail: try PixelAdjust.thumbnail(of: clear), name: layer.name)
             }
-            var settings = filterSettings
+            var settings = repeating ? filterMemory.repeating(kind, filterSettings, in: document.id) : filterMemory.opening(filterSettings)
+            // Last Filter goes where it was on this picture; one not used on it yet is placed as it is on opening.
+            let places = !repeating || !filtersPlaced.contains(kind)
             // Face-Aware Liquify finds the faces first: none, and there's nothing for it to do. Each opens with its
             // sliders at 0; Last Filter gives each the sliders of the face in its place last time.
             var faces: [FaceLandmarks] = []
@@ -1037,7 +1065,7 @@ extension EditorSession {
             }
             // Progressive Blur starts sharp at the top of the layer's visible part, blurring to its foot; Last Filter
             // keeps the line it had.
-            if kind == .progressiveBlur, !repeating {
+            if kind == .progressiveBlur, places {
                 let shown = CGRect(origin: layer.transform.origin, size: layer.transform.size)
                     .intersection(CGRect(origin: .zero, size: document.size))
                 let area = shown.isNull || shown.isEmpty ? CGRect(origin: .zero, size: document.size) : shown
@@ -1045,7 +1073,7 @@ extension EditorSession {
                 settings.progressiveEnd = CGPoint(x: area.midX, y: area.maxY)
             }
             // RGB Split's center starts in the middle of the layer's visible part, reaching to its corners.
-            if kind == .rgbSplit, !repeating {
+            if kind == .rgbSplit, places {
                 let shown = CGRect(origin: layer.transform.origin, size: layer.transform.size)
                     .intersection(CGRect(origin: .zero, size: document.size))
                 let area = shown.isNull || shown.isEmpty ? CGRect(origin: .zero, size: document.size) : shown
@@ -1053,14 +1081,14 @@ extension EditorSession {
                 settings.rgbSplitReach = max(1, hypot(area.width, area.height) / 2)
             }
             // Volumetric Light starts on the layer's brightest spot: a window, the sky, a lamp.
-            if kind == .volumetricLight, !repeating, let image = layer.asset?.image {
+            if kind == .volumetricLight, places, let image = layer.asset?.image {
                 settings.volumetric.center = VolumetricLighting.brightestPoint(in: image)
                     .applying(BrushRaster.pixelToDocument(layer.transform, width: image.width, height: image.height))
             }
             // Lighting Effects' lamps start on the layer's visible part, the first above and to the left, where a light from
             // the upper left would stand.
             let relightArea = Relighting.area(of: layer.transform, on: document.size)
-            if kind == .relight, !repeating { settings.relight.place(in: relightArea) }
+            if kind == .relight, places { settings.relight.place(in: relightArea) }
             // Detailed Shape left on from before: its model loaded again, if it was downloaded; never fetched here.
             if kind == .relight, settings.relight.detailedShape, NormalModel.isDownloaded, !NormalModel.isReady {
                 Task { await prepareShapeModel() }
@@ -1426,7 +1454,8 @@ extension EditorSession {
             filterSettings = edit.settings
             filterSettings.fillExclusions = []
         }
-        if edit.kind.repeatsAsLastFilter { lastFilter = edit.kind }
+        filtersPlaced.insert(edit.kind)
+        if let document { filterMemory.remember(edit.kind, edit.kind == .cameraRaw ? rendered : filterSettings, in: document.id) }
         isProjectBusy = true
         // The preview stays up until the result is on the layer, so the canvas never flashes the original.
         defer {

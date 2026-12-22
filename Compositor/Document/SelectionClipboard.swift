@@ -218,7 +218,7 @@ extension EditorSession {
         guard let type = pasteboard.availableType(from: [.png, .tiff]), let data = pasteboard.data(forType: type) else { return }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent("Pasted Image").appendingPathExtension(type == .png ? "png" : "tiff")
+        let file = folder.appendingPathComponent(String(localized: "Pasted Image")).appendingPathExtension(type == .png ? "png" : "tiff")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: file)
@@ -299,7 +299,7 @@ extension EditorSession {
         let mapping = Dictionary(uniqueKeysWithValues: originals.map { ($0.id, UUID()) })
         let copies = originals.map { original in
             ImageLayer(id: mapping[original.id]!, asset: displayedAsset(for: original),
-                name: original.name + (original.id == layer.id ? " copy" : ""), isVisible: original.isVisible,
+                name: original.id == layer.id ? DefaultName.copy(of: original.name) : original.name, isVisible: original.isVisible,
                 transform: original.transform, parentID: original.parentID.map { mapping[$0] ?? $0 },
                 isGroup: original.isGroup, opacity: original.opacity, blendMode: original.blendMode,
                 mask: original.mask, maskSourceID: original.maskSourceID.map { mapping[$0] ?? $0 },
@@ -376,10 +376,7 @@ extension EditorSession {
     }
 
     func nextLayerName() -> String {
-        let names = Set(document?.layers.map(\.name) ?? [])
-        var number = 1
-        while names.contains("Layer \(number)") { number += 1 }
-        return "Layer \(number)"
+        DefaultName.free(DefaultName.layer, among: document?.layers ?? [])
     }
 
     /// Normalizes an image from another app to the working sRGB RGBA format.

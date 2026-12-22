@@ -431,8 +431,11 @@ extension BrushStroke {
     /// Painting a mask on its own placement (the stroke's grid is the mask's): the mask as the stroke leaves it,
     /// resampled into the layer's grid at preview size, for the canvas to draw the layer through.
     func placedMaskPreview(placement: LayerTransform) -> CGImage? {
-        let gridWidth = layer.asset?.image.width ?? Int(layer.size.width.rounded())
-        let gridHeight = layer.asset?.image.height ?? Int(layer.size.height.rounded())
+        // The mask's own grid where the layer's is far coarser: a makeup color's is a few pixels stretched over the photo.
+        // Not for a mask of about its layer's size, which another grid would stretch, showing the tiles' edges.
+        let isCoarse = layer.asset.map { $0.image.width * 2 <= width || $0.image.height * 2 <= height } ?? false
+        let gridWidth = isCoarse ? width : layer.asset?.image.width ?? Int(layer.size.width.rounded())
+        let gridHeight = isCoarse ? height : layer.asset?.image.height ?? Int(layer.size.height.rounded())
         let factor = min(1, 2048 / CGFloat(max(1, gridWidth, gridHeight)))
         let w = max(1, Int((CGFloat(gridWidth) * factor).rounded(.up))), h = max(1, Int((CGFloat(gridHeight) * factor).rounded(.up)))
         let old = layer.mask?.asset

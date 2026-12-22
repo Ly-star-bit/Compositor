@@ -14,6 +14,7 @@ nonisolated final class HeldImage: @unchecked Sendable {
         private var isOpen = false
         init(_ pixels: CGContext) { self.pixels = pixels }
         func open() { opened.withLock { isOpen = true; opened.broadcast() } }
+        func close() { opened.withLock { isOpen = false } }
         func wait() { opened.withLock { while !isOpen { opened.wait() } } }
     }
 
@@ -43,6 +44,8 @@ nonisolated final class HeldImage: @unchecked Sendable {
     }
 
     func letGo() { gate.open() }
+    /// Held again, once something that isn't to be caught at it has read the pixels.
+    func holdAgain() { gate.close() }
 }
 
 /// Layers composited away from the canvas (`SnapshotCompositor`), in strips drawn at once: the picture drawn whole, the one

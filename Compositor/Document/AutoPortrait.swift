@@ -36,7 +36,8 @@ nonisolated struct AutoPortraitOptions: Equatable, Sendable {
     var pores = false
     /// Fine lines on the forehead, in the smile folds and under the eyes made lighter: off by default.
     var wrinkles = false
-    /// Each part's own amount, 0–100 (100 when absent), on top of the overall strength: the Pro page's sliders.
+    /// Each part's own amount, 0–100 (100 when absent), on top of the overall strength: the Pro page's sliders. Over 100
+    /// where its layer was turned up by hand past what they reach.
     var amounts: [AutoPortraitPart: Double] = [:]
     /// The curves' own settings, in levels, as the Pro page sets them.
     var eyeWhitesLift = 26.0, irisContrast = 14.0, underEyeLift = 20.0
@@ -58,13 +59,16 @@ nonisolated struct AutoPortraitOptions: Equatable, Sendable {
     /// warmer (+) or cooler (−), each −100…100.
     var skinTone = false
     var skinFair = 30.0, skinWarmth = 0.0
+    /// The skin beyond the face — neck, chest, arms, hands — smoothed and its color evened, more gently than the face's.
+    var bodySmoothing = true
+    var bodyTone = true
 
-    func amount(_ part: AutoPortraitPart) -> Double { min(100, max(0, amounts[part] ?? 100)) }
+    func amount(_ part: AutoPortraitPart) -> Double { max(0, amounts[part] ?? 100) }
 }
 
 nonisolated enum AutoPortraitPart: CaseIterable, Sendable {
     case smoothing, blemishes, tone, glow, eyeWhites, irises, underEyes, teeth, lips, brows, highlights, contour, catchLight, relight, relightTint
-    case deShine, deShineTone, pores, wrinkles, skinTone
+    case deShine, deShineTone, pores, wrinkles, skinTone, bodySmoothing, bodyTone
 
     /// The part whose amount this one follows, when it is the other half of a pair.
     var amountPart: AutoPortraitPart {
@@ -90,6 +94,8 @@ nonisolated enum AutoPortraitPart: CaseIterable, Sendable {
         case .pores: PortraitRetouchNames.poresMark
         case .wrinkles: PortraitRetouchNames.wrinklesMark
         case .skinTone: PortraitRetouchNames.skinToneMark
+        case .bodySmoothing: PortraitRetouchNames.bodySmoothingMark
+        case .bodyTone: PortraitRetouchNames.bodyToneMark
         case .tone: PortraitRetouchNames.toneMark
         case .glow: PortraitRetouchNames.glowMark
         case .eyeWhites: PortraitRetouchNames.eyeWhitesMark
@@ -116,6 +122,8 @@ nonisolated enum AutoPortraitPart: CaseIterable, Sendable {
         case .pores: 0.7
         case .wrinkles: 0.8
         case .skinTone: 1
+        case .bodySmoothing: 1
+        case .bodyTone: 0.7
         case .tone: 0.7
         case .glow: 0.6
         case .eyeWhites: 0.75
@@ -138,6 +146,8 @@ nonisolated enum AutoPortraitPart: CaseIterable, Sendable {
         case .pores: options.pores
         case .wrinkles: options.wrinkles
         case .skinTone: options.skinTone
+        case .bodySmoothing: options.bodySmoothing
+        case .bodyTone: options.bodyTone
         case .tone: options.tone
         case .glow: options.glow
         case .eyeWhites, .irises, .underEyes: options.eyes
@@ -155,7 +165,7 @@ nonisolated enum AutoPortraitPart: CaseIterable, Sendable {
     /// The blend the part's layer uses.
     var blend: LayerBlendMode {
         switch self {
-        case .tone, .deShineTone: .color
+        case .tone, .deShineTone, .bodyTone: .color
         case .glow, .underEyes, .brows, .highlights, .contour, .relight, .deShine, .wrinkles: .luminosity
         default: .normal
         }
@@ -166,7 +176,7 @@ nonisolated enum AutoPortraitPart: CaseIterable, Sendable {
     func channels(_ o: AutoPortraitOptions) -> [Int: [CurvePoint]]? {
         typealias C = AutoPortraitCurves
         switch self {
-        case .smoothing, .blemishes, .tone, .deShineTone, .pores: return nil
+        case .smoothing, .blemishes, .tone, .deShineTone, .pores, .bodySmoothing, .bodyTone: return nil
         case .deShine: return [0: C.pullWhites(o.deShineDepth)]
         case .wrinkles: return [0: C.lift(o.wrinkleLift)]
         // Fairer is lighter; warmer is more red and less blue, as a white balance would turn it.
@@ -196,8 +206,11 @@ extension PortraitRetouchNames {
         [frequencyMark, skinMark, lightMark, inspectionMark, smoothingMark, grayMark, lightenMark, darkenMark, looksMark,
          personLookMark, backgroundLookMark, autoMark, toneMark, glowMark, eyeWhitesMark, irisMark, underEyeMark, teethMark, lipsMark,
          blemishMark, browsMark, highlightMark, contourMark, makeupMark, catchLightMark, relightMark, relightTintMark, deShineMark,
-         deShineToneMark, poresMark, wrinklesMark, skinToneMark, backgroundBlurMark] + MakeupPart.allCases.map(\.mark)
+         deShineToneMark, poresMark, wrinklesMark, skinToneMark, bodySmoothingMark, bodyToneMark, backgroundBlurMark] + MakeupPart.allCases.map(\.mark)
     }
+    static let bodySmoothingMark = "💪", bodyToneMark = "🤲"
+    static var bodySmoothing: String { "💪 " + String(localized: "Body Skin · smoothing") }
+    static var bodyTone: String { "🤲 " + String(localized: "Body Skin · color only") }
     static let wrinklesMark = "〰️", skinToneMark = "🥛", backgroundBlurMark = "🌫️"
     /// At the front of the name of a layer Stamp Visible made. Not among `allMarks`: a stamp is a photo of its own, for a
     /// retouch to work from, with the retouches under it baked in.
@@ -254,18 +267,16 @@ nonisolated enum AutoPortraitCurves {
     /// The amount (0–100) the last build held Skin Smoothing to; nil when it left it as asked. The panel takes it as its
     /// own amount for that part, so its next slider change starts from what was built, not from what was asked.
     @Published var heldSmoothing: Double?
-    /// The faces the last build found, as boxes in the photo's pixels from left to right, and the photo they were found in:
-    /// what the panel lists to set each face's share by. Forgotten with the photo.
-    @Published private(set) var faces: [CGRect] = []
-    private weak var facesImage: CGImage?
-
-    func remember(faces: [CGRect], in image: CGImage) {
-        self.faces = faces.sorted { $0.midX < $1.midX }
-        facesImage = image
+    /// The faces found in a photo, as boxes in its pixels from left to right: what the panel lists to set each face's share by
+    /// and to say who is who.
+    func remember(faces: [CGRect], in image: CGImage, layer: UUID) {
+        objectWillChange.send()
+        PortraitFaceBook.shared.remember(faces: faces, in: image, layer: layer)
     }
-
-    /// The remembered faces, if they are `image`'s.
-    func faces(in image: CGImage?) -> [CGRect] { image != nil && facesImage === image ? faces : [] }
+    func choose(_ kind: PersonKind?, for face: Int, layer: UUID) {
+        objectWillChange.send()
+        PortraitFaceBook.shared.choose(kind, for: face, layer: layer)
+    }
 }
 
 extension EditorSession {
@@ -282,8 +293,11 @@ extension EditorSession {
     /// on (a mask still as the last build made it is made afresh, since the face may have been reshaped since, and a copy
     /// of the photo takes fresh pixels); a part newly switched on is added in its place; and one switched off is hidden,
     /// not taken out, so what was painted on it is there when it's switched on again.
+    ///
+    /// `versions` has some of the people take less of it than others, in the parts' masks. Without it, the people keep the
+    /// shares the project's Auto Portrait gave them.
     @discardableResult
-    func buildAutoPortrait(_ options: AutoPortraitOptions, rebuild: Bool = true) async -> Bool {
+    func buildAutoPortrait(_ options: AutoPortraitOptions, rebuild: Bool = true, versions: PortraitVersions? = nil) async -> Bool {
         guard canBuildPortraitRetouch, let document else {
             brushError = String(localized: "Finish what’s in progress, and open a photo, then try again.")
             return false
@@ -319,8 +333,11 @@ extension EditorSession {
             brushError = String(localized: "The photo changed while the faces were being found. Try again.")
             return false
         }
-        // A style that smooths past what the skin can bear is held back, so it never comes out airbrushed.
         var options = options
+        let boxes = made.faceBoxes(in: image), shares: PersonShares?
+        if let versions { (options, shares) = PersonShares.split(options, versions: versions, faces: boxes) }
+        else { shares = autoPortraitFolder.flatMap { RetouchSettingsMemory.shared.autoShares[$0.id] }?.matched(to: boxes) }
+        // A style that smooths past what the skin can bear is held back, so it never comes out airbrushed.
         AutoPortraitReport.shared.note = nil
         AutoPortraitReport.shared.heldSmoothing = nil
         if options.smoothing, let kept = made.textureKept, kept < 0.999 {
@@ -336,12 +353,13 @@ extension EditorSession {
                 }
             }
         }
-        AutoPortraitReport.shared.remember(faces: made.faceBoxes(in: image), in: image)
+        AutoPortraitReport.shared.remember(faces: boxes, in: image, layer: photo.id)
         do {
             var layers = current.layers
             if !rebuild, let existing = autoPortraitFolder, existing.parentID == photo.parentID {
                 // The parts switched on, as they'd be made now. One switched off is left as it is, hidden, until it's on again.
-                let parts = try made.layers(photo: photo, canvas: current.size, options: options)
+                let parts = try made.layers(photo: photo, options: options, shares: shares)
+                layers = Self.settlingRetouch(layers, folder: existing.id, marks: AutoPortraitPart.allCases.map(\.mark), on: photo)
                 layers = Self.refreshedRetouch(layers, folder: existing.id, parts: parts, marks: AutoPortraitPart.allCases.map(\.mark),
                                                freshPixels: true, asMade: RetouchMaskMemory.shared.isAsMade)
                 // Switched off is hidden, and switched back on shows again at its share; anything else keeps the opacity it has.
@@ -349,36 +367,28 @@ extension EditorSession {
                     guard let part = AutoPortraitPart.allCases.first(where: { layers[index].name.hasPrefix($0.mark) }) else { continue }
                     if !part.isOn(options) { layers[index].opacity = 0 } else if layers[index].opacity == 0 { layers[index].opacity = part.opacity(options) }
                 }
+                if let index = layers.firstIndex(where: { $0.id == existing.id }), names.style(ofAutoFolder: existing.name) != nil {
+                    layers[index].name = names.autoFolder(options.style)
+                }
                 guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
                 finishOpacityEdit()
                 beginEdit(String(localized: "Auto Portrait"))
                 self.document?.layers = layers
                 endEdit()
+                RetouchSettingsMemory.shared.remember(options, for: existing.id, shares: shares)
+                if let held = AutoPortraitReport.shared.heldSmoothing { RetouchSettingsMemory.shared.held(held, for: existing.id) }
                 RetouchMaskMemory.shared.remember(layers.filter { layer in parts.contains { $0.mask?.asset.image === layer.mask?.asset.image } })
                 return true
             }
             // What an earlier run made for the photo goes; the new parts take its place. One on the other side of a stamp
             // is another photo's, and stays.
             let old = layers.filter { $0.isGroup && $0.name.hasPrefix(names.autoMark) && Self.retouch($0, isOf: photo, in: layers) }.map(\.id)
-            if !old.isEmpty {
-                func isInside(_ layer: ImageLayer, _ folder: UUID) -> Bool {
-                    var parent = layer.parentID, depth = 0
-                    while let id = parent, depth < 64 {
-                        if id == folder { return true }
-                        parent = layers.first { $0.id == id }?.parentID
-                        depth += 1
-                    }
-                    return false
-                }
-                // Found first: `isInside` reads the layers, which can't go on while they are being taken out.
-                let gone = Set(layers.filter { layer in old.contains(layer.id) || old.contains { isInside(layer, $0) } }.map(\.id))
-                layers.removeAll { gone.contains($0.id) }
-            }
+            layers = Self.taking(Self.withContents(old, in: layers), outOf: layers)
             let parent = photo.parentID
-            var folder = ImageLayer(name: names.autoFolder, blankSize: current.size)
+            var folder = ImageLayer(name: names.autoFolder(options.style), over: photo, canvas: current.size)
             folder.isGroup = true
             folder.parentID = parent
-            let children = try made.layers(photo: photo, canvas: current.size, options: options).map { layer -> ImageLayer in
+            let children = try made.layers(photo: photo, options: options, shares: shares).map { layer -> ImageLayer in
                 var layer = layer; layer.parentID = folder.id; return layer
             }
             // Above the photo, and above the whole of a Frequency Separation folder stacked on it (its children too).
@@ -387,10 +397,12 @@ extension EditorSession {
             guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
             finishOpacityEdit()
             beginEdit(String(localized: "Auto Portrait"))
-            self.document?.layers = layers
+            installRetouch(layers, selecting: photo.id)
             collapsedGroupIDs.remove(folder.id)
             endEdit()
             RetouchMaskMemory.shared.remember(children)
+            RetouchSettingsMemory.shared.remember(options, for: folder.id, shares: shares)
+            RetouchSettingsMemory.shared.held(AutoPortraitReport.shared.heldSmoothing, for: folder.id)
             return true
         } catch { brushError = error.localizedDescription; return false }
     }
@@ -440,7 +452,10 @@ extension EditorSession {
                     result[index].asset = asset
                     result[index].transform = part.transform
                 }
-                if let mask = part.mask, asMade(result[index]) { result[index].mask = mask }
+                if let mask = part.mask, asMade(result[index]) {
+                    result[index].mask = mask
+                    result[index].transform = part.transform
+                }
                 below = result[index].id
             } else {
                 var added = part
@@ -453,11 +468,24 @@ extension EditorSession {
         return result
     }
 
-    /// The faces the one-click retouch found in the photo it sits on, as boxes in the photo's pixels from left to right:
-    /// empty until it has been run on this photo in this session.
-    var autoPortraitFaces: [CGRect] {
-        guard hasAutoPortrait, let photo = retouchPhotoLayer else { return [] }
-        return AutoPortraitReport.shared.faces(in: photo.asset?.image)
+    /// The faces in the photo a one-click retouch sits on, as boxes in the photo's pixels from left to right: empty until they
+    /// have been looked for in this session, by a build or by `findPortraitFaces`.
+    var autoPortraitFaces: [CGRect] { hasAutoPortrait ? (portraitPeople ?? []).map(\.box) : [] }
+
+    /// The people in the project's photo, from left to right, and who each has been said to be; nil until they are looked for.
+    var portraitPeople: [PortraitPeople.Person]? {
+        retouchPhotoLayer.flatMap { PortraitFaceBook.shared.people(in: $0.asset?.image, layer: $0.id) }
+    }
+
+    /// Looks for the faces in the photo, for the panel to list. Changes nothing in the project.
+    func findPortraitFaces() async {
+        guard portraitPeople == nil, let photo = retouchPhotoLayer, let image = photo.asset?.image else { return }
+        let boxes = await Task.detached(priority: .utility) { () -> [CGRect]? in
+            guard let (first, more) = try? FaceDetection.everyone(in: image) else { return nil }
+            return (first + ((try? more.value()) ?? [])).map(\.bounds)
+        }.value
+        guard let boxes, !Task.isCancelled else { return }
+        AutoPortraitReport.shared.remember(faces: boxes, in: image, layer: photo.id)
     }
 
     /// Each face's share of the retouch, 0…1 in the order of `autoPortraitFaces`: 1 is all of it, 0 leaves that face as it
@@ -468,36 +496,36 @@ extension EditorSession {
         guard canEditLayers, let folder = autoPortraitFolder, let document, let photo = retouchPhotoLayer,
               let image = photo.asset?.image,
               let index = document.layers.firstIndex(where: { $0.id == folder.id }) else { return }
-        let faces = AutoPortraitReport.shared.faces(in: image)
+        let faces = autoPortraitFaces
         guard !faces.isEmpty, shares.count == faces.count else { return }
         // As the mask already has them (the panel sets what it has just read back as it opens): nothing to do.
         let current = autoPortraitFaceShares
         guard current.count != shares.count || zip(current, shares).contains(where: { abs($0 - min(1, max(0, $1))) > 0.006 }) else { return }
         var mask: LayerMask?
         do {
-            if let plane = try AutoPortraitFaces.shareMask(faces: faces, shares: shares, pixelSize: CGSize(width: image.width, height: image.height),
-                                                           photo: photo.transform, canvas: document.size) {
-                mask = LayerMask(asset: try LayerMask.asset(from: try plane.image(width: plane.width, height: plane.height)),
-                                 placement: LayerTransform(origin: .zero, size: document.size), isLinked: false)
+            if let plane = try AutoPortraitFaces.shareMask(faces: faces, shares: shares, pixelSize: CGSize(width: image.width, height: image.height)) {
+                mask = LayerMask(asset: try LayerMask.asset(from: try plane.image(width: plane.width, height: plane.height)))
             }
         } catch { brushError = error.localizedDescription; return }
         guard mask != nil || folder.mask != nil else { return }
         if standalone { beginEdit(String(localized: "Auto Portrait Faces")) }
         self.document?.layers[index].mask = mask
+        self.document?.layers[index].transform = photo.transform
         if standalone { endEdit() }
     }
 
     /// Each face's share as the folder's mask holds it now, read at the middle of each face; all 1 without a mask.
     var autoPortraitFaceShares: [Double] {
         let faces = autoPortraitFaces
-        guard let folder = autoPortraitFolder, let photo = retouchPhotoLayer, let image = photo.asset?.image, let document,
+        guard let folder = autoPortraitFolder, let photo = retouchPhotoLayer, let image = photo.asset?.image,
               let mask = folder.mask?.asset.image, !faces.isEmpty else { return faces.map { _ in 1 } }
         guard let plane = try? FaceMasks.plane(of: mask, width: mask.width, height: mask.height) else { return faces.map { _ in 1 } }
-        let toDocument = BrushRaster.pixelToDocument(photo.transform, width: image.width, height: image.height)
+        // From the photo's pixels to the mask's, wherever it lies: over the photo, or, made before, over the canvas.
+        let toMask = BrushRaster.pixelToDocument(photo.transform, width: image.width, height: image.height)
+            .concatenating(BrushRaster.pixelToDocument(folder.maskTransform, width: plane.width, height: plane.height).inverted())
         return faces.map { box in
-            let at = CGPoint(x: box.midX, y: box.midY).applying(toDocument)
-            let x = min(plane.width - 1, max(0, Int(at.x / max(1, document.size.width) * CGFloat(plane.width))))
-            let y = min(plane.height - 1, max(0, Int(at.y / max(1, document.size.height) * CGFloat(plane.height))))
+            let at = CGPoint(x: box.midX, y: box.midY).applying(toMask)
+            let x = min(plane.width - 1, max(0, Int(at.x))), y = min(plane.height - 1, max(0, Int(at.y)))
             return Double(plane.data[y * plane.width + x]) / 255
         }
     }
@@ -505,30 +533,40 @@ extension EditorSession {
     /// Sets how far each part goes and how its curves are shaped, without working anything out again: each part's opacity
     /// is its share of `options`, and a Curves part takes its curves from them. One undo step.
     /// `standalone` makes the change its own undo step; a slider being dragged opens one step for the whole drag instead.
-    /// `old`, the options the panel had a moment ago, limits the writing to the parts that changed between the two: the panel
-    /// starts at its defaults whatever the project holds, so a nudge to one slider must not reset the rest of what was tuned.
+    /// `old`, the options as they were a moment ago, limits the writing to what changed between the two. A part whose layer
+    /// isn't at the opacity they give it was set by hand: the overall strength and the style turn it up and down in
+    /// proportion, and only its own slider sets it. Its curves are written a channel at a time, by the settings that shape it.
     func setAutoPortraitStrength(_ options: AutoPortraitOptions, from old: AutoPortraitOptions? = nil, standalone: Bool = true) {
         guard canEditLayers, let folder = autoPortraitFolder, let document else { return }
-        let children = document.layers.filter { $0.parentID == folder.id }
-        func part(_ layer: ImageLayer) -> AutoPortraitPart? { AutoPortraitPart.allCases.first { layer.name.hasPrefix($0.mark) } }
-        var changes: [(id: UUID, opacity: Double, adjustment: LayerAdjustment?)] = []
-        for layer in children {
-            guard let part = part(layer) else { continue }
-            if let old, part.opacity(old) == part.opacity(options), part.channels(old) == part.channels(options) { continue }
-            let opacity = part.opacity(options)
-            var adjustment = layer.adjustment
-            if let channels = part.channels(options), var current = adjustment {
-                for (channel, points) in channels { current.curves.channels[channel] = points }
-                adjustment = current
+        var changes: [ImageLayer] = []
+        for layer in document.layers where layer.parentID == folder.id {
+            guard let part = AutoPortraitPart.allCases.first(where: { layer.name.hasPrefix($0.mark) }) else { continue }
+            var changed = layer
+            changed.opacity = part.opacity(options)
+            if let old {
+                let before = part.opacity(old), isOwn = part.isOn(old) != part.isOn(options) || old.amount(part.amountPart) != options.amount(part.amountPart)
+                if before == changed.opacity { changed.opacity = layer.opacity }
+                else if !isOwn, before > 0, abs(layer.opacity - before) > 0.003 { changed.opacity = min(1, layer.opacity * changed.opacity / before) }
+                // Hidden in the Layers panel, it counts as switched off, and switching it on shows it.
+                if part.isOn(options), !part.isOn(old) { changed.isVisible = true }
             }
-            if abs(layer.opacity - opacity) > 0.001 || adjustment != layer.adjustment { changes.append((layer.id, opacity, adjustment)) }
+            if let channels = part.channels(options), var adjustment = layer.adjustment {
+                let before = old.flatMap(part.channels)
+                for (channel, points) in channels where before?[channel] != points { adjustment.curves.channels[channel] = points }
+                changed.adjustment = adjustment
+            }
+            if abs(layer.opacity - changed.opacity) > 0.001 || changed.isVisible != layer.isVisible || changed.adjustment != layer.adjustment { changes.append(changed) }
         }
+        if old?.style != options.style, PortraitRetouchNames.style(ofAutoFolder: folder.name) != nil, folder.name != PortraitRetouchNames.autoFolder(options.style) {
+            var named = folder
+            named.name = PortraitRetouchNames.autoFolder(options.style)
+            changes.append(named)
+        }
+        RetouchSettingsMemory.shared.remember(options, for: folder.id)
         guard !changes.isEmpty else { return }
         if standalone { beginEdit(String(localized: "Auto Portrait Strength")) }
         for change in changes {
-            guard let index = self.document?.layers.firstIndex(where: { $0.id == change.id }) else { continue }
-            self.document?.layers[index].opacity = change.opacity
-            if let adjustment = change.adjustment { self.document?.layers[index].adjustment = adjustment }
+            if let index = self.document?.layers.firstIndex(where: { $0.id == change.id }) { self.document?.layers[index] = change }
         }
         if standalone { endEdit() }
     }
@@ -563,21 +601,9 @@ extension EditorSession {
     /// Takes the one-click retouch away.
     func removeAutoPortrait() {
         guard canEditLayers, let folder = autoPortraitFolder, let document else { return }
-        var layers = document.layers
-        func isInside(_ layer: ImageLayer) -> Bool {
-            var parent = layer.parentID, depth = 0
-            while let id = parent, depth < 64 {
-                if id == folder.id { return true }
-                parent = layers.first { $0.id == id }?.parentID
-                depth += 1
-            }
-            return false
-        }
-        // Found first: `isInside` reads the layers, which can't go on while they are being taken out.
-        let gone = Set(layers.filter { $0.id == folder.id || isInside($0) }.map(\.id))
-        layers.removeAll { gone.contains($0.id) }
+        let photo = retouchPhotoLayer?.id
         beginEdit(String(localized: "Remove Auto Portrait"))
-        self.document?.layers = layers
+        installRetouch(Self.taking(Self.withContents([folder.id], in: document.layers), outOf: document.layers), selecting: photo)
         endEdit()
     }
 }
@@ -594,8 +620,11 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
     var shineTone: CGImage? = nil
     /// How much fine texture the smoothed copy keeps of the skin's, 0…1 (nil without one).
     var textureKept: Double? = nil
-    /// The person's skin, the faces' and the body's, for the skin tone; nil when it wasn't asked for.
-    var bodySkin: MaskPlane? = nil
+    /// The body's skin beyond the faces, a gentler smoothed copy of the photo and its own evened color; nil when none shows, or
+    /// it wasn't asked for.
+    var body: BodySkin.Found? = nil
+    var bodySmooth: CGImage? = nil
+    var bodyTone: CGImage? = nil
 
     /// The faces' boxes in `image`'s own pixels (the masks hold them in the working pixels).
     func faceBoxes(in image: CGImage) -> [CGRect] {
@@ -603,21 +632,79 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         return masks.boxes.map { CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale) }
     }
 
-    static func make(image: CGImage, deep: CGImage?, options: AutoPortraitOptions) throws -> AutoPortraitBuild? {
-        let faces = try FaceDetection.faces(in: image)
-        guard !faces.isEmpty, let masks = try FaceMasks.masks(for: faces, in: image, workSide: 2560, includeShine: options.deShine, includeWrinkles: options.wrinkles) else { return nil }
+    /// `known`: the faces, for a picture whose faces needn't be looked for.
+    static func make(image: CGImage, deep: CGImage?, options: AutoPortraitOptions, known: [FaceLandmarks]? = nil) throws -> AutoPortraitBuild? {
+        // What doesn't wait on something else is worked out beside it: the people while the faces' masks are made, then the
+        // copies of the photo beside the body's skin.
+        let people = Later { options.bodySmoothing || options.bodyTone || options.skinTone ? BodySkin.people(in: image) : nil }
+        let (first, more) = try known.map { faces in (faces, Later { [] }) } ?? FaceDetection.everyone(in: image)
+        guard !first.isEmpty else { return nil }
+        // The photo at the masks' size, for what is measured or averaged there.
+        let size = FaceMasks.workingSize(image, side: 2560)
+        let workPixels = try FaceMasks.workingPixels(image, width: size.width, height: size.height)
+        func masksFor(_ faces: [FaceLandmarks], others: FaceMaskSet? = nil) throws -> FaceMaskSet? {
+            try FaceMasks.masks(for: faces.map { $0.scaled(by: size.factor) }, over: workPixels, width: size.width, height: size.height,
+                                includeShine: options.deShine, includeWrinkles: options.wrinkles, others: others)
+        }
+        let firstMasks = try masksFor(first), small = try more.value()
+        guard let masks = small.isEmpty ? firstMasks : try masksFor(small, others: firstMasks) else { return nil }
+        let faces = (first + small).sorted { $0.bounds.midX < $1.bounds.midX }
         let faceWidth = faces.map(\.bounds.width).max() ?? CGFloat(image.width) / 4
         var build = AutoPortraitBuild(masks: masks, smooth: nil, spot: nil, tone: nil, faceWidth: faceWidth)
-        // The photo at the masks' size, for what is measured or averaged there.
         let scale = Double(masks.width) / Double(max(1, image.width))
-        let workPixels = try FaceMasks.workingPixels(image, width: masks.width, height: masks.height)
-        if options.smoothing {
-            let radius = PortraitPixels.smoothingRadius(faceWidth: faceWidth, width: image.width, height: image.height)
+        let framed = faces.compactMap { face in FaceFrame(face.scaled(by: size.factor)).map { (box: face.bounds, frame: $0) } }
+        let frames = framed.map(\.frame)
+        // Each face is worked on at its own size, and what is under it with it.
+        let places = framed.map { FacePlace(box: $0.box, frame: $0.frame) }
+        let faceSizes = FaceSizes(places, width: image.width, height: image.height, shown: masks.face), hasSizes = !faceSizes.own.isEmpty
+        /// The largest face and those near it keep the least radii they always had; a smaller one's go lower, or they would be too much for it.
+        @Sendable func isLarge(_ width: CGFloat) -> Bool { width >= faceWidth * FaceSizes.alike }
+        @Sendable func field(_ skin: MaskPlane, _ sizes: FaceSizes, _ sigma: @escaping (Double) -> Double) throws -> CGImage? {
+            try FaceMasks.skinColorField(pixels: workPixels, skin: skin, sizes: sizes, scale: scale, sigma: sigma, width: masks.width, height: masks.height)
+        }
+        let body = Later { () -> (BodySkin.Found, CGImage?)? in
+            guard let people = try BodySkin.completed(people.value(), in: image, faces: places),
+                  let found = try BodySkin.find(pixels: workPixels, masks: masks, frames: frames, people: people) else { return nil }
+            // Averaged more broadly than the face's color, and over its skin too: the neck's goes over into the face's at the jaw.
+            return (found, options.bodyTone ? try field(masks.skin.union(found.skin), FaceSizes(places, width: image.width, height: image.height, shown: found.skin)) {
+                max(2, $0 / 8)
+            } : nil)
+        }
+        let spot = Later { () -> CGImage? in
+            guard options.blemishes, masks.blemishes != nil else { return nil }
+            // Smoothed hard over a spot's size, for the spots' mask to take from.
             var settings = SkinSmoothingSettings()
-            settings.texture = options.style.texture
-            settings.threshold = options.style.threshold
-            let smooth = try PortraitPixels.smoothed(image, deep: deep, radius: radius, settings: settings)
-            build.smooth = smooth
+            settings.radius = nil
+            settings.texture = 20
+            settings.threshold = 70
+            return try PortraitPixels.smoothed(image, deep: deep, largest: faceWidth, sizes: { faceSizes }, radius: {
+                max(isLarge($0) ? 3 : 1.5, Double($0) / 40)
+            }, settings: [settings])[0]
+        }
+        let tone = Later {
+            // The skin's own color averaged broadly enough to dissolve blotches and redness, put back as color only. Only skin
+            // goes into the average, so the lips, hair and background beside it don't tint the skin's edge.
+            options.tone ? try field(masks.skin, faceSizes) { max(2, $0 / 14) } : nil
+        }
+        var settings = SkinSmoothingSettings()
+        settings.texture = options.style.texture
+        settings.threshold = options.style.threshold
+        // The body's: more of its texture kept, and fainter edges, as fingers and tendons have.
+        var bodySettings = settings
+        bodySettings.texture = 100 - (100 - settings.texture) * 0.55
+        bodySettings.threshold = settings.threshold * 0.75
+        if options.smoothing || options.bodySmoothing {
+            let wanted = (options.smoothing ? [settings] : []) + (options.bodySmoothing ? [bodySettings] : [])
+            var copies = try PortraitPixels.smoothed(image, deep: deep, largest: faceWidth, sizes: {
+                guard options.bodySmoothing, hasSizes, let found = try body.value()?.0 else { return faceSizes }
+                return FaceSizes(places, width: image.width, height: image.height, shown: masks.face.union(found.skin))
+            }, radius: {
+                isLarge($0) ? PortraitPixels.smoothingRadius(faceWidth: $0, width: image.width, height: image.height) : PortraitPixels.ownSmoothingRadius(faceWidth: $0)
+            }, settings: wanted)
+            if options.bodySmoothing { build.bodySmooth = copies.removeLast() }
+            build.smooth = copies.first
+        }
+        if let smooth = build.smooth {
             // How much of the skin's fine texture is left in it, so a style that smooths too far can be held back.
             let sigma = max(1, Double(faceWidth) * scale * 0.006)
             let before = FaceMasks.textureEnergy(pixels: workPixels, skin: masks.skin, sigma: sigma, width: masks.width, height: masks.height)
@@ -633,40 +720,16 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
             // A 16-bit photo's smoothed copy is 16-bit too, and is worked on as that.
             let base = build.smooth
             let baseDeep = base.map { $0.bitsPerComponent > 8 ? $0 : nil } ?? deep
-            build.pores = try PortraitPixels.smoothed(base ?? image, deep: baseDeep, radius: max(1, Double(faceWidth) * 0.006),
-                                                      settings: settings)
-        }
-        if options.blemishes, masks.blemishes != nil {
-            // Smoothed hard over a spot's size, for the spots' mask to take from.
-            var settings = SkinSmoothingSettings()
-            settings.radius = nil
-            settings.texture = 20
-            settings.threshold = 70
-            let radius = max(3, Double(faceWidth) / 40)
-            build.spot = try PortraitPixels.smoothed(image, deep: deep, radius: radius, settings: settings)
-        }
-        if options.tone {
-            // The skin's own color averaged broadly enough to dissolve blotches and redness, put back as color only. Only skin
-            // goes into the average, so the lips, hair and background beside it don't tint the skin's edge.
-            build.tone = try FaceMasks.skinColorField(pixels: workPixels, skin: masks.skin, sigma: max(2, Double(faceWidth) * scale / 14),
-                                                      width: masks.width, height: masks.height)
-        }
-        if options.skinTone {
-            // The face's skin, and with a person found, whatever else of them has its color: neck, arms, hands.
-            if let person = try? PortraitLookMasks.person(in: image) {
-                build.bodySkin = FaceMasks.bodySkin(pixels: workPixels, skin: masks.skin,
-                                                    person: try FaceMasks.plane(of: person, width: masks.width, height: masks.height),
-                                                    frames: faces.compactMap { FaceFrame($0.scaled(by: CGFloat(scale))) },
-                                                    width: masks.width, height: masks.height)
-            } else {
-                build.bodySkin = masks.skin
-            }
+            build.pores = try PortraitPixels.smoothed(base ?? image, deep: baseDeep, largest: faceWidth, sizes: { faceSizes },
+                                                      radius: { max(isLarge($0) ? 1 : 0.5, Double($0) * 0.006) }, settings: [settings])[0]
         }
         if options.deShine {
             // The skin round the shine, without the shine itself.
-            build.shineTone = try FaceMasks.skinColorField(pixels: workPixels, skin: masks.skin.subtracting(masks.shine),
-                                                           sigma: max(2, Double(faceWidth) * scale * 0.2), width: masks.width, height: masks.height)
+            build.shineTone = try field(masks.skin.subtracting(masks.shine), faceSizes) { max(2, $0 * 0.2) }
         }
+        build.spot = try spot.value()
+        build.tone = try tone.value()
+        if let (found, color) = try body.value() { build.body = found; build.bodyTone = color } else { build.bodySmooth = nil }
         return build
     }
 
@@ -675,25 +738,42 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
     func relightMask(angle: Double) throws -> MaskPlane? {
         guard !masks.boxes.isEmpty else { return nil }
         let radians = angle * .pi / 180
-        var plane = MaskPlane(width: masks.width, height: masks.height)
-        var widest: CGFloat = 0
-        for box in masks.boxes {
-            let center = CGPoint(x: box.midX + CGFloat(cos(radians)) * box.width * 0.55, y: box.midY - CGFloat(sin(radians)) * box.width * 0.55)
-            plane = plane.union(try MaskPlane.ellipse(center: center, radiusX: box.width * 0.75, radiusY: box.height * 1.0, angle: 0,
-                                                      width: masks.width, height: masks.height)
-                .blurred(sigma: Double(box.width) * 0.25))
-            widest = max(widest, box.width)
+        let widest = masks.boxes.map(\.width).max() ?? 0
+        /// The light over `boxes`, kept to the faces' edges as softly as the widest of them wants.
+        func light(over boxes: [CGRect]) throws -> MaskPlane {
+            var plane = MaskPlane(width: masks.width, height: masks.height)
+            for box in boxes {
+                let center = CGPoint(x: box.midX + CGFloat(cos(radians)) * box.width * 0.55, y: box.midY - CGFloat(sin(radians)) * box.width * 0.55)
+                plane = plane.union(try MaskPlane.ellipse(center: center, radiusX: box.width * 0.75, radiusY: box.height * 1.0, angle: 0,
+                                                          width: masks.width, height: masks.height)
+                    .blurred(sigma: Double(box.width) * 0.25))
+            }
+            return plane.multiplied(by: masks.face.blurred(sigma: max(2, Double(boxes.map(\.width).max() ?? 0) * 0.12)))
         }
-        return plane.multiplied(by: masks.face.blurred(sigma: max(2, Double(widest) * 0.12)))
+        // The large faces together, each smaller one by itself.
+        var plane = try light(over: masks.boxes.filter { $0.width >= widest * FaceSizes.alike })
+        for box in masks.boxes where box.width < widest * FaceSizes.alike { plane = plane.union(try light(over: [box])) }
+        return plane
     }
 
     /// The layers for `options`, bottom to top, not yet in a folder.
-    @MainActor func layers(photo: ImageLayer, canvas: CGSize, options: AutoPortraitOptions) throws -> [ImageLayer] {
+    /// `shares`: how much of each part each person takes, where they differ.
+    @MainActor func layers(photo: ImageLayer, options: AutoPortraitOptions, shares: PersonShares? = nil) throws -> [ImageLayer] {
         let names = PortraitRetouchNames.self
-        func mask(_ plane: MaskPlane) throws -> LayerMask {
-            // At the working size, stretched over the photo's place: a mask is soft, so it loses nothing.
-            let image = try plane.image(width: plane.width, height: plane.height)
-            return LayerMask(asset: try LayerMask.asset(from: image), placement: photo.transform, isLinked: false)
+        let photoSize = photo.asset.map { CGSize(width: $0.image.width, height: $0.image.height) } ?? .zero
+        // Several parts can have the same shares.
+        var maps: [[Double]: MaskPlane] = [:], bodyMaps = maps
+        func mask(_ plane: MaskPlane, _ part: AutoPortraitPart) throws -> LayerMask {
+            var plane = plane
+            if let shares, let values = shares.parts[part.amountPart] {
+                let isBody = [.bodySmoothing, .bodyTone, .skinTone].contains(part), known = isBody ? bodyMaps[values] : maps[values]
+                if let map = try known ?? shares.map(values, over: photoSize, width: plane.width, height: plane.height, bodies: isBody ? body?.bodies ?? [] : []) {
+                    plane = plane.multiplied(by: map)
+                    if isBody { bodyMaps[values] = map } else { maps[values] = map }
+                }
+            }
+            // At the working size, stretched over its layer, which lies on the photo: a mask is soft, so it loses nothing.
+            return LayerMask(asset: try LayerMask.asset(from: try plane.image(width: plane.width, height: plane.height)))
         }
         func asset(_ image: CGImage, name: String) throws -> ImportedImage {
             image.bitsPerComponent > 8 ? try DeepLayer.asset(image, name: name)
@@ -701,17 +781,17 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         }
         func pixels(_ image: CGImage, name: String, part: AutoPortraitPart, blend: LayerBlendMode, plane: MaskPlane) throws -> ImageLayer {
             ImageLayer(id: UUID(), asset: try asset(image, name: name), name: name, isVisible: true, transform: photo.transform,
-                       opacity: part.opacity(options), blendMode: blend, mask: try mask(plane))
+                       opacity: part.opacity(options), blendMode: blend, mask: try mask(plane, part))
         }
         func curves(_ name: String, part: AutoPortraitPart, blend: LayerBlendMode = .normal, plane: MaskPlane,
                     channels: [Int: [CurvePoint]]) throws -> ImageLayer {
-            var layer = ImageLayer(name: name, blankSize: canvas)
+            var layer = ImageLayer(name: name, over: photo, canvas: photo.transform.size)
             var adjustment = LayerAdjustment(kind: .curves)
             for (channel, points) in channels { adjustment.curves.channels[channel] = points }
             layer.adjustment = adjustment
             layer.blendMode = blend
             layer.opacity = part.opacity(options)
-            layer.mask = try mask(plane)
+            layer.mask = try mask(plane, part)
             return layer
         }
         var result: [ImageLayer] = []
@@ -722,6 +802,9 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         if options.smoothing, let smooth = self.smooth {
             result.append(try pixels(smooth, name: names.autoSmoothing, part: .smoothing, blend: .normal, plane: masks.skin))
         }
+        if options.bodySmoothing, let smooth = bodySmooth, let body {
+            result.append(try pixels(smooth, name: names.bodySmoothing, part: .bodySmoothing, blend: .normal, plane: body.eased))
+        }
         if options.blemishes, let spot = self.spot, let spots = masks.blemishes {
             result.append(try pixels(spot, name: names.blemishes, part: .blemishes, blend: .normal, plane: spots))
         }
@@ -731,6 +814,9 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         if options.tone, let tone = self.tone {
             result.append(try pixels(tone, name: names.tone, part: .tone, blend: .color, plane: masks.skin))
         }
+        if options.bodyTone, let tone = bodyTone, let body {
+            result.append(try pixels(tone, name: names.bodyTone, part: .bodyTone, blend: .color, plane: body.eased))
+        }
         if options.deShine, !masks.shine.isEmpty {
             // Its whites pulled down, its color taken back to the skin about it: low frequency only, as pointwise layers are.
             try curvesPart(names.deShine, .deShine, masks.shine)
@@ -738,7 +824,8 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         }
         if options.wrinkles, !masks.wrinkles.isEmpty { try curvesPart(names.wrinkles, .wrinkles, masks.wrinkles) }
         if options.glow { try curvesPart(names.glow, .glow, masks.skin) }
-        if options.skinTone { try curvesPart(names.skinTone, .skinTone, bodySkin ?? masks.skin) }
+        // The face's skin and the body's, which add up to all of it at the jaw.
+        if options.skinTone { try curvesPart(names.skinTone, .skinTone, body.map { masks.skin.adding($0.skin) } ?? masks.skin) }
         if options.relight, let radial = try relightMask(angle: options.relightAngle) {
             try curvesPart(names.relight, .relight, radial)
             try curvesPart(names.relightTint, .relightTint, radial)
@@ -763,23 +850,19 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
 /// Each face's share of a retouch, as a mask for the retouch's folder.
 nonisolated enum AutoPortraitFaces {
     /// White, but for a soft oval round each of `faces` (boxes in the photo's pixels, `pixelSize`) whose share is under 1,
-    /// gray to that share; in the document's own frame (`canvas`), the photo placed by `photo`. Small: it is all soft
-    /// edges. Nil when every share is 1.
-    static func shareMask(faces: [CGRect], shares: [Double], pixelSize: CGSize, photo: LayerTransform, canvas: CGSize) throws -> MaskPlane? {
-        guard faces.count == shares.count, shares.contains(where: { $0 < 0.999 }), canvas.width >= 1, canvas.height >= 1 else { return nil }
-        let scale = min(1, 640 / max(canvas.width, canvas.height))
-        let width = max(1, Int((canvas.width * scale).rounded())), height = max(1, Int((canvas.height * scale).rounded()))
-        let toDocument = BrushRaster.pixelToDocument(photo, width: Int(pixelSize.width), height: Int(pixelSize.height))
+    /// gray to that share; over the photo, as the parts' own masks are. Small: it is all soft edges. Nil when every share is 1.
+    static func shareMask(faces: [CGRect], shares: [Double], pixelSize: CGSize) throws -> MaskPlane? {
+        guard faces.count == shares.count, shares.contains(where: { $0 < 0.999 }), pixelSize.width >= 1, pixelSize.height >= 1 else { return nil }
+        let scale = min(1, 640 / max(pixelSize.width, pixelSize.height))
+        let width = max(1, Int((pixelSize.width * scale).rounded())), height = max(1, Int((pixelSize.height * scale).rounded()))
         var plane = MaskPlane(width: width, height: height)
         plane.data = [UInt8](repeating: 255, count: width * height)
         for (box, share) in zip(faces, shares) where share < 0.999 {
             // The box holds the face from brows to chin: the oval takes in the forehead, the hair's edge and the jaw.
-            let middle = CGPoint(x: box.midX, y: box.midY - box.height * 0.12).applying(toDocument)
-            let edge = CGPoint(x: box.maxX, y: box.midY - box.height * 0.12).applying(toDocument)
-            let half = hypot(edge.x - middle.x, edge.y - middle.y) * scale
-            let center = CGPoint(x: middle.x * scale, y: middle.y * scale)
+            let half = box.width / 2 * scale
+            let center = CGPoint(x: box.midX * scale, y: (box.midY - box.height * 0.12) * scale)
             let oval = try MaskPlane.ellipse(center: center, radiusX: max(1, half * 1.5), radiusY: max(1, half * 1.9),
-                                             angle: atan2(edge.y - middle.y, edge.x - middle.x), width: width, height: height)
+                                             angle: 0, width: width, height: height)
                 .blurred(sigma: max(0.8, Double(half) * 0.3))
             let cut = 1 - min(1, max(0, share))
             for i in 0..<plane.data.count where oval.data[i] > 0 {
@@ -813,5 +896,20 @@ nonisolated enum AutoPortraitFaces {
     func isAsMade(_ layer: ImageLayer) -> Bool {
         guard let image = layer.mask?.asset.image, let known = made[layer.id]?.image else { return false }
         return known === image
+    }
+}
+
+/// Work under way beside the caller's own, for its answer to be waited on when it is needed.
+nonisolated final class Later<Value>: @unchecked Sendable {
+    private let done = DispatchGroup()
+    private var result: Result<Value, Error>?
+
+    init(_ work: @escaping @Sendable () throws -> Value) {
+        DispatchQueue.global(qos: .userInitiated).async(group: done) { self.result = Result { try work() } }
+    }
+
+    func value() throws -> Value {
+        done.wait()
+        return try result!.get()
     }
 }

@@ -189,9 +189,10 @@ extension EditorSession {
     /// Puts `options` on the faces in the photo: a folder of color layers above the photo and any Auto Portrait, one undo
     /// step. Run again, it replaces the last makeup — or, with `rebuild` false, adds the items newly switched on and leaves
     /// the layers already there, with the masks painted on them (one still as it was made is made afresh, as the face may
-    /// have been reshaped since); `setMakeup` sets their colors and strengths.
+    /// have been reshaped since); `setMakeup` sets their colors and strengths. `versions` has some of the people wear less of
+    /// it, or none; without it they keep the shares the project's makeup gave them.
     @discardableResult
-    func buildMakeup(_ options: MakeupOptions, rebuild: Bool = true) async -> Bool {
+    func buildMakeup(_ options: MakeupOptions, rebuild: Bool = true, versions: PortraitVersions? = nil) async -> Bool {
         guard canBuildPortraitRetouch, let document else {
             brushError = String(localized: "Finish what’s in progress, and open a photo, then try again.")
             return false
@@ -206,8 +207,9 @@ extension EditorSession {
         let wantsHair = options.hair.isOn
         let found: Result<FaceMaskSet?, Error> = await Task.detached(priority: .userInitiated) {
             Result {
-                let faces = try FaceDetection.faces(in: image)
-                guard !faces.isEmpty else { return nil }
+                let (first, more) = try FaceDetection.everyone(in: image)
+                guard !first.isEmpty else { return nil }
+                let faces = try first + more.value()
                 let person = wantsHair ? try? PortraitLookMasks.person(in: image) : nil
                 return try FaceMasks.masks(for: faces, in: image, workSide: 2560, includeHair: wantsHair, person: person)
             }
@@ -224,41 +226,42 @@ extension EditorSession {
             brushError = String(localized: "The photo changed while the faces were being found. Try again.")
             return false
         }
+        let factor = CGFloat(image.width) / CGFloat(max(1, masks.width)), scale = CGAffineTransform(scaleX: factor, y: factor)
+        let boxes = masks.boxes.map { $0.applying(scale) }, shares: PersonShares?
+        var options = options
+        if let versions {
+            let split = PersonShares.split(options, versions: versions, faces: boxes)
+            shares = split.shares
+            // Nobody wears any: what an earlier run put on goes, and that is all.
+            guard let worn = split.options else { removeMakeup(); return true }
+            options = worn
+        } else { shares = makeupFolder.flatMap { RetouchSettingsMemory.shared.makeupShares[$0.id] }?.matched(to: boxes) }
         do {
             var layers = current.layers
             let names = PortraitRetouchNames.self
-            func isInside(_ layer: ImageLayer, _ folder: UUID) -> Bool {
-                var parent = layer.parentID, depth = 0
-                while let id = parent, depth < 64 {
-                    if id == folder { return true }
-                    parent = layers.first { $0.id == id }?.parentID
-                    depth += 1
-                }
-                return false
-            }
             if !rebuild, let existing = makeupFolder, existing.parentID == photo.parentID {
                 // Every item the folder has stays, switched off or not (off, its layer is only hidden); the new ones join them.
-                let parts = try Self.makeupLayers(options, masks: masks, photo: photo)
+                let parts = try Self.makeupLayers(options, masks: masks, photo: photo, shares: shares), before = makeupSettings
+                layers = Self.settlingRetouch(layers, folder: existing.id, marks: MakeupPart.allCases.map(\.mark), on: photo)
                 layers = Self.refreshedRetouch(layers, folder: existing.id, parts: parts, marks: MakeupPart.allCases.map(\.mark),
                                                freshPixels: false, asMade: RetouchMaskMemory.shared.isAsMade)
                 guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
                 finishOpacityEdit()
                 beginEdit(String(localized: "Makeup"))
                 self.document?.layers = layers
-                setMakeup(options, standalone: false)
+                // Only what differs from how it was: what was changed by hand another way stays.
+                setMakeup(options, from: before, standalone: false)
                 endEdit()
                 RetouchMaskMemory.shared.remember(layers.filter { layer in parts.contains { $0.mask?.asset.image === layer.mask?.asset.image } })
                 return true
             }
             // The photo's last makeup goes; one on the other side of a stamp is another photo's, and stays.
             let old = layers.filter { $0.isGroup && $0.name.hasPrefix(names.makeupMark) && Self.retouch($0, isOf: photo, in: layers) }.map(\.id)
-            // Found first: `isInside` reads the layers, which can't go on while they are being taken out.
-            let gone = Set(layers.filter { layer in old.contains(layer.id) || old.contains { isInside(layer, $0) } }.map(\.id))
-            layers.removeAll { gone.contains($0.id) }
-            var folder = ImageLayer(name: names.makeupFolder, blankSize: current.size)
+            layers = Self.taking(Self.withContents(old, in: layers), outOf: layers)
+            var folder = ImageLayer(name: names.makeupFolder, over: photo, canvas: current.size)
             folder.isGroup = true
             folder.parentID = photo.parentID
-            let children = try Self.makeupLayers(options, masks: masks, photo: photo).map { layer -> ImageLayer in
+            let children = try Self.makeupLayers(options, masks: masks, photo: photo, shares: shares).map { layer -> ImageLayer in
                 var layer = layer; layer.parentID = folder.id; return layer
             }
             // Over the photo, over a Frequency Separation folder on it and over an Auto Portrait, so the color goes on the retouched skin.
@@ -267,18 +270,25 @@ extension EditorSession {
             guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
             finishOpacityEdit()
             beginEdit(String(localized: "Makeup"))
-            self.document?.layers = layers
+            installRetouch(layers, selecting: photo.id)
             collapsedGroupIDs.remove(folder.id)
             endEdit()
             RetouchMaskMemory.shared.remember(children)
+            RetouchSettingsMemory.shared.remember(options, for: folder.id, shares: shares)
             return true
         } catch { brushError = error.localizedDescription; return false }
     }
 
-    @MainActor private static func makeupLayers(_ options: MakeupOptions, masks: FaceMaskSet, photo: ImageLayer) throws -> [ImageLayer] {
-        func mask(_ plane: MaskPlane) throws -> LayerMask {
-            let image = try plane.image(width: plane.width, height: plane.height)
-            return LayerMask(asset: try LayerMask.asset(from: image), placement: photo.transform, isLinked: false)
+    @MainActor static func makeupLayers(_ options: MakeupOptions, masks: FaceMaskSet, photo: ImageLayer, shares: PersonShares? = nil) throws -> [ImageLayer] {
+        // The amounts are the one who wears the most's already; the gloss, which has none, takes each one's whole share.
+        let photoSize = photo.asset.map { CGSize(width: $0.image.width, height: $0.image.height) } ?? .zero
+        let worn = shares?.makeup ?? [], most = worn.max() ?? 1
+        let map = try most > 0 ? shares?.map(worn.map { $0 / most }, over: photoSize, width: masks.width, height: masks.height) : nil
+        func mask(_ plane: MaskPlane, _ part: MakeupPart) throws -> LayerMask {
+            var plane = plane
+            if let map { plane = plane.multiplied(by: map) }
+            if part == .gloss, most < 1 { plane = plane.scaled(by: most) }
+            return LayerMask(asset: try LayerMask.asset(from: try plane.image(width: plane.width, height: plane.height)))
         }
         var result: [ImageLayer] = []
         func add(_ part: MakeupPart, _ plane: MaskPlane) throws {
@@ -286,7 +296,7 @@ extension EditorSession {
             var layer: ImageLayer
             if let channels = part.channels(options) {
                 // A lift of lightness only: the lower lip's middle, or the hair under its color.
-                layer = ImageLayer(name: part.name, blankSize: photo.transform.size)
+                layer = ImageLayer(name: part.name, over: photo, canvas: photo.transform.size)
                 var adjustment = LayerAdjustment(kind: .curves)
                 for (channel, points) in channels { adjustment.curves.channels[channel] = points }
                 layer.adjustment = adjustment
@@ -297,7 +307,7 @@ extension EditorSession {
             }
             layer.blendMode = part.blend
             layer.opacity = part.opacity(options)
-            layer.mask = try mask(plane)
+            layer.mask = try mask(plane, part)
             result.append(layer)
         }
         try add(.hair, masks.hair)
@@ -319,35 +329,38 @@ extension EditorSession {
 
     /// Changes the makeup's colors and strengths on the layers it made, without finding the faces again. One undo step, or
     /// part of the one a drag has open when `standalone` is false.
-    /// `old`, the options the panel had a moment ago, limits the writing to the items that changed between the two (the panel
-    /// starts at its defaults whatever the project holds, so a nudge must not reset what was tuned another way).
+    /// `old`, the options as they were a moment ago, limits the writing to what changed between the two: an opacity, a color
+    /// or a curve set by hand stays until its own control is moved.
     func setMakeup(_ options: MakeupOptions, from old: MakeupOptions? = nil, standalone: Bool = true) {
         guard canEditLayers, let folder = makeupFolder, let document else { return }
-        var changes: [(id: UUID, opacity: Double, asset: ImportedImage?, adjustment: LayerAdjustment?)] = []
+        var changes: [(id: UUID, opacity: Double, asset: ImportedImage?, adjustment: LayerAdjustment?, isVisible: Bool)] = []
         for layer in document.layers where layer.parentID == folder.id {
             guard let part = MakeupPart.allCases.first(where: { layer.name.hasPrefix($0.mark) }) else { continue }
-            if let old, part.opacity(old) == part.opacity(options), old.item(part).color == options.item(part).color,
-               part.channels(old) == part.channels(options) { continue }
-            let opacity = part.opacity(options)
+            let opacity = old.map { part.opacity($0) == part.opacity(options) } == true ? layer.opacity : part.opacity(options)
             var asset: ImportedImage?
-            if layer.adjustment == nil, let image = try? MakeupPixels.solid(options.item(part).color),
+            if layer.adjustment == nil, old?.item(part).color != options.item(part).color, let image = try? MakeupPixels.solid(options.item(part).color),
                !MakeupPixels.holds(layer.asset?.image, options.item(part).color) {
                 asset = ImportedImage(image: image, thumbnail: image, name: part.name)
             }
             var adjustment = layer.adjustment
             if let channels = part.channels(options), var current = adjustment {
-                for (channel, points) in channels { current.curves.channels[channel] = points }
+                let before = old.flatMap(part.channels)
+                for (channel, points) in channels where before?[channel] != points { current.curves.channels[channel] = points }
                 adjustment = current
             }
-            if abs(layer.opacity - opacity) > 0.001 || asset != nil || adjustment != layer.adjustment {
-                changes.append((layer.id, opacity, asset, adjustment))
+            // Hidden in the Layers panel, it counts as switched off, and switching it on shows it.
+            let shows = layer.isVisible || (options.item(part).isOn && old?.item(part).isOn == false)
+            if abs(layer.opacity - opacity) > 0.001 || asset != nil || adjustment != layer.adjustment || shows != layer.isVisible {
+                changes.append((layer.id, opacity, asset, adjustment, shows))
             }
         }
+        RetouchSettingsMemory.shared.remember(options, for: folder.id)
         guard !changes.isEmpty else { return }
         if standalone { beginEdit(String(localized: "Makeup")) }
         for change in changes {
             guard let index = self.document?.layers.firstIndex(where: { $0.id == change.id }) else { continue }
             self.document?.layers[index].opacity = change.opacity
+            self.document?.layers[index].isVisible = change.isVisible
             if let asset = change.asset { self.document?.layers[index].asset = asset }
             if let adjustment = change.adjustment { self.document?.layers[index].adjustment = adjustment }
         }
@@ -378,21 +391,9 @@ extension EditorSession {
 
     func removeMakeup() {
         guard canEditLayers, let folder = makeupFolder, let document else { return }
-        var layers = document.layers
-        func isInside(_ layer: ImageLayer) -> Bool {
-            var parent = layer.parentID, depth = 0
-            while let id = parent, depth < 64 {
-                if id == folder.id { return true }
-                parent = layers.first { $0.id == id }?.parentID
-                depth += 1
-            }
-            return false
-        }
-        // Found first: `isInside` reads the layers, which can't go on while they are being taken out.
-        let gone = Set(layers.filter { $0.id == folder.id || isInside($0) }.map(\.id))
-        layers.removeAll { gone.contains($0.id) }
+        let photo = retouchPhotoLayer?.id
         beginEdit(String(localized: "Remove Makeup"))
-        self.document?.layers = layers
+        installRetouch(Self.taking(Self.withContents([folder.id], in: document.layers), outOf: document.layers), selecting: photo)
         endEdit()
     }
 }

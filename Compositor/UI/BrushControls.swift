@@ -35,6 +35,12 @@ struct BrushControls: View {
                             Text($0.rawValue.localized)
                         }.fixedSize()
                         .accessibilityIdentifier("spotHealingType")
+                        CompositorSegmentedPicker("Sample", selection: $session.spotHealingSamplesAllLayers,
+                                                 options: [false, true]) {
+                            $0 ? Text("All Layers") : Text("This Layer")
+                        }.fixedSize()
+                        .help("Heal from the active layer only, or from it and every visible layer below it, so the healing can go on an empty layer above the photo")
+                        .accessibilityIdentifier("spotHealingSample")
                     }
                     if session.tool == .cloneStamp {
                         Toggle("Aligned", isOn: $session.cloneSettings.aligned)

@@ -169,7 +169,7 @@ struct ContentView: View {
         // The toolbar itself is hidden and shown by the window (see `toggleCanvasOnly`), which lays its buttons out
         // again properly; hidden here instead, it came back with the tabs over the window buttons.
         .ignoresSafeArea(.container, edges: session.canvasOnly ? .top : [])
-        .navigationTitle(session.projectURL?.deletingPathExtension().lastPathComponent ?? "Untitled")
+        .navigationTitle(session.projectURL?.deletingPathExtension().lastPathComponent ?? DefaultName.untitled)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button { requestNewCanvas() } label: {
@@ -250,6 +250,7 @@ struct ContentView: View {
             } else { effectsPanel.close() }
         }
         .background { EffectsEditingWatcher(session: session) }
+        .modifier(PanelEditPanels(session: session))
         .onChange(of: session.selectionAmountOperation) { _, operation in
             if let operation {
                 selectionAmountPanel.onClose = { session.selectionAmountOperation = nil }
@@ -289,6 +290,9 @@ struct ContentView: View {
         .alert("Couldn’t paint", isPresented: Binding(get: { session.brushError != nil },
             set: { if !$0 { session.brushError = nil } })) {
             } message: { Text(session.brushError ?? "") }
+        .alert("This project is over the size limit", isPresented: Binding(get: { session.sizeWarning != nil },
+            set: { if !$0 { session.sizeWarning = nil } })) {
+            } message: { Text(session.sizeWarning ?? "") }
         .alert("Couldn’t crop", isPresented: Binding(get: { session.cropError != nil },
             set: { if !$0 { session.cropError = nil } })) {
             } message: { Text(session.cropError ?? "") }
@@ -394,6 +398,10 @@ private struct EditorStatusBar: View {
                     Text("Older undo steps were dropped to stay within memory.")
                         .accessibilityIdentifier("historyTrimmed")
                 }
+                if let notice = session.notice {
+                    Text(notice.text).lineLimit(1).truncationMode(.tail).help(notice.text)
+                        .accessibilityIdentifier("editorNotice")
+                }
             } else { Text("Ready when you are") }
             Spacer()
             if session.showsBusy {
@@ -412,6 +420,11 @@ private struct EditorStatusBar: View {
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
         .padding(.horizontal, 18).frame(height: 30)
         .accessibilityElement(children: .contain)
+        .task(id: session.notice?.id) {
+            guard session.notice != nil else { return }
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { session.notice = nil }
+        }
         // Steps the history dropped for memory: said here for a few seconds, rather than not at all.
         .task(id: session.history.trimmedForMemory) {
             guard session.history.trimmedForMemory > 0 else { showingHistoryNotice = false; return }

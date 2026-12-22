@@ -62,7 +62,7 @@ extension EditorSession {
     /// The rows the panel shows: `layerRows` narrowed by the search text and type filter. While a filter
     /// is on, folders list themselves opened, so layers inside collapsed folders can be found too.
     var filteredLayerRows: [LayerHierarchy.Entry] {
-        let entries = LayerHierarchy.entries(document?.layers.map(\.hierarchyRecord) ?? [], topFirst: true,
+        let entries = LayerHierarchy.entries(listedLayers.map(\.hierarchyRecord), topFirst: true,
                                              collapsed: isFilteringLayers ? [] : collapsedGroupIDs)
         guard isFilteringLayers else { return entries }
         let query = layerSearchText.trimmingCharacters(in: .whitespaces).lowercased()

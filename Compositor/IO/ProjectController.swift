@@ -11,6 +11,10 @@ final class ProjectController {
     private lazy var gridPanel = FloatingPanelController(name: "gridSettings")
     /// Keeps the document in step with its package when something else writes it. See ProjectController+ExternalChanges.
     let externalChanges = ExternalChangeState()
+    /// The project file a recovered document belongs to, until it's first saved. See ProjectController+Recovery.
+    var recoveredOriginal: URL?
+    /// Tests assign this to answer without an alert.
+    var confirmsReplacing: ((URL) async -> ReplacingOriginal)?
     var canStart: Bool {
         session.canStartProjectOperation && workspace?.isManaging != true
     }
@@ -19,7 +23,7 @@ final class ProjectController {
         session.exportsLayers = { [weak self] in await self?.exportLayers() }
     }
 
-    private func begin() -> Bool {
+    func begin() -> Bool {
         guard session.canStartProjectOperation else { return false }
         session.cancelCrop()
         session.commitTransform()
@@ -32,6 +36,8 @@ final class ProjectController {
         guard session.document != nil else { return false }
         // Another save still writing finishes first; then this one saves whatever has changed since.
         await finishWriting()
+        // So does a stroke still being healed.
+        await session.healingLanded()
         guard begin() else { return false }
         let prepared = await prepareSave(asNew: asNew)
         // Only the snapshot (and the Save panel) holds the tools. The document is captured, so editing can go on
@@ -44,6 +50,7 @@ final class ProjectController {
     /// The save still writing, if any. Close, quit and replacing the document wait for it.
     private var writing: Task<Bool, Never>?
     func finishWriting() async { if let writing { _ = await writing.value } }
+    var isWriting: Bool { writing != nil }
 
     /// File › Export PNG…: the flattened canvas, lossless, straight to a save panel.
     func exportPNG() async {
@@ -136,10 +143,10 @@ final class ProjectController {
     static func fileName(_ name: String) -> String {
         let cleaned = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty || cleaned.hasPrefix(".") ? "Layer" + cleaned : cleaned
+        return cleaned.isEmpty || cleaned.hasPrefix(".") ? String(localized: "Layer") + cleaned : cleaned
     }
 
-    private func run(_ panel: NSSavePanel) async -> Bool {
+    func run(_ panel: NSSavePanel) async -> Bool {
         if let window { return await panel.beginSheetModal(for: window) == .OK }
         return await panel.begin() == .OK
     }
@@ -157,32 +164,34 @@ final class ProjectController {
             // With an HDR layer in it, it can go out as an EXR, light brighter than white kept.
             let hdrRaster = snapshot.images.values.contains { $0.isHDR }
                 ? try await ImageExporter.shared.render(snapshot, sixteenBit: true, hdr: true) : nil
-            let chosen: (data: Data, format: ExportFormat)? = await withCheckedContinuation { continuation in
+            let request: ExportRequest? = await withCheckedContinuation { continuation in
                 let sheet = NSWindow()
                 sheet.styleMask = [.titled, .fullSizeContentView]
                 sheet.title = String(localized: "Export As")
                 sheet.titleVisibility = .hidden
                 sheet.contentViewController = NSHostingController(rootView: ExportAsSheet(
-                    raster: raster, deepRaster: deepRaster, hdrRaster: hdrRaster, snapshot: snapshot, session: session,
-                    format: exportedFormat ?? Self.startingFormat(source: session.sourceImageURL, projectURL: session.projectURL)) { chosen in
+                    raster: raster, deepRaster: deepRaster, hdrRaster: hdrRaster, snapshot: snapshot, session: session, choices: exportChoices,
+                    format: exportedFormat ?? Self.startingFormat(source: session.sourceImageURL, projectURL: session.projectURL),
+                    stem: exportStem) { request in
                     window.endSheet(sheet)
                     sheet.orderOut(nil)
                     // Release the hosted view and its closure after dismissal.
                     sheet.contentViewController = nil
-                    continuation.resume(returning: chosen)
+                    continuation.resume(returning: request)
                 })
                 window.beginSheet(sheet)
             }
-            guard let chosen else { return }
-            exportedFormat = chosen.format
-            Self.lastExportFormat = chosen.format
-            guard let url = await savePanel(for: chosen.format) else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            try await ImageExporter.shared.write(chosen.data, to: url)
+            guard let request, let last = exportChoices.last else { return }
+            exportedFormat = last.settings.format
+            Self.lastExportFormat = last.settings.format
+            try await write(request, from: ExportRasters(raster: raster, deepRaster: deepRaster, hdrRaster: hdrRaster), snapshot: snapshot)
         } catch { await showError(String(localized: "Couldn’t export"), error: error) }
     }
 
+    /// The person's presets and last choices; a test's own in a test.
+    var exportChoices = ExportChoices.shared
+    /// The name this document was last exported under, when it was given one other than its own.
+    var exportedStem: String?
     /// The format this document was last exported in, offered first next time.
     private var exportedFormat: ExportFormat?
     /// The format Export As last used in any document, remembered between launches.
@@ -200,19 +209,25 @@ final class ProjectController {
 
     /// The name an export starts with: the project's, or the image the document began as, or Untitled.
     static func exportName(projectURL: URL?, source: URL?, format: ExportFormat) -> String {
-        ((projectURL ?? source)?.deletingPathExtension().lastPathComponent ?? "Untitled")
-            + "." + (format.type.preferredFilenameExtension ?? format.rawValue.lowercased())
+        exportStem(projectURL: projectURL, source: source) + "." + format.fileExtension
     }
+    private static func exportStem(projectURL: URL?, source: URL?) -> String {
+        (projectURL ?? source)?.deletingPathExtension().lastPathComponent ?? DefaultName.untitled
+    }
+    var exportStem: String { Self.exportStem(projectURL: session.projectURL, source: session.sourceImageURL) }
 
-    /// Where an export goes: named after the project or the image it began as, and for an image, in its folder.
-    private func savePanel(for format: ExportFormat) async -> URL? {
+    /// Where an export goes: named after the project or the image it began as, and in the folder exported to last, or
+    /// for an image not exported to one yet, in its own.
+    func savePanel(for format: ExportFormat, suffix: String = "") async -> URL? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.type]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.title = String(localized: "Export \(format.title)")
-        panel.nameFieldStringValue = Self.exportName(projectURL: session.projectURL, source: session.sourceImageURL, format: format)
-        if session.projectURL == nil, let source = session.sourceImageURL {
+        panel.nameFieldStringValue = ExportName.cleaned(exportStem + suffix) + "." + format.fileExtension
+        if let folder = exportChoices.last?.folder {
+            panel.directoryURL = folder.url ?? URL(fileURLWithPath: folder.path, isDirectory: true)
+        } else if session.projectURL == nil, let source = session.sourceImageURL {
             panel.directoryURL = source.deletingLastPathComponent()
         }
         let response: NSApplication.ModalResponse
@@ -345,7 +360,7 @@ final class ProjectController {
             // A document that began as an image is saved, by default, beside it and under its name.
             let source = session.projectURL == nil ? session.sourceImageURL : nil
             panel.nameFieldStringValue = session.projectURL?.lastPathComponent
-                ?? source.map { $0.deletingPathExtension().lastPathComponent + ".comp" } ?? "Untitled.comp"
+                ?? source.map { $0.deletingPathExtension().lastPathComponent + ".comp" } ?? DefaultName.untitled + ".comp"
             if let source { panel.directoryURL = source.deletingLastPathComponent() }
             panel.title = asNew ? String(localized: "Save Project As") : String(localized: "Save Project")
             let response: NSApplication.ModalResponse
@@ -355,11 +370,19 @@ final class ProjectController {
             destination = url
         }
         guard let destination else { return nil }
+        if !asNew, destination == recoveredOriginal, await hasChangedSinceCopy(destination) {
+            switch await confirmReplacingOriginal(destination) {
+            case .replace: break
+            case .saveAs: return await prepareSave(asNew: true)
+            case .cancel: return nil
+            }
+        }
         return (snapshot, destination, revision)
     }
 
     /// Writes a captured document in the background. Only that captured version counts as saved.
     private func write(_ snapshot: ProjectSnapshot, to destination: URL, revision: UUID) async -> Bool {
+        workspace?.autosave?.saveBegan(session)
         let task = Task { @MainActor [self] () -> Bool in
             let scoped = destination.startAccessingSecurityScopedResource()
             defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
@@ -371,6 +394,8 @@ final class ProjectController {
                 try await ProjectStore.shared.save(snapshot, to: destination, quickLook: quickLook)
                 session.projectURL = destination
                 session.history.markSaved(revision)
+                workspace?.autosave?.saveFinished(session)
+                recoveredOriginal = nil
                 saveGeneration += 1
                 RecentProjects.shared.note(destination)
                 await rememberProjectDigest(for: destination)
@@ -468,7 +493,7 @@ final class ProjectController {
     /// it was opened from, an artboard's, or Untitled), so it never asks about an Untitled the tab doesn't show.
     var savePromptName: String {
         session.projectURL?.lastPathComponent
-            ?? workspace?.tabs.first { $0.controller === self }?.defaultName ?? "Untitled"
+            ?? workspace?.tabs.first { $0.controller === self }?.defaultName ?? DefaultName.untitled
     }
 
     private func confirmReplacement() async -> Bool {
@@ -486,7 +511,7 @@ final class ProjectController {
         return response == .alertThirdButtonReturn
     }
 
-    private func showError(_ title: String, error: Error) async {
+    func showError(_ title: String, error: Error) async {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title
@@ -495,7 +520,7 @@ final class ProjectController {
         _ = await show(alert)
     }
 
-    private func show(_ alert: NSAlert) async -> NSApplication.ModalResponse {
+    func show(_ alert: NSAlert) async -> NSApplication.ModalResponse {
         if let window { return await alert.beginSheetModal(for: window) }
         return alert.runModal()
     }
@@ -547,9 +572,9 @@ final class ProjectController {
 }
 
 /// What File › Export As… writes.
-enum ExportFormat: String, CaseIterable {
+nonisolated enum ExportFormat: String, CaseIterable, Codable, Sendable {
     // In the order Export As lists them: GIF after PDF, as fewer need it.
-    case png = "PNG", jpeg = "JPEG", webp = "WebP", tiff = "TIFF", pdf = "PDF", gif = "GIF", exr = "EXR"
+    case png = "PNG", jpeg = "JPEG", webp = "WebP", heic = "HEIC", tiff = "TIFF", pdf = "PDF", gif = "GIF", exr = "EXR"
     /// Layers packed into a PNG's red, green, blue and alpha, for game textures (see `ChannelPack`).
     case channelPack = "Channel Pack"
     /// The layers, for Photoshop and After Effects (see `PSDWriter`). Last, as an interchange format.
@@ -559,6 +584,7 @@ enum ExportFormat: String, CaseIterable {
         case .png, .channelPack: .png
         case .jpeg: .jpeg
         case .webp: .webP
+        case .heic: .heic
         case .gif: .gif
         case .tiff: .tiff
         case .pdf: .pdf

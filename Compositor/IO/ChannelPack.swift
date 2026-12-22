@@ -8,12 +8,12 @@ import Foundation
 nonisolated enum ChannelPack {
     enum Channel: String, CaseIterable, Sendable {
         case red = "Red", green = "Green", blue = "Blue", alpha = "Alpha"
-        /// Layer names that pick a layer for this channel without being asked.
+        /// Layer names that pick a layer for this channel without being asked, Split Channels' in either language among them.
         var names: Set<String> {
             switch self {
-            case .red: ["r", "red"]
-            case .green: ["g", "green"]
-            case .blue: ["b", "blue"]
+            case .red: ["r", "red", "红", "红色"]
+            case .green: ["g", "green", "绿", "绿色"]
+            case .blue: ["b", "blue", "蓝", "蓝色"]
             case .alpha: ["a", "alpha"]
             }
         }

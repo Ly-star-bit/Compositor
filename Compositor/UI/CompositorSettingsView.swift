@@ -19,6 +19,7 @@ struct CompositorSettingsView: View {
     /// The page shown, kept so the AI panel's gear can open Settings on its page.
     static let pageKey = "settings.page"
     static let aiPage = Page.ai.rawValue
+    static let shortcutsPage = Page.shortcuts.rawValue
 
     let updater: SPUUpdater
     @AppStorage(pageKey) private var pageName = Page.general.rawValue
@@ -153,6 +154,7 @@ private struct GeneralSettings: View {
                 } message: {
                     Text("Open projects with unsaved changes ask to be saved first.")
                 }
+                AutosaveSettings()
                 SettingsCard {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
@@ -184,6 +186,49 @@ private struct GeneralSettings: View {
                 }
             }
             .padding(24)
+        }
+    }
+}
+
+/// Copies of unsaved work for after a crash: whether they're kept and how often (see `ProjectAutosave`).
+struct AutosaveSettings: View {
+    @AppStorage(ProjectAutosave.enabledKey) private var isEnabled = true
+    @AppStorage(ProjectAutosave.minutesKey) private var minutes = ProjectAutosave.defaultInterval
+
+    var body: some View {
+        SettingsCard {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Automatically save recovery information").font(SettingsText.title)
+                    Text("Keeps a copy of unsaved work and offers it if Compositor quits unexpectedly. Your project files change only when you save.")
+                        .font(SettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Toggle("Automatically save recovery information", isOn: $isEnabled)
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            }
+            HStack {
+                Text("Every").font(SettingsText.name)
+                Spacer()
+                Picker("Every", selection: $minutes) {
+                    ForEach(ProjectAutosave.intervals, id: \.self) { count in
+                        Text(count == 1 ? String(localized: "1 minute") : String(localized: "\(count) minutes")).tag(count)
+                    }
+                }
+                .labelsHidden().fixedSize()
+            }
+            .disabled(!isEnabled)
+            if let autosave = ProjectAutosave.running {
+                if let problem = autosave.problem { Text(problem).font(SettingsText.note).foregroundStyle(.red) }
+                if !autosave.recovered.isEmpty {
+                    Divider()
+                    HStack {
+                        Text("Work from before is waiting to be recovered.").font(SettingsText.note).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Show…") { RecoveredProjectsPanel.show(autosave) }
+                    }
+                }
+            }
         }
     }
 }

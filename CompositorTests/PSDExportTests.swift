@@ -59,10 +59,10 @@ struct PSDExportTests {
     @Test func layersFoldersMasksAndClippingComeBackFromTheFile() async throws {
         let session = try document()
         let snapshot = try #require(session.projectSnapshot())
-        let written = try await ImageExporter.shared.psdData(snapshot)
+        let written = try await ImageExporter.shared.psdData(snapshot, keepsAdjustments: false)
         let parsed = try PSDReader.read(written.data)
         #expect(parsed.width == 120 && parsed.height == 80)
-        // Bottom to top; the adjustment layer is left out.
+        // Bottom to top; the adjustment layer is left out, as asked (PSDAdjustmentLayerTests has them kept).
         #expect(parsed.layers.map(\.name) == ["Sky", "Red", "Green", "Folder 1", "Hidden"])
         let byName = Dictionary(uniqueKeysWithValues: parsed.layers.map { ($0.name, $0) })
         let folder = try #require(byName["Folder 1"])
@@ -85,7 +85,7 @@ struct PSDExportTests {
         #expect(imported.layers.first { $0.name == "Green" }?.maskSourceID == importedRed.id)
         #expect(importedRed.mask != nil)
         #expect(imported.conversions.isEmpty, "\(imported.conversions.map(\.message))")
-        #expect(PSDWriter.summary(PSDWriter.notes(for: snapshot)) == "Adjustment layers left out: “Levels”")
+        #expect(PSDWriter.summary(PSDWriter.notes(for: snapshot, keepsAdjustments: false)) == "Adjustment layers left out: “Levels”")
     }
 
     @Test func otherAppsSeeTheFlattenedPicture() async throws {

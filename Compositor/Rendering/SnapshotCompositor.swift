@@ -30,11 +30,15 @@ nonisolated struct SnapshotCompositor {
     private let records: [UUID: ProjectLayerRecord]
     /// The layers that show, bottom to top.
     private let visible: [UUID]
+    /// What the layers are drawn over: a picture of the region, made at the same depth.
+    private var below: CGImage?
 
     /// `region` of the document (all of it, when left out) flattened: at 8 bits a channel; with `sixteenBit` at 16; and
     /// with `hdr` too in half floats, keeping light brighter than white. Where strips can be used there is one for each
-    /// of `cores`, or as many as `strips` says, for the tests that check any number comes out alike.
+    /// of `cores`, or as many as `strips` says, for the tests that check any number comes out alike. `below`: the region of
+    /// the layers under these, composited already.
     static func composite(_ snapshot: ProjectSnapshot, region: CGRect? = nil, sixteenBit: Bool = false, hdr: Bool = false,
+                          over below: CGImage? = nil,
                           cores: Int = ProcessInfo.processInfo.activeProcessorCount, strips: Int? = nil) throws -> CGImage {
         for layer in snapshot.manifest.layers {
             guard layer.imageFile == nil || snapshot.images[layer.id] != nil,
@@ -43,7 +47,9 @@ nonisolated struct SnapshotCompositor {
         try LiveMaskGraph.validate(snapshot.manifest.layers)
         let region = region ?? CGRect(x: 0, y: 0, width: snapshot.manifest.width, height: snapshot.manifest.height)
         return try autoreleasepool {
-            try SnapshotCompositor(snapshot, sixteenBit: sixteenBit, hdr: hdr && sixteenBit).composite(region, cores: cores, strips: strips)
+            var compositor = SnapshotCompositor(snapshot, sixteenBit: sixteenBit, hdr: hdr && sixteenBit)
+            compositor.below = below
+            return try compositor.composite(region, cores: cores, strips: strips)
         }
     }
 
@@ -72,13 +78,13 @@ nonisolated struct SnapshotCompositor {
                 autoreleasepool {
                     let context = contexts[index], rows = drawn[index], own = strips[index]
                     draw(CGRect(x: region.minX, y: region.minY + CGFloat(rows.lowerBound), width: region.width, height: CGFloat(rows.count)),
-                         pictures: pictures, in: context)
+                         of: region, pictures: pictures, in: context)
                     guard let from = context.data else { return }
                     memcpy(pixels + own.lowerBound * rowBytes, from + (own.lowerBound - rows.lowerBound) * rowBytes, own.count * rowBytes)
                 }
             }
         } else {
-            draw(region, pictures: [:], in: whole)
+            draw(region, of: region, pictures: [:], in: whole)
         }
         guard let image = whole.makeImage() else { throw ExportError.render }
         return image
@@ -131,10 +137,11 @@ nonisolated struct SnapshotCompositor {
         return Picture(image: image, mask: mask, effects: LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects))
     }
 
-    /// Draws `bounds` of the document into `context`, whose pixels are those rows. `pictures`: the layers' that were
-    /// worked out beforehand; any other's is as it is drawn, and let go again.
-    private func draw(_ bounds: CGRect, pictures: [UUID: Picture], in context: CGContext) {
+    /// Draws `bounds` of the document, some rows of `region`, into `context`, whose pixels are those rows. `pictures`: the
+    /// layers' that were worked out beforehand; any other's is as it is drawn, and let go again.
+    private func draw(_ bounds: CGRect, of region: CGRect, pictures: [UUID: Picture], in context: CGContext) {
         context.translateBy(x: -bounds.minX, y: -bounds.minY)
+        if let below { BrushRaster.draw(below, in: region, mask: false, context: context) }
         let live = LiveMaskRenderer(bounds: bounds, source: { records[$0]?.maskSourceID }) { id, target in
             guard let layer = records[id], let picture = pictures[id] ?? picture(of: id) else { return }
             let opacity = layer.effectiveOpacity(in: records)
@@ -160,12 +167,14 @@ nonisolated struct SnapshotCompositor {
         live.adjustmentOpacity = { records[$0]?.effectiveOpacity(in: records) ?? 1 }
         live.adjustmentClip = { id, ctx in
             if let layer = records[id], let image = snapshot.mask(for: layer)?.enabledImage {
-                FolderMaskClip(image: image, transform: layer.transform).apply(center: layer.transform.center, in: ctx)
+                let placed = layer.maskPlacement ?? layer.transform
+                FolderMaskClip(image: image, transform: placed).apply(center: placed.center, in: ctx)
             }
         }
         live.adjustmentArea = { id in
             guard let layer = records[id], let image = snapshot.mask(for: layer)?.enabledImage else { return nil }
-            return FolderMaskClip(image: image, transform: layer.transform).area(center: layer.transform.center)
+            let placed = layer.maskPlacement ?? layer.transform
+            return FolderMaskClip(image: image, transform: placed).area(center: placed.center)
         }
         live.prepareStacks(visible, parent: { records[$0]?.parentID }, blend: { records[$0]?.blendMode ?? .normal })
         FolderMaskClip.draw(visible, parent: { records[$0]?.parentID }, clip: { id in
@@ -186,11 +195,9 @@ extension EditorSession {
         var masks: [UUID: ImportedImage] = [:]
         let records = (layers ?? document.layers).map { layer -> ProjectLayerRecord in
             var shown = displayedLayer(for: layer)
-            // An adjustment has only its mask, which lies where the layer was left.
-            if layer.adjustment == nil {
-                shown.transform = displayedTransform(for: layer)
-                shown.mask?.placement = displayedMaskPlacement(for: layer)
-            }
+            shown.transform = displayedTransform(for: layer)
+            shown.mask?.placement = displayedMaskPlacement(for: layer)
+            if layer.adjustment != nil, transformEdit?.group != nil, let mask = displayedAdjustmentMask(for: layer, distorted: false) { shown.mask = mask }
             shown.blendMode = displayedBlendMode(for: layer)
             shown.isVisible = layer.isVisible && !document.compareHidden.contains(layer.id)
             images[layer.id] = shown.asset

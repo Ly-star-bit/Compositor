@@ -67,6 +67,12 @@ struct CameraRawControls: View {
             Text(mode == .histogram ? "Histogram" : "Vectorscope")
                 .font(.system(size: 13, weight: .semibold))
             Spacer(minLength: 0)
+            Button("Previous Settings") { session.applyPreviousCameraRaw() }
+                .controlSize(.small)
+                .disabled(session.previousCameraRaw == nil)
+                .help(session.previousCameraRaw == nil
+                      ? "Nothing to put on yet: Camera Raw hasn’t been applied to another photo since Compositor was opened."
+                      : "Put on what was last applied to another photo, except its crop and geometry")
             Menu {
                 Button("Histogram") { session.filterEdit?.cameraRawScopeMode = .histogram }
                 Button("Vectorscope") { session.filterEdit?.cameraRawScopeMode = .vectorscope }

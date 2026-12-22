@@ -298,7 +298,7 @@ final class EditorAutomation {
         case "portrait_auto", "portrait_makeup", "portrait_body", "apply_portrait_recipe":
             var recipe = PortraitRecipe(name: action)
             switch action {
-            case "portrait_auto": recipe.auto = try Self.decode(AutoRecipe.self, from: args["settings"] ?? [String: Any]())
+            case "portrait_auto": recipe.auto = try Self.decode(AutoRecipe.self, from: args["settings"] ?? [String: Any]()).wholePerson
             case "portrait_makeup": recipe.makeup = try Self.decode(MakeupRecipe.self, from: args["settings"] ?? [String: Any]())
             case "portrait_body":
                 recipe.body = try Self.decode(BodyRecipe.self, from: args["settings"])
@@ -315,7 +315,9 @@ final class EditorAutomation {
                 guard !recipe.isEmpty else { throw Failure("That recipe does nothing.") }
             }
             guard session.retouchPhotoLayer != nil else { throw Failure("This project has no photo layer to retouch. Import the photo first.") }
-            guard await session.applyPortraitRecipe(recipe) else { throw Failure(session.brushError ?? "The retouch couldn’t be applied.") }
+            // Nil unless the caller was told who is in the photo.
+            let people = PortraitPeople(everyone: (args["people"] as? String).flatMap(PersonKind.init))
+            guard await session.applyPortraitRecipe(recipe, people: people) else { throw Failure(session.brushError ?? "The retouch couldn’t be applied.") }
         case "select_layer", "edit_layer", "delete_layer", "duplicate_layer", "move_layer":
             let id = try identifier(args, "layer_id")
             guard let target = document.layers.first(where: { $0.id == id }) else { throw Failure("Layer was not found.") }
@@ -346,7 +348,7 @@ final class EditorAutomation {
             guard let old = document.layers.first(where: { $0.id == id })?.adjustment,
                   let fields = args["settings"] as? [String: Any] else { throw Failure("Select an adjustment layer and provide a settings object.") }
             let value = try Self.mergedAdjustment(old, with: fields)
-            session.beginEdit("Edit \(old.kind.rawValue)")
+            session.beginEdit("Edit \(old.kind.rawValue) Adjustment")
             session.updateAdjustment(id, value: value)
             session.endEdit()
         case "set_selection":

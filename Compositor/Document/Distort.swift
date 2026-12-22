@@ -359,7 +359,7 @@ extension EditorSession {
         defer { distortEffectsCache = [:] }
         let ids = edit.group.map { Array($0.originals.keys) } ?? [edit.layerID]
         beginEdit(edit.group == nil ? "Distort" : "Distort Layers")
-        for id in ids {
+        for id in ids where !distortAdjustment(id, by: edit, corners: shape) {
             guard let index = document?.layers.firstIndex(where: { $0.id == id }), let layer = document?.layers[index],
                   let target = distortTarget(for: layer, edit: edit, shape: shape) else { continue }
             // The effects warped for this distortion are already in hand: keep showing them until the worker has
@@ -377,7 +377,15 @@ extension EditorSession {
 
     /// The layer at `index`, shown by `transform`, resampled so its corners land on `corners`.
     private func distort(at index: Int, transform: LayerTransform, corners: [CGPoint]) throws {
-        guard let layer = document?.layers[index], let source = layer.asset else { return }
+        guard let layer = document?.layers[index] else { return }
+        guard let source = layer.asset else {
+            // A retouch's adjustment or folder, distorted with its photo: its mask takes the shape.
+            guard let mask = layer.mask, mask.asset.image.width > 2 || mask.asset.image.height > 2 else { return }
+            let warped = try DistortWarp.warp(mask.asset.image, transform: transform, corners: corners, isMask: true)
+            document?.layers[index].mask = mask.replacing(try LayerMask.asset(from: warped.image))
+            document?.layers[index].transform = warped.transform
+            return
+        }
         // A 16-bit layer is warped from its 16-bit pixels and stays 16-bit (`DeepLayer`).
         let deep = try DeepLayer.flattened(source)
         let warped = try DistortWarp.warpTrimmed(deep ?? source.image, transform: transform, corners: corners, sixteenBit: deep != nil)

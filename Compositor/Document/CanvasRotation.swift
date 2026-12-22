@@ -39,18 +39,20 @@ extension EditorSession {
         finishOpacityEdit()
         beginEdit(clockwise ? "Rotate Canvas 90° Clockwise" : "Rotate Canvas 90° Counterclockwise")
         var layers = document.layers
+        var turn = clockwise ? CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: canvas.height, ty: 0)
+                             : CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: canvas.width)
         for index in layers.indices {
             layers[index].transform = layers[index].transform.quarterTurned(clockwise: clockwise, canvas: canvas)
+            layers[index].adjustment = layers[index].adjustment?.moved(by: CanvasMove(turn), canvas: canvas)
             if let placement = layers[index].mask?.placement {
                 layers[index].mask?.placement = placement.quarterTurned(clockwise: clockwise, canvas: canvas)
             }
         }
         var turned = CanvasDocument(id: document.id, width: document.height, height: document.width, layers: layers,
                                     resolution: document.resolution,
-                                    guides: document.guides.map { $0.quarterTurned(clockwise: clockwise, canvas: canvas) })
+                                    guides: document.guides.map { $0.quarterTurned(clockwise: clockwise, canvas: canvas) }, photo: document.photo)
+        turned.place = document.place.moved(by: CanvasMove(turn))
         if let selection = document.selection {
-            var turn = clockwise ? CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: canvas.height, ty: 0)
-                                 : CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: canvas.width)
             if let path = selection.path.copy(using: &turn) {
                 turned.selection = DocumentSelection(path: path, antialiased: selection.antialiased, feather: selection.feather)
             }

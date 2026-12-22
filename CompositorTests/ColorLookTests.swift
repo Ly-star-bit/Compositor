@@ -1,5 +1,5 @@
+import AppKit
 import CoreImage
-import Foundation
 import Testing
 @testable import Compositor
 
@@ -203,6 +203,54 @@ import Testing
         #expect(zip(read.table.values, table.values).allSatisfy { abs($0 - $1) < 2e-6 })
     }
 
+    /// The canvas tells one table from another by a short name for its values: the same for the same values, wherever they
+    /// came from, and never saved.
+    @Test func tablesAreToldApartByTheirValues() async throws {
+        let n = ColorLook.dimension
+        let straight = (0..<n * n * n).flatMap { i in [i % n, i / n % n, i / n / n].map { Float($0) / Float(n - 1) } }
+        var other = straight
+        other[(n * n * 20 + n * 20 + 20) * 3] = 0
+        let table = try #require(ColorLookTable(values: straight)), again = try #require(ColorLookTable(values: straight.map { $0 }))
+        let changed = try #require(ColorLookTable(values: other)), signed = try #require(ColorLookTable(values: straight.map { $0 == 0 ? -0.0 : $0 }))
+        #expect(table == again && table.identity == again.identity && table == signed && table != changed)
+        func adjustment(_ table: ColorLookTable) -> LayerAdjustment {
+            var settings = ColorLookSettings()
+            settings.look = ColorLook.importedID
+            settings.importedName = "Mine"
+            settings.table = table
+            settings.skinProtection = 0
+            var adjustment = LayerAdjustment(kind: .colorLookup)
+            adjustment.colorLook = settings
+            return adjustment
+        }
+        #expect("\(adjustment(table))" == "\(adjustment(again))" && "\(adjustment(table))" != "\(adjustment(changed))")
+        #expect("\(adjustment(table))".count < 10_000, "described without its numbers")
+        #expect(!String(decoding: try JSONEncoder().encode(adjustment(table)), as: UTF8.self).contains(table.identity))
+
+        // Another table under the same name shows on the canvas at once.
+        guard let renderer = GPUCanvasRenderer.shared else { return }
+        let session = EditorSession()
+        session.createDocument(width: 64, height: 48)
+        session.insert(ImportedImage(image: try pattern(), thumbnail: try pattern(), name: "Photo"))
+        session.addAdjustment(.colorLookup, opensEditor: false)
+        let id = try #require(session.activeLayerID)
+        let canvas = CanvasView(session: session)
+        canvas.frame = CGRect(x: 0, y: 0, width: 64, height: 48)
+        let window = NSWindow(contentRect: canvas.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = canvas
+        session.viewport.resize(to: canvas.bounds.size, backingScale: 1, documentSize: session.document?.size)
+        session.zoom(to: 1)
+        func frame(_ table: ColorLookTable) throws -> [UInt8] {
+            session.updateAdjustment(id, value: adjustment(table))
+            canvas.synchronizeDisplay()
+            let shot = try #require(canvas.gpuFrame(size: canvas.bounds.size))
+            return try bytes(try #require(renderer.context.createCGImage(shot, from: canvas.bounds, format: .RGBA8, colorSpace: renderer.space)))
+        }
+        let first = try frame(table)
+        #expect(try frame(try #require(ColorLookTable(values: straight.map { 1 - $0 }))) != first)
+        #expect(try frame(again) == first)
+    }
+
     /// An imported .cube goes into the library under its file's name (not its title, which a pack's tables often share),
     /// a number added when that's taken, and shows among the thumbnails beside every built-in look; one that isn't a
     /// table stays out.
@@ -380,7 +428,7 @@ import Testing
         #expect(layers.firstIndex { $0.id == folder.id }! > layers.firstIndex { $0.id == photoID }!)
         #expect(layers.firstIndex { $0.id == person.id }! > layers.firstIndex { $0.id == background.id }!)
         #expect(person.adjustment?.colorLook == warm && background.adjustment?.colorLook == gray)
-        #expect(person.mask?.placement == session.document?.layers[index].transform && person.mask?.isLinked == false)
+        #expect(person.transform == session.document?.layers[index].transform && person.mask?.placement == nil && person.mask?.isLinked == true)
 
         // On the canvas: gray where the photo's right half is, color where its left half is.
         let picture = try bytes(await ImageExporter.shared.render(try #require(session.projectSnapshot())).image)

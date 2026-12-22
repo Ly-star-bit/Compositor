@@ -417,25 +417,6 @@ import Testing
         #expect(bend(tan[0]) < -0.02 && bend(tan[1]) < -0.01 && bend(tan[3]) > 0.01)
     }
 
-    @Test func bodySkinIsWhatOfThePersonHasTheFacesColor() throws {
-        let width = 120, height = 80
-        var pixels = [UInt8](repeating: 255, count: width * height * 4)
-        func paint(_ x: Range<Int>, _ y: Range<Int>, _ r: UInt8, _ g: UInt8, _ b: UInt8) {
-            for row in y { for column in x { let i = (row * width + column) * 4; pixels[i] = r; pixels[i + 1] = g; pixels[i + 2] = b } }
-        }
-        paint(0..<120, 0..<80, 40, 60, 90)       // backdrop
-        paint(20..<50, 10..<40, 224, 172, 150)   // the face
-        paint(20..<50, 45..<75, 226, 170, 148)   // an arm, the same skin
-        paint(60..<90, 10..<75, 60, 90, 200)     // a blue shirt
-        paint(95..<115, 10..<40, 224, 172, 150)  // a skin-colored wall beside the person
-        var skin = MaskPlane(width: width, height: height), person = MaskPlane(width: width, height: height)
-        for y in 10..<40 { for x in 20..<50 { skin.data[y * width + x] = 255 } }
-        for y in 10..<75 { for x in 20..<90 { person.data[y * width + x] = 255 } }
-        let body = FaceMasks.bodySkin(pixels: pixels, skin: skin, person: person, width: width, height: height)
-        #expect(value(body, 35, 25) == 255 && value(body, 35, 60) > 220)
-        #expect(value(body, 75, 40) < 10 && value(body, 105, 25) == 0 && value(body, 5, 5) == 0)
-    }
-
     private func part(_ name: String, in folder: UUID?, opacity: Double = 1) -> ImageLayer {
         var layer = ImageLayer(name: name, blankSize: CGSize(width: 10, height: 10))
         layer.parentID = folder
@@ -516,24 +497,23 @@ import Testing
     }
 
     @Test func aFacesShareIsAGraySoftOvalInAWhiteMask() throws {
-        let photo = LayerTransform(origin: CGPoint(x: 100, y: 50), size: CGSize(width: 800, height: 600))
         let faces = [CGRect(x: 300, y: 400, width: 200, height: 200), CGRect(x: 1100, y: 400, width: 200, height: 200)]
-        let pixelSize = CGSize(width: 1600, height: 1200), canvas = CGSize(width: 1000, height: 700)
+        let pixelSize = CGSize(width: 1600, height: 1200)
         // Every face at all of it: no mask.
-        #expect(try AutoPortraitFaces.shareMask(faces: faces, shares: [1, 1], pixelSize: pixelSize, photo: photo, canvas: canvas) == nil)
-        let plane = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: [0.4, 1], pixelSize: pixelSize, photo: photo, canvas: canvas))
-        #expect(plane.width == 640 && plane.height == 448)
-        // The photo is drawn at half size from (100, 50): the first face's middle is at (300, 300) in the document.
-        func at(_ x: Double, _ y: Double) -> Int { Int(plane.data[Int(y * 0.64) * plane.width + Int(x * 0.64)]) }
-        #expect(abs(at(300, 300) - 102) <= 2)          // 40%
-        #expect(at(700, 300) == 255 && at(950, 650) == 255 && at(20, 20) == 255)
+        #expect(try AutoPortraitFaces.shareMask(faces: faces, shares: [1, 1], pixelSize: pixelSize) == nil)
+        let plane = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: [0.4, 1], pixelSize: pixelSize))
+        #expect(plane.width == 640 && plane.height == 480)
+        // Over the photo, at its own size: the first face's middle is at (400, 500) in its pixels.
+        func at(_ x: Double, _ y: Double) -> Int { Int(plane.data[Int(y * 0.4) * plane.width + Int(x * 0.4)]) }
+        #expect(abs(at(400, 500) - 102) <= 2)          // 40%
+        #expect(at(1200, 500) == 255 && at(1550, 1150) == 255 && at(20, 20) == 255)
         // Its forehead and jaw go with it.
-        #expect(at(300, 220) < 140 && at(300, 360) < 140)
+        #expect(at(400, 340) < 140 && at(400, 620) < 140)
         // And it has faded out well before the next face.
-        #expect(at(300, 120) > 240 && at(450, 300) > 240)
+        #expect(at(400, 140) > 240 && at(700, 500) > 240)
         // Off altogether is black there.
-        let off = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: [1, 0], pixelSize: pixelSize, photo: photo, canvas: canvas))
-        #expect(off.data[Int(300 * 0.64) * off.width + Int(700 * 0.64)] <= 1 && off.data[Int(300 * 0.64) * off.width + Int(300 * 0.64)] == 255)
+        let off = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: [1, 0], pixelSize: pixelSize))
+        #expect(off.data[Int(500 * 0.4) * off.width + Int(1200 * 0.4)] <= 1 && off.data[Int(500 * 0.4) * off.width + Int(400 * 0.4)] == 255)
     }
 
     /// A face's share is set on the folder's mask in one undo step, read back from it, and setting what it already has
@@ -558,7 +538,7 @@ import Testing
         session.setAutoPortraitFaceShares([0.5])
         #expect(session.autoPortraitFolder?.mask == nil)
         // Two faces found, listed from the left whatever order they were found in.
-        AutoPortraitReport.shared.remember(faces: [CGRect(x: 260, y: 100, width: 60, height: 60), CGRect(x: 80, y: 100, width: 60, height: 60)], in: image)
+        AutoPortraitReport.shared.remember(faces: [CGRect(x: 260, y: 100, width: 60, height: 60), CGRect(x: 80, y: 100, width: 60, height: 60)], in: image, layer: try #require(session.retouchPhotoLayer).id)
         #expect(session.autoPortraitFaces.map(\.minX) == [80, 260] && session.autoPortraitFaceShares == [1, 1])
         let steps = session.history.undoCount
         session.setAutoPortraitFaceShares([1, 1])
@@ -579,6 +559,8 @@ import Testing
         #expect(abs(session.autoPortraitFaceShares[0] - 0.25) < 0.01)
         // Another photo's faces aren't this one's.
         let other = try #require(context.makeImage())
-        #expect(AutoPortraitReport.shared.faces(in: other).isEmpty && AutoPortraitReport.shared.faces(in: nil).isEmpty)
+        let photo = try #require(session.retouchPhotoLayer).id
+        #expect(PortraitFaceBook.shared.people(in: image, layer: photo)?.count == 2)
+        #expect(PortraitFaceBook.shared.people(in: other, layer: photo) == nil && PortraitFaceBook.shared.people(in: nil, layer: photo) == nil)
     }
 }

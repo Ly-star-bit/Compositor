@@ -3,7 +3,7 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-nonisolated struct GIFExportOptions: Equatable, Sendable {
+nonisolated struct GIFExportOptions: Codable, Equatable, Sendable {
     var loopsForever = true
     var keepsTransparency = true
     var red: CGFloat = 1

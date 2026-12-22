@@ -47,7 +47,7 @@ enum ImageFileDrop {
                 let folder = FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString, isDirectory: true)
                 let copy = folder
-                    .appendingPathComponent(name.isEmpty ? "Dropped" : name)
+                    .appendingPathComponent(name.isEmpty ? String(localized: "Dropped") : name)
                     .appendingPathExtension(suffix)
                 do {
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -16,6 +16,7 @@ actor CanvasResizer {
         var manifest = ProjectManifest(resolution: old.resolution, documentID: old.documentID,
             width: options.width, height: options.height, activeLayerID: old.activeLayerID, layers: [],
             guides: old.guides?.map { $0.offset(x: offset.x, y: offset.y) })
+        let move = CanvasMove(CGAffineTransform(translationX: offset.x, y: offset.y))
         for layer in old.layers {
             var transform = layer.transform
             transform.origin.x += offset.x
@@ -23,7 +24,8 @@ actor CanvasResizer {
             guard transform.isValid else { throw ProjectError.tooLarge }
             let gif = layer.gif
             manifest.layers.append(ProjectLayerRecord(id: layer.id, name: layer.name,
-                isVisible: layer.isVisible, transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID, adjustment: layer.adjustment,
+                isVisible: layer.isVisible, transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID,
+                adjustment: layer.adjustment?.moved(by: move, canvas: CGSize(width: old.width, height: old.height)),
                 maskPlacement: layer.maskPlacement.map { placement -> LayerTransform in
                     var moved = placement
                     moved.origin.x += offset.x
@@ -65,11 +67,11 @@ actor CanvasResizer {
             }
             let id = UUID()
             images[id] = asset
-            manifest.layers.insert(ProjectLayerRecord(id: id, name: "Canvas Extension", isVisible: true,
+            manifest.layers.insert(ProjectLayerRecord(id: id, name: String(localized: "Canvas Extension"), isVisible: true,
                 transform: LayerTransform(origin: .zero, size: CGSize(width: options.width, height: options.height)),
                 imageFile: "\(id.uuidString).png"), at: 0)
         }
         return ProjectSnapshot(manifest: manifest, images: images, masks: snapshot.masks,
-                               animations: snapshot.animations)
+                               animations: snapshot.animations, move: move)
     }
 }

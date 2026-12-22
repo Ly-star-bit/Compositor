@@ -17,6 +17,8 @@ nonisolated struct FaceLandmarks: Equatable, Sendable {
     var innerLips: [CGPoint] = []
     var leftPupil: CGPoint? = nil
     var rightPupil: CGPoint? = nil
+    /// How far the face is turned aside, in radians, either way; 0 for one that looks about straight ahead.
+    var yaw: CGFloat = 0
 
     /// The same face in an image `factor` times the size, as a filter's preview is of its layer.
     func scaled(by factor: CGFloat) -> FaceLandmarks {
@@ -25,7 +27,7 @@ nonisolated struct FaceLandmarks: Equatable, Sendable {
                              leftEye: scale(leftEye), rightEye: scale(rightEye), leftBrow: scale(leftBrow),
                              rightBrow: scale(rightBrow), nose: scale(nose), outerLips: scale(outerLips), contour: scale(contour),
                              innerLips: scale(innerLips), leftPupil: leftPupil.map { CGPoint(x: $0.x * factor, y: $0.y * factor) },
-                             rightPupil: rightPupil.map { CGPoint(x: $0.x * factor, y: $0.y * factor) })
+                             rightPupil: rightPupil.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }, yaw: yaw)
     }
 }
 
@@ -171,7 +173,8 @@ nonisolated enum FaceLiquify {
                                 width: box.width * CGFloat(image.width), height: box.height * CGFloat(image.height))
             faces.append(FaceLandmarks(bounds: bounds, leftEye: leftEye, rightEye: rightEye, leftBrow: leftBrow, rightBrow: rightBrow,
                                        nose: nose, outerLips: lips, contour: contour,
-                                       innerLips: points(marks.innerLips), leftPupil: leftPupil, rightPupil: rightPupil))
+                                       innerLips: points(marks.innerLips), leftPupil: leftPupil, rightPupil: rightPupil,
+                                       yaw: CGFloat(observation.yaw?.doubleValue ?? 0)))
         }
         return faces.sorted { $0.bounds.midX < $1.bounds.midX }
     }

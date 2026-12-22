@@ -68,6 +68,12 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Copies of unsaved work, and what a crash left of them last time.
+        if let folder = ProjectAutosave.defaultFolder {
+            let autosave = workspace.startAutosave(in: RecoveryStore(folder: folder))
+            autosave.start()
+            Task { [workspace] in await RecoveredProjectsPanel.offer(autosave, over: workspace) }
+        }
         // macOS adds Writing Tools, AutoFill, Start Dictation and Emoji & Symbols to the Edit menu; they're for typing
         // text, not editing images, and only got in the way. It adds Enter Full Screen (Globe-F) to the View menu,
         // beside Canvas Only (F), which does the same job without the slow slide into a new space. Taken out once the menus exist, and again whenever the
@@ -245,6 +251,8 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
         Task {
             let quits = await workspace.confirmQuit()
             HistogramPanels.isTerminating = quits
+            // Everything was saved or let go of, so nothing is to be offered next time.
+            if quits { workspace.autosave?.finish() }
             // Settings' Restart Now, for a new language: the new copy opens as this one goes, unless the quit was cancelled.
             if quits, AppLanguage.relaunchesOnQuit { AppLanguage.relaunch() }
             AppLanguage.relaunchesOnQuit = false

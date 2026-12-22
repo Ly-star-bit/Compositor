@@ -1,4 +1,4 @@
-// Camera Raw's pixel kernels, compiled twice by AdjustPixels.c: for 8-bit pixels, and as `…_16` for a 16-bit layer's. The
+// Camera Raw's pixel kernels, and Grain's and Tonal Contrast's, compiled twice by AdjustPixels.c: for 8-bit pixels, and as `…_16` for a 16-bit layer's. The
 // colors are worked on as floating point either way; only reading and writing a pixel differs. The includer defines
 // CR_PIXEL (a channel's type), CR_FULL (its largest value) and CR_NAME.
 // `rgba` is the first byte of the pixels and `stride` a row's length in bytes, whichever the depth.
@@ -49,6 +49,40 @@ void CR_NAME(adjust_grain)(uint8_t *rgba, size_t width, size_t height, size_t st
             p[0] = (CR_PIXEL)(clamp255(r + delta) * coverage + 0.5f);
             p[1] = (CR_PIXEL)(clamp255(g + delta) * coverage + 0.5f);
             p[2] = (CR_PIXEL)(clamp255(b + delta) * coverage + 0.5f);
+        }
+    } });
+}
+
+// `blurred` is at the same depth, its rows `blurredStride` bytes apart.
+void CR_NAME(adjust_tonal_contrast)(uint8_t *rgba, const uint8_t *blurred, size_t width, size_t height,
+                           size_t stride, size_t blurredStride, double amount,
+                           double shadows, double midtones, double highlights) {
+    if (amount <= 0 || (shadows == 0 && midtones == 0 && highlights == 0)) return;
+    double strength = amount / 50.0;
+    in_bands(height, ^(size_t first, size_t last) { for (size_t y = first; y < last; ++y) {
+        CR_PIXEL *row = CR_ROW(rgba, y);
+        const CR_PIXEL *baseRow = (const CR_PIXEL *)(blurred + y * blurredStride);
+        for (size_t x = 0; x < width; ++x) {
+            CR_PIXEL *p = row + x * 4;
+            const CR_PIXEL *base = baseRow + x * 4;
+            double alpha = p[3];
+            if (alpha == 0 || base[3] == 0) continue;
+            double r = fmin(1.0, p[0] / alpha);
+            double g = fmin(1.0, p[1] / alpha);
+            double b = fmin(1.0, p[2] / alpha);
+            double lum = rec709(r, g, b);
+            double baseLum = rec709(fmin(1.0, base[0] / (double)base[3]),
+                                    fmin(1.0, base[1] / (double)base[3]),
+                                    fmin(1.0, base[2] / (double)base[3]));
+            double shadowWeight = 1.0 - tonal_smooth(0.15, 0.5, baseLum);
+            double highlightWeight = tonal_smooth(0.5, 0.85, baseLum);
+            double midtoneWeight = 1.0 - shadowWeight - highlightWeight;
+            double weight = (shadows * shadowWeight + midtones * midtoneWeight +
+                             highlights * highlightWeight) / 100.0;
+            double detail = lum - baseLum;
+            double delta = 0.18 * tanh(detail * 6.0) * weight * strength * (4.0 * lum * (1.0 - lum));
+            CR_NAME(write_pixel)(p, camera_clamp(r + delta), camera_clamp(g + delta),
+                                 camera_clamp(b + delta), alpha);
         }
     } });
 }

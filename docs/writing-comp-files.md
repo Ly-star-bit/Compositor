@@ -59,6 +59,7 @@ A minimal manifest with one full-canvas image layer:
 
 - `layers` runs **bottom to top**: the last layer draws on top.
 - Keep `documentID` as it is when editing an existing project.
+- Keep `photo` as it is too, if there is one: the imported photo's camera data, which goes into exports.
 - `transform` places the layer in document pixels: `origin` is its top-left corner, `size` its width and height, `rotation` is in degrees, clockwise. The image is stretched to `size`, so a layer can be smaller than the canvas (a cut-out placed with `origin`) or scaled.
 - `sampling` is `"High quality"`, `"Smooth"` or `"Nearest"`.
 - `opacity` runs from 0 to 1.

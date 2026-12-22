@@ -152,7 +152,9 @@ extension EditorSession {
             guard whole != .zero else { continue }
             for layer in item.members { moves[layer.id] = whole }
         }
+        for (layer, member) in retouchCompanions(of: items.flatMap(\.members)) { moves[layer.id] = moves[member.id] }
         guard !moves.isEmpty, let document else { return }
+        for (layer, member) in maskedAdjustments(with: items.flatMap(\.members)) { moves[layer.id] = moves[layer.id] ?? member.flatMap { moves[$0.id] } }
         finishOpacityEdit()
         beginEdit(name)
         for index in document.layers.indices {
@@ -166,6 +168,7 @@ extension EditorSession {
             }
             self.document?.layers[index].transform = moved
         }
+        keepAdjustmentsReaching(from: document)
         endEdit()
     }
 }

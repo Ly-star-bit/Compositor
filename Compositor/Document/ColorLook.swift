@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 
 /// The makers whose cameras' built-in color styles the Camera looks follow, in the order the panel groups them.
@@ -54,13 +55,21 @@ nonisolated struct ColorLookSettings: Codable, Equatable, Sendable {
 
 /// A 3D color table at `ColorLook.dimension` points a side: red, green and blue out for each lattice point, red changing
 /// fastest, then green, then blue, each 0–1.
-nonisolated struct ColorLookTable: Equatable, Sendable {
+nonisolated struct ColorLookTable: Equatable, Sendable, CustomStringConvertible {
     let values: [Float]
+    /// The same for two tables exactly when their values are: a digest of them, worked out once. A table is compared, and
+    /// described among the settings it belongs to, by this rather than by its hundred thousand numbers, which the canvas
+    /// would otherwise go through every frame. Never saved.
+    let identity: String
     init?(values: [Float]) {
         let n = ColorLook.dimension
         guard values.count == n * n * n * 3, values.allSatisfy(\.isFinite) else { return nil }
         self.values = values
+        // Zero has two signs, which are equal.
+        identity = values.map { $0 + 0 }.withUnsafeBytes { SHA256.hash(data: $0) }.map { String(format: "%02x", $0) }.joined()
     }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.identity == rhs.identity }
+    var description: String { "table \(identity)" }
 }
 
 nonisolated enum ColorLook {

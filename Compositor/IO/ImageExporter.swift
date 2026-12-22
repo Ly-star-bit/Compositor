@@ -29,7 +29,7 @@ actor ImageExporter {
         guard (1...DocumentLimits.maxSide).contains(width), (1...DocumentLimits.maxSide).contains(height),
               width * height <= DocumentLimits.maxSurfacePixels else { throw ExportError.tooLarge }
         return ExportRaster(image: try SnapshotCompositor.composite(snapshot, sixteenBit: sixteenBit, hdr: hdr),
-                            resolution: snapshot.manifest.resolution ?? 72)
+                            resolution: snapshot.manifest.resolution ?? 72, photo: snapshot.manifest.photo)
     }
 
     /// The Space-bar preview, saved in the project's QuickLook folder: the flattened image on white, a JPEG up to
@@ -76,12 +76,12 @@ actor ImageExporter {
 
     /// The document as a layered Photoshop file (see `PSDWriter`), and its flattened picture for the preview. 16 bits a
     /// channel when a layer is.
-    func psdData(_ snapshot: ProjectSnapshot) throws -> (data: Data, preview: CGImage) {
+    func psdData(_ snapshot: ProjectSnapshot, keepsAdjustments: Bool = true) throws -> (data: Data, preview: CGImage) {
         let sixteenBit = snapshot.images.values.contains { $0.deep != nil }
         let composite = try render(snapshot, sixteenBit: sixteenBit)
         // The preview first, while the file isn't there yet: making it takes a few copies of the picture for a moment.
         let preview = sixteenBit ? try DeepLayer.dithered(composite.image) : composite.image
-        let data = try PSDWriter.write(snapshot, composite: composite.image, sixteenBit: sixteenBit)
+        let data = try PSDWriter.write(snapshot, composite: composite.image, sixteenBit: sixteenBit, keepsAdjustments: keepsAdjustments)
         return (data, preview)
     }
 
@@ -127,10 +127,11 @@ actor ImageExporter {
     func tiffData(_ raster: ExportRaster, cmyk: CMYKProfile? = nil, matte: CGColor = CGColor(gray: 1, alpha: 1)) throws -> (data: Data, preview: CGImage) {
         try Task.checkCancellation()
         let image = try cmyk.map { try CMYK.convert(raster.image, to: $0, over: matte) } ?? raster.image
-        let data = try encode(image, type: .tiff, properties: [
-            kCGImagePropertyDPIWidth: raster.resolution, kCGImagePropertyDPIHeight: raster.resolution,
-            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 5], // LZW
-        ] as CFDictionary)
+        var properties = raster.properties
+        var tiff = properties[kCGImagePropertyTIFFDictionary] as? [String: Any] ?? [:]
+        tiff[kCGImagePropertyTIFFCompression as String] = 5 // LZW
+        properties[kCGImagePropertyTIFFDictionary] = tiff
+        let data = try encode(image, type: .tiff, properties: properties as CFDictionary)
         return (data, image)
     }
 
@@ -142,10 +143,23 @@ actor ImageExporter {
     }
 
     func pngData(_ raster: ExportRaster) throws -> Data {
-        try encode(raster.image, type: .png, properties: [
-            kCGImagePropertyDPIWidth: raster.resolution, kCGImagePropertyDPIHeight: raster.resolution
-        ] as CFDictionary)
+        try encode(raster.image, type: .png, properties: raster.properties as CFDictionary)
     }
+
+    /// As HEIC, by macOS's own encoder, transparency kept. The preview is the file read back, so the dialog shows its artifacts.
+    func heic(_ raster: ExportRaster, quality: Double) throws -> (data: Data, preview: CGImage) {
+        try Task.checkCancellation()
+        var properties = raster.properties
+        properties[kCGImageDestinationLossyCompressionQuality] = min(1, max(0, quality))
+        let data = try encode(raster.image, type: .heic, properties: properties as CFDictionary)
+        try Task.checkCancellation()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let preview = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { throw ExportError.encode }
+        return (data, preview)
+    }
+    /// Not every Mac can write HEIC.
+    static let writesHEIC = (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains(UTType.heic.identifier) == true
 
     /// The flattened canvas at another size, for Export As: resampled at high quality, keeping its resolution, so a
     /// smaller copy is a smaller print too.
@@ -166,7 +180,9 @@ actor ImageExporter {
             context.interpolationQuality = .high
             context.draw(raster.image, in: CGRect(x: 0, y: 0, width: width, height: height))
             guard let image = context.makeImage() else { throw ExportError.render }
-            return ExportRaster(image: image, resolution: raster.resolution)
+            var resized = raster
+            resized.image = image
+            return resized
         }
     }
 
@@ -197,10 +213,9 @@ actor ImageExporter {
             guard var flattened = context.makeImage() else { throw ExportError.render }
             if let cmyk { flattened = try CMYK.convert(flattened, to: cmyk, over: matte) }
             try Task.checkCancellation()
-            let data = try encode(flattened, type: .jpeg,
-                properties: [kCGImageDestinationLossyCompressionQuality: min(1, max(0, options.quality)),
-                             kCGImagePropertyDPIWidth: raster.resolution,
-                             kCGImagePropertyDPIHeight: raster.resolution] as CFDictionary)
+            var properties = raster.properties
+            properties[kCGImageDestinationLossyCompressionQuality] = min(1, max(0, options.quality))
+            let data = try encode(flattened, type: .jpeg, properties: properties as CFDictionary)
             try Task.checkCancellation()
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -245,7 +260,7 @@ actor ImageExporter {
             }
             defer { WebPFree(output) }
             guard size > 0, let output else { throw ExportError.encode }
-            return Data(bytes: output, count: size)
+            return WebPMetadata.adding(raster.photoProperties, to: Data(bytes: output, count: size), width: width, height: height)
         }
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -323,8 +338,18 @@ nonisolated struct QuickLookImages: Sendable {
     let preview: Data
 }
 nonisolated struct ExportRaster: @unchecked Sendable {
-    let image: CGImage
+    var image: CGImage
     var resolution: Double = 72
+    /// What the camera and the photographer recorded for the document's photo, for the formats with a place for it.
+    var photo: PhotoMetadata? = nil
+    /// Where it was taken goes along too: only when an export asks for it.
+    var includesLocation = false
+
+    var photoProperties: [CFString: Any] { photo?.properties(location: includesLocation) ?? [:] }
+    /// What ImageIO writes with the picture.
+    var properties: [CFString: Any] {
+        photoProperties.merging([kCGImagePropertyDPIWidth: resolution, kCGImagePropertyDPIHeight: resolution]) { $1 }
+    }
 }
 nonisolated struct JPEGOptions: Equatable, Sendable {
     var quality: Double = 0.85

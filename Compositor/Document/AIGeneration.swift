@@ -12,6 +12,10 @@ nonisolated struct AIJob: @unchecked Sendable {
     let mask: CGImage
     /// Expand: the canvas to grow to before the result goes in.
     let canvas: CanvasSizeOptions?
+    /// The canvas the picture was sent from, and where it had come by then: it may have changed by the time a result is
+    /// put in.
+    let sentFrom: CGSize
+    let place: CanvasPlace
     /// The layer the result goes above; nil for the top of the document.
     let anchor: UUID?
     let name: String
@@ -92,11 +96,7 @@ nonisolated struct AIJob: @unchecked Sendable {
                 let results = try await Task.detached(priority: .userInitiated) {
                     Images(all: try images.map { try AIGeneration.resized($0, to: size) })
                 }.value.all
-                candidates = results
-                // One for each result, in its place, so the panel's slots and the results never part.
-                thumbnails = results.map { (try? PixelAdjust.thumbnail(of: $0)) ?? $0 }
-                job = request.job
-                status = String(localized: "Pick a result to put it in.")
+                offer(results, for: request.job)
                 // The first goes straight in, as Photoshop's Generative Fill does; the others are a click away.
                 await choose(0, session: session)
             } catch is CancellationError {
@@ -110,6 +110,59 @@ nonisolated struct AIJob: @unchecked Sendable {
         }
     }
 
+    /// Shows `results` in the panel, for `job`'s place in its document.
+    func offer(_ results: [CGImage], for job: AIJob) {
+        candidates = results
+        // One for each result, in its place, so the panel's slots and the results never part.
+        thumbnails = results.map { (try? PixelAdjust.thumbnail(of: $0)) ?? $0 }
+        chosen = nil
+        layerID = nil
+        self.job = job
+        status = String(localized: "Pick a result to put it in.")
+    }
+
+    /// Where `job`'s result lies on the canvas as it is now, and, for Expand, what the canvas has to grow to first. The
+    /// picture may have been cropped, resized, turned or mirrored since it was sent: the result goes where what it was
+    /// made for has gone. Throws when that is nowhere it could go.
+    nonisolated static func placement(of job: AIJob, in document: CanvasDocument) throws -> (transform: LayerTransform, canvas: CanvasSizeOptions?) {
+        // Opened again since, it can only be told by its size.
+        let sizes = [job.sentFrom] + (job.canvas.map { [CGSize(width: $0.width, height: $0.height)] } ?? [])
+        guard let move = document.place.move(since: job.place) ?? (sizes.contains(document.size) ? CanvasMove.none : nil) else {
+            throw AIImageError(errorDescription: String(localized: "The canvas has changed since this result was asked for, so it no longer fits."))
+        }
+        guard let map = move.rectangular else {
+            throw AIImageError(errorDescription: String(localized: "The canvas was straightened with Perspective Crop after this result was asked for, so it no longer fits. Undo that to put it in."))
+        }
+        // In the canvas it was sent from.
+        let offset = job.canvas?.contentOffset ?? .zero
+        let area = LayerTransform(origin: CGPoint(x: job.region.minX - offset.x, y: job.region.minY - offset.y), size: job.region.size)
+        var transform = area
+        if !map.isIdentity {
+            // Mirrored left to right, not turned half round and mirrored top to bottom.
+            transform.flipX = map.a < 0 && map.d > 0
+            transform = transform.placing(area.unitToDocument.concatenating(map))
+        }
+        let now = CGRect(origin: .zero, size: document.size)
+        if let grown = job.canvas {
+            let picture = CGRect(origin: .zero, size: job.sentFrom).applying(map)
+            let whole = CGRect(x: -offset.x, y: -offset.y, width: CGFloat(grown.width), height: CGFloat(grown.height)).applying(map)
+            // Resized, its sides are only near whole pixels.
+            if now.insetBy(dx: -1, dy: -1).contains(whole) { return (transform, nil) }
+            guard abs(picture.minX) < 1, abs(picture.minY) < 1, abs(picture.maxX - now.maxX) < 1, abs(picture.maxY - now.maxY) < 1 else {
+                throw AIImageError(errorDescription: String(localized: "The canvas was cropped or extended after this result was asked for, so it no longer fits. Undo that to put it in."))
+            }
+            let left = max(0, -whole.minX).rounded(), top = max(0, -whole.minY).rounded()
+            return (transform, CanvasSizeOptions(width: Int(left + now.width + max(0, whole.maxX - now.maxX).rounded()),
+                                                 height: Int(top + now.height + max(0, whole.maxY - now.maxY).rounded()),
+                                                 contentOffset: CGPoint(x: left, y: top)))
+        }
+        let seen = job.region.applying(map).intersection(now)
+        guard seen.width >= 1, seen.height >= 1 else {
+            throw AIImageError(errorDescription: String(localized: "The part of the picture this result fills has been cropped away. Undo that to put it in."))
+        }
+        return (transform, nil)
+    }
+
     /// Puts result `index` into the document: as a new layer the first time, its mask showing it only where it belongs,
     /// and in place of the result there after that.
     func choose(_ index: Int, session: EditorSession) async {
@@ -120,19 +173,34 @@ nonisolated struct AIJob: @unchecked Sendable {
         let image = candidates[index]
         guard let thumbnail = try? PixelAdjust.thumbnail(of: image) else { return }
         let asset = ImportedImage(image: image, thumbnail: thumbnail, name: job.name)
-        if let layerID, let position = session.document?.layers.firstIndex(where: { $0.id == layerID }) {
+        error = nil
+        if let layerID, let document = session.document, let position = document.layers.firstIndex(where: { $0.id == layerID }) {
+            let move = document.place.move(since: job.place) ?? .none
+            guard let map = move.rectangular else {
+                do { _ = try Self.placement(of: job, in: document) } catch { self.error = error.localizedDescription }
+                return
+            }
             session.beginEdit(String(localized: "AI Result"))
             session.document?.layers[position].asset = asset
+            // Image Size drew the layer's pixels anew, upright: this one, fresh from the service, isn't turned as they are.
+            if let old = document.layers[position].asset?.image, old.width != image.width || old.height != image.height,
+               map.a <= 0 || map.d <= 0, let mask = try? LayerMask.asset(from: job.mask), let placed = try? Self.placement(of: job, in: document) {
+                session.document?.layers[position].transform = placed.transform
+                session.document?.layers[position].mask = LayerMask(asset: mask)
+            }
             session.endEdit()
             session.brushRevision += 1
             chosen = index
             return
         }
         guard let mask = try? LayerMask.asset(from: job.mask) else { return }
+        guard let document = session.document else { return }
+        var placed: (transform: LayerTransform, canvas: CanvasSizeOptions?)
+        do { placed = try Self.placement(of: job, in: document) } catch { self.error = error.localizedDescription; return }
         // Grown only now, so a run that's stopped or fails leaves the canvas as it was; and only once, though the
         // result's layer has since been deleted and another is chosen.
         var grown: ProjectSnapshot?
-        if let canvas = job.canvas, session.document.map({ $0.width != canvas.width || $0.height != canvas.height }) == true {
+        if let canvas = placed.canvas {
             guard let snapshot = session.projectSnapshot() else { return }
             // Nothing can be edited while the canvas grows: the grown copy of this snapshot replaces the document.
             session.isProjectBusy = true
@@ -141,6 +209,8 @@ nonisolated struct AIJob: @unchecked Sendable {
             catch { session.isProjectBusy = false; self.error = error.localizedDescription; return }
             session.isProjectBusy = false
             guard session.document?.id == job.documentID, session.canEditLayers else { return }
+            placed.transform.origin.x += canvas.contentOffset?.x ?? 0
+            placed.transform.origin.y += canvas.contentOffset?.y ?? 0
         }
         session.finishOpacityEdit()
         let title = String(localized: "AI \(job.task.title)")
@@ -149,7 +219,7 @@ nonisolated struct AIJob: @unchecked Sendable {
         if let grown { session.applyDocumentSize(grown, actionName: title, keepingZoom: true) }
         guard var layers = session.document?.layers else { return }
         var layer = ImageLayer(id: UUID(), asset: asset, name: job.name, isVisible: true,
-                               transform: LayerTransform(origin: job.region.origin, size: job.region.size),
+                               transform: placed.transform,
                                mask: LayerMask(asset: mask))
         let anchor = job.anchor.flatMap { id in layers.first { $0.id == id } }
         layer.parentID = anchor?.parentID
@@ -163,36 +233,35 @@ nonisolated struct AIJob: @unchecked Sendable {
         chosen = index
     }
 
-    /// The work done on the main thread: the picture as it shows below where the result will go, the area to send and
+    /// The work done on the main thread: the layers as they show below where the result will go, the area to send and
     /// the mask of what to change, in document pixels.
     nonisolated struct Prepared: @unchecked Sendable {
         let task: AIImageTask
         let documentID: UUID
-        let composite: CGImage
-        /// What to change, the composite's size; nil when Vision is to find the background.
+        /// The layers of the picture to send, still to be composited.
+        let layers: ProjectSnapshot
+        /// What to change, the picture's size; nil when Vision is to find the background.
         let mask: CGImage?
-        /// The area of `composite` to send.
+        /// The area of the picture to send.
         let region: CGRect
         let canvas: CanvasSizeOptions?
+        let sentFrom: CGSize
+        let place: CanvasPlace
         let expansion: AIEdges?
         let anchor: UUID?
         let name: String
     }
 
-    private func prepare(_ task: AIImageTask, prompt: String, expansion: AIEdges, session: EditorSession,
+    func prepare(_ task: AIImageTask, prompt: String, expansion: AIEdges, session: EditorSession,
                          document: CanvasDocument) throws -> Prepared {
         // The result goes over the active layer, so it's made from what's under it there: the layers over it would
         // otherwise show twice, once in the result and again on top of it.
         let active = session.activeLayer
-        let drawn = document.hierarchy.drawn
         var anchor: UUID? = active?.id
         var below = document
         if let active {
             let own = active.isGroup ? session.descendantIDs(of: active.id) : [active.id]
-            if let top = drawn.lastIndex(where: own.contains) {
-                let above = Set(drawn[(top + 1)...])
-                below.layers = document.layers.filter { !above.contains($0.id) }
-            } else { anchor = nil }
+            if let through = document.layers(through: own) { below.layers = through } else { anchor = nil }
         }
         // Expand works on the whole picture and goes on top: the new border is empty in every layer.
         if task == .expand { below = document; anchor = nil }
@@ -209,14 +278,14 @@ nonisolated struct AIJob: @unchecked Sendable {
             // Checked before anything is sent (and paid for), not only once the results are in.
             guard width <= DocumentLimits.maxSide, height <= DocumentLimits.maxSide,
                   width * height <= DocumentLimits.maxSurfacePixels else { throw ProjectError.tooLarge }
-            let composite = try composited(below, size: document.size, session: session)
+            guard let layers = session.shownSnapshot(of: below.layers) else { throw ExportError.render }
             let options = CanvasSizeOptions(width: width, height: height,
                                             contentOffset: CGPoint(x: edges.left, y: edges.top))
-            return Prepared(task: task, documentID: document.id, composite: composite, mask: nil,
-                            region: CGRect(x: 0, y: 0, width: width, height: height), canvas: options, expansion: edges,
+            return Prepared(task: task, documentID: document.id, layers: layers, mask: nil,
+                            region: CGRect(x: 0, y: 0, width: width, height: height), canvas: options, sentFrom: document.size, place: document.place, expansion: edges,
                             anchor: nil, name: name)
         }
-        let composite = try composited(below, size: document.size, session: session)
+        guard let layers = session.shownSnapshot(of: below.layers) else { throw ExportError.render }
         var mask: CGImage?
         var region = canvas
         if let selection = session.selection, !selection.isEmpty {
@@ -240,22 +309,15 @@ nonisolated struct AIJob: @unchecked Sendable {
         } else if task != .background {
             throw AIImageError(errorDescription: String(localized: "Make a selection first."))
         }
-        return Prepared(task: task, documentID: document.id, composite: composite, mask: mask, region: region, canvas: nil,
-                        expansion: nil, anchor: anchor, name: name)
+        return Prepared(task: task, documentID: document.id, layers: layers, mask: mask, region: region, canvas: nil,
+                        sentFrom: document.size, place: document.place, expansion: nil, anchor: anchor, name: name)
     }
 
-    /// `document` drawn as the canvas shows it, at full size.
-    private func composited(_ document: CanvasDocument, size: CGSize, session: EditorSession) throws -> CGImage {
-        let context = try BrushRaster.context(width: Int(size.width), height: Int(size.height), mask: false)
-        session.drawLiveComposite(document, in: context)
-        guard let image = context.makeImage() else { throw ExportError.render }
-        return image
-    }
-
-    /// The request, sized for the provider, and the job its results go back with. Off the main thread: Vision, scaling
-    /// and blurs.
+    /// The request, sized for the provider, and the job its results go back with. Off the main thread: compositing the
+    /// layers, Vision, scaling and blurs.
     nonisolated static func request(_ task: AIImageTask, prompt: String, count: Int,
                                             prepared: Prepared) throws -> (request: AIImageRequest, job: AIJob) {
+        let composite = try SnapshotCompositor.composite(prepared.layers)
         var region = prepared.region
         var scale: CGFloat { min(1, workingSide / max(region.width, region.height)) }
         var size: CGSize { CGSize(width: max(8, (region.width * scale).rounded()), height: max(8, (region.height * scale).rounded())) }
@@ -265,9 +327,9 @@ nonisolated struct AIJob: @unchecked Sendable {
             // The picture in the middle of the grown canvas, its edge pixels drawn out into the border as a start the
             // model continues from; the mask is the border and a few pixels into the picture, where they blend.
             let canvas = region
-            let inner = CGRect(x: CGFloat(edges.left), y: CGFloat(edges.top), width: CGFloat(prepared.composite.width),
-                               height: CGFloat(prepared.composite.height))
-            let source = CIImage(cgImage: prepared.composite)
+            let inner = CGRect(x: CGFloat(edges.left), y: CGFloat(edges.top), width: CGFloat(composite.width),
+                               height: CGFloat(composite.height))
+            let source = CIImage(cgImage: composite)
             // Core Image's y runs up: the picture's top sits `edges.top` below the grown canvas's top.
             let placed = source.clampedToExtent()
                 .transformed(by: CGAffineTransform(translationX: CGFloat(edges.left), y: CGFloat(edges.bottom)))
@@ -307,7 +369,7 @@ nonisolated struct AIJob: @unchecked Sendable {
                                 bottom: within(edges.bottom, region.maxY >= canvas.height),
                                 right: within(edges.right, region.maxX >= canvas.width))
         } else {
-            let crop = try cropped(prepared.composite, to: region)
+            let crop = try cropped(composite, to: region)
             image = try scaled(crop, to: size, mask: false)
             var hard: CGImage
             if let mask = prepared.mask {
@@ -337,7 +399,7 @@ nonisolated struct AIJob: @unchecked Sendable {
         let request = AIImageRequest(task: task, image: image, mask: modelMask, prompt: prompt, count: min(4, max(1, count)),
                                      expansion: expansion)
         let job = AIJob(task: task, documentID: prepared.documentID, region: region, mask: blendMask,
-                        canvas: prepared.canvas, anchor: prepared.anchor, name: prepared.name)
+                        canvas: prepared.canvas, sentFrom: prepared.sentFrom, place: prepared.place, anchor: prepared.anchor, name: prepared.name)
         return (request, job)
     }
 

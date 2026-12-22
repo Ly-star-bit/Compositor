@@ -55,13 +55,20 @@ struct ShortcutChord: Codable, Equatable, Hashable {
     }
     var label: String {
         if isNone { return String(localized: "None") }
+        if let key = key.unicodeScalars.first?.value, (0xf704...0xf726).contains(key) {
+            return modifierLabel + "F\(key - 0xf703)"
+        }
         let special = ["\u{7f}": String(localized: "Delete"), "\r": String(localized: "Return"), "\u{1b}": String(localized: "Esc"),
                        "\t": String(localized: "Tab"), " ": String(localized: "Space"),
                        "\u{f702}": "←", "\u{f703}": "→", "\u{f701}": "↓", "\u{f700}": "↑"]
-        return (modifiers & 4 != 0 ? "⌃" : "") + (modifiers & 2 != 0 ? "⌥" : "")
-            + (modifiers & 8 != 0 ? "⇧" : "") + (modifiers & 1 != 0 ? "⌘" : "")
-            + (special[key] ?? key.uppercased())
+        return modifierLabel + (special[key] ?? key.uppercased())
     }
+    private var modifierLabel: String {
+        (modifiers & 4 != 0 ? "⌃" : "") + (modifiers & 2 != 0 ? "⌥" : "")
+            + (modifiers & 8 != 0 ? "⇧" : "") + (modifiers & 1 != 0 ? "⌘" : "")
+    }
+    /// Held with Command or Control, or a function key: nothing that could be typed.
+    var isClearOfTyping: Bool { modifiers & 5 != 0 || key.unicodeScalars.first.map { (0xf704...0xf726).contains($0.value) } == true }
     func event(like event: NSEvent) -> NSEvent? {
         let codes: [String: UInt16] = ["\u{7f}": 51, "\r": 36, "\u{1b}": 53, "\t": 48, " ": 49,
                                        "\u{f702}": 123, "\u{f703}": 124, "\u{f701}": 125, "\u{f700}": 126,
@@ -78,47 +85,31 @@ struct ShortcutDefinition: Identifiable {
     let title: String
     let group: String
     let original: ShortcutChord
+    /// For a menu command: the menu it's in, and its name there when `title` isn't it.
+    var menu: ShortcutMenu?
+    var shown: String?
+    /// The filter or adjustment it opens, which can be hidden from the menus (`FilterMenuSettings`).
+    var filter: FilterKind?
+    /// What a changed key is stored under, so it stays as it is.
     var id: String { "\(group):\(title)" }
     var isMenu: Bool { group == "Menus" }
+    /// Its name in the list, in the language of the menus.
+    var name: String {
+        let key = shown ?? title
+        let name = key.localized
+        guard name == key else { return name }
+        // Many a menu item is only in the table with its "…".
+        let item = (key + "…").localized
+        return item.hasSuffix("…") ? String(item.dropLast()) : item
+    }
+    /// Its name with the menu to find it in.
+    var path: String { menu.map { $0.title + " › " + name } ?? name }
 
     static let all: [ShortcutDefinition] = {
-        func entry(_ title: String, _ key: String, _ modifiers: Int = 0, menu: Bool = false) -> ShortcutDefinition {
-            .init(title: title, group: menu ? "Menus" : "Canvas & Layers", original: ShortcutChord(key, modifiers))
+        func entry(_ title: String, _ key: String, _ modifiers: Int = 0) -> ShortcutDefinition {
+            .init(title: title, group: "Canvas & Layers", original: ShortcutChord(key, modifiers))
         }
-        var result: [ShortcutDefinition] = [
-            entry("Undo", "z", 1, menu: true), entry("Redo", "z", 9, menu: true),
-            entry("New Canvas", "n", 1, menu: true), entry("Open Project", "o", 1, menu: true),
-            entry("Save", "s", 1, menu: true), entry("Save As", "s", 9, menu: true),
-            entry("Export PNG", "e", 9, menu: true), entry("Export As", "s", 11, menu: true),
-            entry("Close Project", "w", 1, menu: true), entry("Fit Canvas", "0", 1, menu: true), entry("Search Commands", "f", 1, menu: true),
-            entry("Actual Pixels", "1", 1, menu: true), entry("Zoom In", "=", 1, menu: true),
-            entry("Zoom Out", "-", 1, menu: true), entry("Show Transform Controls", "h", 1, menu: true),
-            entry("Hide Others", "h", 3, menu: true), entry("Cut", "x", 1, menu: true),
-            entry("Copy", "c", 1, menu: true), entry("Copy Merged", "c", 9, menu: true),
-            entry("Paste", "v", 1, menu: true), entry("Fill with Foreground", "\u{7f}", 2, menu: true),
-            entry("Fill with Background", "\u{7f}", 1, menu: true), entry("Content-Aware Fill", "\u{7f}", 8, menu: true),
-            entry("Select All", "a", 1, menu: true), entry("Deselect", "d", 1, menu: true),
-            entry("Inverse Selection", "i", 9, menu: true), entry("Select Subject", "a", 3, menu: true),
-            entry("Last Filter", "f", 5, menu: true), entry("Curves", "m", 1, menu: true), entry("Levels", "l", 1, menu: true),
-            entry("Hue/Saturation", "u", 1, menu: true), entry("Invert Pixels / Mask", "i", 1, menu: true),
-            entry("Canvas Size", "c", 3, menu: true), entry("Image Size", "i", 3, menu: true),
-            entry("Transform Layer / Selection", "t", 1, menu: true), entry("Duplicate / Layer via Copy", "j", 1, menu: true),
-            entry("Toggle Clipping Mask", "g", 3, menu: true), entry("Group Layers", "g", 1, menu: true),
-            entry("Ungroup Layers", "g", 9, menu: true),
-            entry("New Blank Layer", "n", 9, menu: true), entry("Move Layer Up", "]", 1, menu: true),
-            entry("Move Layer Down", "[", 1, menu: true), entry("Merge Layers", "e", 1, menu: true),
-            entry("Stamp Visible", "e", 11, menu: true),
-            entry("Show Grid", "'", 1, menu: true), entry("Show Guides", ";", 1, menu: true),
-            entry("Show Rulers", "r", 1, menu: true), entry("Snap", ";", 9, menu: true),
-            entry("Lock Guides", ";", 3, menu: true),
-            // No key by default, so they aren't hit by mistake; Photoshop's are ⌘Y and ⇧⌘Y.
-            .init(title: "CMYK Proof Colors", group: "Menus", original: .unassigned),
-            .init(title: "CMYK Gamut Warning", group: "Menus", original: .unassigned),
-            // ⌘H belongs to Show Transform Controls, so Hide ships without a key.
-            .init(title: "Hide Compositor", group: "Menus", original: .unassigned),
-            // The histogram panel is a view to leave on; it ships without a key so nothing is hit by mistake.
-            .init(title: "Histogram", group: "Menus", original: .unassigned),
-        ]
+        var result = ShortcutMenu.allCases.flatMap(\.commands)
         for (title, key) in [("Toggle Fullscreen: the canvas alone on black (Esc also leaves)", "f"), ("Select tool", "a"), ("Move / Transform tool", "v"), ("Hand tool", "h"),
             ("Zoom tool", "z"), ("Brush tool", "b"), ("Eraser", "e"), ("Spot Healing", "j"),
             ("Clone Stamp", "s"), ("Type tool", "t"), ("Gradient tool", "g"), ("Shape tool", "u"),
@@ -147,6 +138,8 @@ struct ShortcutDefinition: Identifiable {
         result.append(entry("Toggle Levels preview", "p", 2))
         return result
     }()
+    /// The menu commands by the keys they ship with: the menus look theirs up each time they are drawn.
+    static let menuCommands = Dictionary(uniqueKeysWithValues: all.filter { $0.isMenu && !$0.original.isNone }.map { ($0.original, $0) })
 }
 
 @MainActor @Observable
@@ -177,7 +170,7 @@ final class ShortcutSettings {
         for (id, chord) in saved.sorted(by: { $0.key < $1.key }) where known.contains(id) {
             var trial = accepted
             trial[id] = chord
-            if Self.problem(in: trial) == nil { accepted = trial }
+            if Self.problem(in: trial, keeping: saved) == nil { accepted = trial }
         }
         overrides = accepted
     }
@@ -186,13 +179,11 @@ final class ShortcutSettings {
         let bits = (modifiers.contains(.command) ? 1 : 0) | (modifiers.contains(.option) ? 2 : 0)
             | (modifiers.contains(.control) ? 4 : 0) | (modifiers.contains(.shift) ? 8 : 0)
         let original = ShortcutChord(ShortcutChord.recorded(key), bits)
-        guard let definition = ShortcutDefinition.all.first(where: { $0.isMenu && $0.original == original }) else { return original }
+        guard let definition = ShortcutDefinition.menuCommands[original] else { return original }
         return chord(definition)
     }
     /// The key the person gave a menu command that ships without one, by its title in the list; nil until they do.
-    func assigned(_ title: String) -> KeyboardShortcut? {
-        ShortcutDefinition.all.first { $0.isMenu && $0.original.isNone && $0.title == title }.flatMap { chord($0).keyboardShortcut }
-    }
+    func assigned(_ title: String) -> KeyboardShortcut? { overrides["Menus:" + title]?.keyboardShortcut }
     func native(_ key: KeyEquivalent, modifiers: EventModifiers = []) -> ShortcutChord {
         let bits = (modifiers.contains(.command) ? 1 : 0) | (modifiers.contains(.option) ? 2 : 0)
             | (modifiers.contains(.control) ? 4 : 0) | (modifiers.contains(.shift) ? 8 : 0)
@@ -201,12 +192,13 @@ final class ShortcutSettings {
         return chord(definition)
     }
     func save(_ values: [String: ShortcutChord]) {
-        guard Self.problem(in: values) == nil, let data = try? JSONEncoder().encode(values) else { return }
+        guard Self.problem(in: values, keeping: overrides) == nil, let data = try? JSONEncoder().encode(values) else { return }
         overrides = values
         defaults.set(data, forKey: Self.storageKey)
     }
-    static func problem(in values: [String: ShortcutChord]) -> String? {
-        var assigned: [ShortcutChord: String] = [:]
+    /// Why these keys can't be used, if they can't. A key in `saved` was accepted before, and stays.
+    static func problem(in values: [String: ShortcutChord], keeping saved: [String: ShortcutChord] = [:]) -> String? {
+        var assigned: [ShortcutChord: ShortcutDefinition] = [:]
         for definition in ShortcutDefinition.all {
             let chord = values[definition.id] ?? definition.original
             if chord.isNone { continue }
@@ -214,13 +206,17 @@ final class ShortcutSettings {
             if definition.group == "Text Editing", chord.modifiers & 7 == 0 {
                 return String(localized: "Text-editing shortcuts need Command, Option, or Control so they do not replace normal typing.")
             }
+            // The menu bar takes a key before a text field does, so one of these can't be a letter.
+            if definition.isMenu, definition.original.isNone, !chord.isClearOfTyping, saved[definition.id] != chord {
+                return String(localized: "\(definition.path) needs a key with Command or Control, or a function key, so that it does not replace normal typing.")
+            }
             if [ShortcutChord("q", 1), ShortcutChord(",", 1), ShortcutChord("m", 3)].contains(chord) {
                 return String(localized: "\(chord.label) is reserved by macOS.")
             }
             if let other = assigned[chord] {
-                return String(localized: "\(chord.label) is assigned to both \(other.localized) and \(definition.title.localized).")
+                return String(localized: "\(chord.label) is assigned to both \(other.path) and \(definition.path).")
             }
-            assigned[chord] = definition.title
+            assigned[chord] = definition
         }
         return nil
     }
@@ -274,16 +270,79 @@ extension View {
     }
 }
 
+/// Edit › Keyboard Shortcuts…: Settings, on the page with the list.
+struct KeyboardShortcutsMenuItem: View {
+    @Environment(\.openSettings) private var openSettings
+    var body: some View {
+        Button("Keyboard Shortcuts…") {
+            UserDefaults.standard.set(CompositorSettingsView.shortcutsPage, forKey: CompositorSettingsView.pageKey)
+            openSettings()
+        }
+            .assignableShortcut("Keyboard Shortcuts")
+    }
+}
+
 struct KeyboardShortcutsSettings: View {
     let settings: ShortcutSettings
     @State private var draft: [String: ShortcutChord]
     @State private var search = ""
     @State private var recording: String?
-    init(settings: ShortcutSettings) { self.settings = settings; _draft = State(initialValue: settings.overrides) }
-    private func matches(in group: String) -> [ShortcutDefinition] {
+    /// The menus shown with their commands; a search shows what it finds in all of them.
+    @State private var opened: Set<ShortcutMenu>
+    init(settings: ShortcutSettings, opened: Set<ShortcutMenu> = []) {
+        self.settings = settings
+        _draft = State(initialValue: settings.overrides)
+        _opened = State(initialValue: opened)
+    }
+    private var problem: String? { ShortcutSettings.problem(in: draft, keeping: settings.overrides) }
+    private func matches(in group: String, _ menu: ShortcutMenu? = nil) -> [ShortcutDefinition] {
         ShortcutDefinition.all.filter {
-            $0.group == group && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)
-                || $0.title.localized.localizedCaseInsensitiveContains(search))
+            guard $0.group == group, menu == nil || $0.menu == menu else { return false }
+            // A filter hidden from the menus has no menu item for a key to choose. One given a key before is still listed,
+            // as its key is taken.
+            if let filter = $0.filter, FilterMenuSettings.shared.hidden.contains(filter), draft[$0.id]?.isNone != false { return false }
+            return search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.path.localizedCaseInsensitiveContains(search)
+        }
+    }
+    /// A menu's heading, which opens and closes its commands.
+    private func heading(_ menu: ShortcutMenu, isOpen: Bool) -> some View {
+        Button {
+            if isOpen { opened.remove(menu) } else { opened.insert(menu) }
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 10)
+                Text(menu.title).font(.headline)
+                Spacer(minLength: 0)
+            }
+            .frame(height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+    }
+    private func row(_ definition: ShortcutDefinition) -> some View {
+        HStack {
+            Text(definition.name)
+            Spacer()
+            ShortcutRecorder(chord: draft[definition.id] ?? definition.original,
+                recording: recording == definition.id,
+                start: { recording = definition.id },
+                finish: { chord in
+                    if let chord { draft[definition.id] = chord }
+                    recording = nil
+                })
+                .frame(width: 150, height: 26)
+                // Only on the shortcut being recorded, so the list isn't a column of them.
+                .overlay(alignment: .trailing) {
+                    if recording == definition.id, !(draft[definition.id] ?? definition.original).isNone {
+                        Button {
+                            draft[definition.id] = .unassigned
+                            recording = nil
+                        } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                            .help("Remove this shortcut").padding(.trailing, 7)
+                    }
+                }
         }
     }
     var body: some View {
@@ -294,34 +353,16 @@ struct KeyboardShortcutsSettings: View {
             TextField("Search shortcuts", text: $search).textFieldStyle(.roundedBorder)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    // A search shows only the groups it finds something in.
-                    ForEach(["Menus", "Canvas & Layers", "Text Editing"].filter { !matches(in: $0).isEmpty }, id: \.self) { group in
+                    // Menu by menu, closed until asked for: there are over a hundred commands. A search shows only what it
+                    // finds, and the menus and groups that is in.
+                    ForEach(ShortcutMenu.allCases.filter { !matches(in: "Menus", $0).isEmpty }, id: \.self) { menu in
+                        let isOpen = opened.contains(menu) || !search.isEmpty
+                        heading(menu, isOpen: isOpen)
+                        if isOpen { ForEach(matches(in: "Menus", menu)) { row($0).padding(.leading, 17) } }
+                    }
+                    ForEach(["Canvas & Layers", "Text Editing"].filter { !matches(in: $0).isEmpty }, id: \.self) { group in
                         Text(group.localized).font(.headline).padding(.top, 8)
-                        ForEach(matches(in: group)) { definition in
-                            HStack {
-                                Text(definition.title.localized)
-                                Spacer()
-                                ShortcutRecorder(chord: draft[definition.id] ?? definition.original,
-                                    recording: recording == definition.id,
-                                    start: { recording = definition.id },
-                                    finish: { chord in
-                                        if let chord { draft[definition.id] = chord }
-                                        recording = nil
-                                    })
-                                    .frame(width: 150, height: 26)
-                                    // Only on the shortcut being recorded, so the list isn't a column of them.
-                                    .overlay(alignment: .trailing) {
-                                        if recording == definition.id, !(draft[definition.id] ?? definition.original).isNone {
-                                            Button {
-                                                draft[definition.id] = .unassigned
-                                                recording = nil
-                                            } label: { Image(systemName: "xmark.circle.fill") }
-                                                .buttonStyle(.borderless).foregroundStyle(.secondary)
-                                                .help("Remove this shortcut").padding(.trailing, 7)
-                                        }
-                                    }
-                            }
-                        }
+                        ForEach(matches(in: group)) { row($0) }
                     }
                     // The fixed keys and gestures are the end of the full list, not a search result.
                     if search.isEmpty {
@@ -333,7 +374,7 @@ struct KeyboardShortcutsSettings: View {
                 }.padding(.trailing, 8)
             }
             // Only a conflict takes room here; an empty line left a wide gap above the buttons.
-            if let problem = ShortcutSettings.problem(in: draft) {
+            if let problem {
                 Text(problem)
                     .foregroundStyle(.orange).font(.callout).lineLimit(2)
                     .frame(height: 22, alignment: .topLeading)
@@ -346,7 +387,7 @@ struct KeyboardShortcutsSettings: View {
                     .disabled(recording == nil && draft == settings.overrides)
                 Button("Save") { settings.save(draft) }.keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(recording != nil || draft == settings.overrides || ShortcutSettings.problem(in: draft) != nil)
+                    .disabled(recording != nil || draft == settings.overrides || problem != nil)
             }
         }.padding(24)
     }

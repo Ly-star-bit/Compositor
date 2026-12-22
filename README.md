@@ -55,6 +55,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 ### Selections
 - Rectangle and Ellipse Marquee, Freehand and Polygonal Lasso, and the Magic tool — Wand selects by color, Object traces whatever you click (Tab switches)
 - Select Subject, and Expand, Contract and Feather on any selection
+- Select and Mask (Select menu, ⌥⌘R) refines the edge of any mask or selection down to strands of hair, over black, white, a checkerboard, red or the layers beneath, and Decontaminate Colors takes the old background's color out of it, onto a new layer
 - Add to and subtract from selections, move the outline, or move and duplicate the pixels inside
 - Load a layer's pixels or a mask as a selection
 - Content-Aware Fill, which can also extend an image past its edges
@@ -63,7 +64,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Brush with size, hardness, opacity and smoothing, in Paint or Erase mode (B and E), and Shift for straight lines
 - Three brushes: Airbrush (soft, with hardness), Pen (smooth ink that tapers at its ends) and Pencil (graphite on the paper's grain, building up as you go over it)
 - Pen pressure for the Brush's size and opacity, on a graphics tablet; the Pen and Pencil follow it on their own
-- Spot Healing Brush (content-aware)
+- Spot Healing Brush (content-aware), on the layer itself or sampling all layers, so the healing can sit on an empty layer above the photo
 - Clone Stamp, aligned or not, sampling one layer or all of them
 - Blur tool, on pixels or masks, with Smudge and Liquify, Photoshop's tools: Push, Reconstruct, Smooth, Twirl Clockwise and Counterclockwise, Pucker, Bloat, Push Left, and Freeze and Thaw Mask, painted in red. Liquify keeps what it has moved on a layer across strokes, so Reconstruct and Restore All put any of it back and Show Mesh draws it, out to the canvas's edges; a selection freezes everything outside it, and a pen's pressure can set the strength
 - Gradient tool and Shape tool (rectangles, rounded rectangles, ellipses and lines), which stay editable rather than being rasterized
@@ -72,10 +73,11 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 
 ### Portrait retouching
 - The Portrait Retouch panel (Retouch menu) sets up a retouch in one click, as ordinary layers to go on working on: frequency separation (Linear Light, rebuilding the photo to within a level, 16-bit for a 16-bit photo), skin smoothing behind a black mask to brush in, a neutral gray layer for dodge and burn, dual curves, and hidden black-and-white and color inspection views tuned to the face. Everyday and Studio presets; radii sized from the face Vision finds
-- Auto Portrait (the panel's Auto page): one click finds each face, small ones in a full-length shot too, and adds a folder of layers, each behind its own mask: skin smoothing, blemish removal that leaves moles, even tone, glow, eye whites, irises, under-eyes, teeth and lips, and optionally brows, contouring, catch lights, a soft relight, de-shine, pores and wrinkles. One strength slider that needs no recalculation, three styles, and smoothing held back before the skin loses its texture
+- Auto Portrait (the panel's Auto page): one click finds each face, small ones in a full-length shot too, and adds a folder of layers, each behind its own mask: skin smoothing, blemish removal that leaves moles, even tone, glow, eye whites, irises, under-eyes, teeth and lips, the skin of the neck, arms and legs more gently, and optionally brows, contouring, catch lights, a soft relight, de-shine, pores and wrinkles. One strength slider that needs no recalculation, three styles, and smoothing held back before the skin loses its texture. Each face in a group photo is worked on at its own size
+- A retouch stays on its photo when the photo is moved, turned, cropped or resized, and the panel, opened again, shows the amounts it was made with
 - The Pro page tunes each of those layers on its own, as you drag: its amount and its own settings, with a brush button for painting its mask
 - Makeup: six looks, and lipstick (matte, satin or gloss), blush, eye shadow, eyeliner, brow tint, colored lenses and hair color, each a color layer behind its own mask that keeps the skin's own texture
-- Recipes keep a whole look (body, Auto Portrait, makeup) as a JSON file to apply again, and Batch retouches a set of photos with one into new files, noting shut eyes, soft focus and blown highlights
+- Recipes keep a whole look (body and face shape, Auto Portrait, makeup, background blur, color looks) as a JSON file to apply again, with lighter versions for men and children where you say who is who, and Batch retouches a set of photos with one into new files, noting shut eyes, soft focus and blown highlights
 - One-click brush set-ups for dodge and burn, skin smoothing and the dual curves, and Liquify's tools, which have a button of their own in the tool rail and lay out in the options bar
 - Face-Aware Liquify (Filter menu, beside Liquify, and in Liquify's options bar): Vision finds each face, outlined over the picture as Photoshop's are and following the sliders, a click on one choosing it; and sixteen sliders, Photoshop's, reshape its eyes, nose, mouth and face shape without a brush. Sized from the face's own landmarks, so they fit a face of any size turned any way; each face has its own settings; 16-bit and HDR layers are reshaped at their own depth; with a selection, what's outside it holds still
 - Body Liquify (Filter menu, and the panel's Tools page): Vision finds the body's joints, and six sliders slim the waist, shoulders, arms and legs, lengthen the legs and shrink the head, without a brush
@@ -83,6 +85,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Update, on the Auto and Makeup pages, finds the faces again, adds the parts switched on since and leaves the masks you painted alone (a part switched off is hidden, not removed); Rebuild from Scratch starts over. In a group photo each face has its own slider for how much of the retouch it takes
 - Skin Tone (Auto page) makes the face's and the body's skin fairer or more tanned, warmer or cooler; Aegyo-sal (Makeup page) adds the fullness under the eyes
 - Background Blur (Filter menu, and the panel's Tools page) keeps the person sharp and blurs what's behind them, more the farther it lies when the depth model is on hand, as a layer with a mask to paint
+- Remove Stray Hairs (Filter menu) clears flyaway strands round the head onto a new layer with a mask to paint; it works best on plain and blurred backgrounds, and does less on busy ones
 - Hold to Compare (the panel's button, or the \ key held over the canvas) shows the photo without its retouch layers for as long as it is held, changing nothing in the project
 - Layers are named as the compositor-retouch skill names its own, by the emoji they begin with, so each recognizes what the other made
 
@@ -94,12 +97,14 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Camera Raw filter: light, color, curves, color mixer, color grading, detail, optics and geometry, in a panel beside the canvas; each section resets to its defaults from its header
 - Levels (with Auto), Curves, Hue/Saturation, Exposure, Gradient Map, Grain, Black & White, Color Balance and Invert
 - Color Lookup, as an adjustment layer or from the Image menu: twenty-three looks graded in a perceptual color space, in four families (skin tone, cinema, camera styles, black and white), each shown on the picture it would change, with a strength and a skin protection that keeps faces their own color under the look's cast; or any .cube table from Photoshop, Lightroom or DaVinci Resolve, kept in the project. The film family of earlier versions is no longer offered, Film Simulation having taken its place; a project that uses one of those looks still opens and looks as it did. The Portrait Retouch panel's Looks page puts one look on the person and another on the background, each a Color Lookup layer behind its own mask, found by Vision and pulled onto the hair
+- Match Color (Image menu) gives a layer the light and color of the layer beneath, another layer, an open project or a picture, for a person on a new background or a set of photos; the result is a clipped Color Lookup layer, still editable
 - Curves shows the layer's histogram behind the curve, between input and output ramps; Levels dims the tones its black and white points clip; Camera Raw's histogram shows where red, green and blue overlap in their mixes, as Lightroom's does
 - Gaussian Blur and Motion Blur that spread past a layer's edges
 - Sharpen, Reduce Noise, Add Noise, Vignette, Bloom / Glow, Dither, Scanlines, Pixelate, RGB Split, Lens Effects (anamorphic flare, starburst, mist, prism and bokeh in round, hexagon, oval or cat's-eye shapes), Tonal Contrast, Volumetric Light (fog that thickens with distance around the subject, lit by a light you place, with the photo's own lights glowing into it and optional beams), Rim Light (up to three colored lights behind the subject, with glow that wraps it into the light), Lighting Effects (a lamp placed anywhere in the picture and dragged on the canvas, standing in front of it and falling off with distance, its shape taken from the photo's depth and rounded at the subject's edges and faces: what faces it brightens, what turns away darkens, live as the light and the sliders move; shadows cast by what stands out, a sheen and a warm edge on skin, catch lights in open eyes, shade given back in the colors round the subject, and the photo's own broad light evened out first; Detailed Shape takes the shape from MoGe-2's normals, a model of about 190 MB downloaded the first time it's turned on), Lens Correction and Remove Background
 - Live previews, limited to the selection when there is one
 - Undo and redo inside a filter's or Hue/Saturation's panel, for its settings, apart from the document's history
 - Last Filter (⌃⌘F) runs the last filter again with the same settings
+- A filter opens with the settings last used, in whichever tab that was; Camera Raw starts fresh on a new photo, and Previous Settings in its panel brings back what was last applied, without the crop and geometry
 
 ### Film simulation
 - Film Simulation (Filter menu) opens its own window, on the active layer or on a camera RAW file, and works the picture out as a photograph on film: developed to a negative on a chosen stock, then printed on a chosen paper, from each material's measured curves and dyes rather than a color table. The preview follows the settings, and holding a button shows the original
@@ -117,14 +122,21 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Choose Perspective in the Crop ratio menu and drag the four corners to straighten a document or photo taken at an angle
 - Crop with snapping, ratios including 3:4 and 9:16, and Option for symmetric cropping; with a selection, the crop starts at it
 - Canvas Size, Image Size and Trim
+- What an adjustment layer has a place for, such as Progressive Blur's line or a light, follows the picture through a crop, a new size, a turn or a flip
 - The tool bar moves into two columns when the window is too short for one
 - A Navigator minimap in the canvas's corner from 300% zoom: the whole document in small with a box around the view; click or drag to move there (View › Navigator)
 - Sharp high-quality downsampling when zoomed out, and a pixel grid when zoomed in
+- Open (⌘O) takes projects and photos together, each in a tab of its own
+- Autosave: unsaved work is copied to a folder of its own every few minutes (Settings › General) and offered back after a crash; a project's own file changes only when you save
 - Import JPEG, PNG, HEIC, TIFF, WebP, SVG, PDF (every page its own layer, at 300 DPI or fitted to the canvas), animated GIF (one layer whose frames show in a strip under the canvas, to play, paint on, duplicate, delete and retime), camera RAW (with a develop step first) and Photoshop PSD and PSB (8-bit RGB; not CMYK). Each Photoshop artboard opens in a tab of its own; folders, masks, blend modes, layer effects (stroke, shadows, glows, color overlay and Fill), fill rectangles/ellipses, and simple horizontal text stay editable; other vectors and vertical text become pixels. A conversion report is shown before anything is applied.
 - Large documents: the memory budget scales with your Mac, and a Photoshop file too big to open has its layers cropped to the canvas instead
+- A warning as soon as a project passes the megapixels it can hold, not when you save it
 - Export PNG (⇧⌘E) and Export As (⇧⌥⌘S, or ⇧⌥⌘W) for PNG, JPEG, WebP (lossy, or lossless at 100% quality), a one-page PDF at the print size or, with a GIF layer, an animated GIF, scaled if you like, with a live preview, JPEG quality and file size; Channel Pack in Export As packs layers into a PNG's red, green, blue and alpha for game textures, and RGB Split's Split to Layers turns a layer back into those four; right-click layers in the Layers panel to export each as its own PNG, trimmed to its pixels; Copy Merged
+- Export presets: tick several formats and sizes (long edge, short edge, percent, with a suffix) and write them all to a folder in one go; Export Again repeats that for the next photo without the dialog
+- The camera, lens, exposure, date, author, copyright and keywords of an imported photo stay with the project and go into its JPEG, HEIC, TIFF, PNG and WebP exports; where it was taken only when you ask
+- Photoshop files keep Levels, Curves, Hue/Saturation, Exposure, Black & White, Color Balance, Invert and two-color Gradient Map layers editable, both ways
 - Keep working while a project saves
-- Photoshop-style keyboard shortcuts throughout, remappable in Edit > Keyboard Shortcuts
+- Photoshop-style keyboard shortcuts throughout, and one of your own for any menu command, in Edit > Keyboard Shortcuts
 - Drag a number's label to scrub its value, as in Photoshop
 - Automatic updates, signed and notarized
 

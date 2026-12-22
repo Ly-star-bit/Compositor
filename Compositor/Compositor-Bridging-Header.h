@@ -2,6 +2,8 @@
 #import "Rendering/HealPixels.h"
 #import "Rendering/LevelsPixels.h"
 #import "Rendering/WandPixels.h"
+#import "Rendering/MattePixels.h"
+#import "Rendering/StrayPixels.h"
 #import "Rendering/NoisePixels.h"
 #import "Rendering/LensPixels.h"
 #import "Rendering/PatchPixels.h"

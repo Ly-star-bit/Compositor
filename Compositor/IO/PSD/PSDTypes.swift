@@ -56,6 +56,8 @@ nonisolated struct PSDRecord: @unchecked Sendable {
     var maskEnabled = true
     var maskLinked = true
     var adjustment: LayerAdjustment?
+    /// Why an adjustment layer Compositor has a kind for couldn't come across.
+    var adjustmentNote: String?
     var kind = PSDLayerKind.raster
     var shape: LayerShapeStyle?
     var shapeNotes: [String] = []

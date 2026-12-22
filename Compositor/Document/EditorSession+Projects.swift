@@ -26,12 +26,13 @@ extension EditorSession {
         }
         return ProjectSnapshot(manifest: ProjectManifest(resolution: document.resolution, documentID: document.id, width: document.width,
             height: document.height, activeLayerID: activeLayerID, layers: layers,
-            guides: document.guides.isEmpty ? nil : document.guides), images: images, masks: masks,
+            guides: document.guides.isEmpty ? nil : document.guides, photo: document.photo?.isEmpty == false ? document.photo : nil), images: images, masks: masks,
             animations: animations)
     }
 
-    /// Called only after the entire package has successfully validated and loaded.
-    func installProject(_ snapshot: ProjectSnapshot, from url: URL) {
+    /// Called only after the entire package has successfully validated and loaded. `url` is nil for a recovered document
+    /// that has no file of its own.
+    func installProject(_ snapshot: ProjectSnapshot, from url: URL?) {
         clearGIFTimeline()
         collapsedGroupIDs = []
         isMaskSelected = false
@@ -40,7 +41,9 @@ extension EditorSession {
         let manifest = snapshot.manifest
         transformEdit = nil
         document = CanvasDocument(id: manifest.documentID, width: manifest.width, height: manifest.height,
-            layers: snapshot.documentLayers, resolution: manifest.resolution ?? 72, guides: manifest.guides ?? [])
+            layers: snapshot.documentLayers, resolution: manifest.resolution ?? 72, guides: manifest.guides ?? [],
+            // Pictures but no camera data: theirs had none, or an older build saved them. The next import isn't the first.
+            photo: manifest.photo ?? (manifest.layers.contains { $0.imageFile != nil } ? PhotoMetadata() : nil))
         activeLayerID = manifest.activeLayerID
         projectURL = url
         sourceImageURL = nil

@@ -313,3 +313,47 @@ done:
     free(value);
     return status;
 }
+
+void heal_hole(const uint8_t *coverage, uint8_t *hole, size_t width, size_t height, int grow) {
+    long w = (long)width, h = (long)height, reach = grow ? 1 : 0;
+    memset(hole, 0, width * height);
+    for (long y = 0; y < h; ++y) for (long x = 0; x < w; ++x) {
+        if (!coverage[y * w + x]) continue;
+        for (long ny = y - reach; ny <= y + reach; ++ny) for (long nx = x - reach; nx <= x + reach; ++nx)
+            if (ny >= 0 && ny < h && nx >= 0 && nx < w) hole[ny * w + nx] = 255;
+    }
+}
+
+void heal_through_layer(uint8_t *healed, const uint8_t *before, const uint8_t *black, const uint8_t *white,
+                        const uint8_t *under, size_t width, size_t height, size_t stride, float opacity) {
+    for (size_t y = 0; y < height; ++y) for (size_t x = 0; x < width; ++x) {
+        size_t at = y * stride + x * 4;
+        uint8_t *p = healed + at;
+        double want[4], share = 0;
+        for (int c = 0; c < 4; ++c) want[c] = (before ? before[at + c] + (p[c] - (double)before[at + c]) * opacity : p[c]) / 255.0;
+        // How much of the layer shows here, by the difference white makes instead of black.
+        for (int c = 0; c < 3; ++c) share += (white[at + c] - (double)black[at + c]) / 765.0;
+        // Nothing of it, or all of it over nothing: the layer simply is the picture.
+        if (share < 1 / 510.0 || (!before && share > 1 - 1 / 510.0)) share = 1;
+        double out[4];
+        if (!before) {
+            for (int c = 0; c < 3; ++c) out[c] = share == 1 ? want[c] : (want[c] - black[at + c] / 255.0) / share;
+            out[3] = 1;
+        } else {
+            // `cover`: how much of what lies under the layer it has to hide, the least that reaches both the picture's
+            // alpha and its color.
+            double below = under[at + 3] / 255.0, cover = want[3] >= 1 ? share : 0;
+            if (below < 1) cover = fmax(cover, (want[3] - below) / (1 - below));
+            for (int c = 0; c < 3; ++c) {
+                double u = under[at + c] / 255.0;
+                if (u > 0) cover = fmax(cover, (u - want[c]) / u);
+                if (u < 1) cover = fmax(cover, (want[c] - u) / (1 - u));
+            }
+            cover = fmin(share, fmax(0, cover));
+            out[3] = cover / share;
+            for (int c = 0; c < 3; ++c) out[c] = (want[c] - under[at + c] / 255.0 * (1 - cover)) / share;
+        }
+        p[3] = (uint8_t)lround(out[3] * 255);
+        for (int c = 0; c < 3; ++c) p[c] = (uint8_t)lround(fmin(p[3], fmax(0, out[c] * 255)));
+    }
+}

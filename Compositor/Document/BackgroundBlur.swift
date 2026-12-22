@@ -101,9 +101,11 @@ extension EditorSession {
     /// Blurs what's behind the person: a blurred copy of the photo above it and its retouch, behind a mask of the
     /// background, one undo step. `amount` is 0–100. `usesDepth` grades the mask by distance when the depth model is on
     /// hand or can be fetched; without it the whole background blurs alike. Run again, it replaces the blur — or, with
-    /// `rebuild` false, only its pixels, leaving its mask as it was painted.
+    /// `rebuild` false, only its pixels, leaving its mask as it was painted. `findPerson` finds the people's mask in the
+    /// photo's pixels.
     @discardableResult
-    func buildBackgroundBlur(amount: Double, usesDepth: Bool = true, rebuild: Bool = true) async -> Bool {
+    func buildBackgroundBlur(amount: Double, usesDepth: Bool = true, rebuild: Bool = true,
+                             findPerson: @escaping @Sendable (CGImage) throws -> CGImage? = { try PortraitLookMasks.person(in: $0) }) async -> Bool {
         guard canBuildPortraitRetouch, let document else {
             brushError = String(localized: "Finish what’s in progress, and open a photo, then try again.")
             return false
@@ -123,7 +125,7 @@ extension EditorSession {
         let wide = deep, sigma = BackgroundBlur.sigma(amount: amount, width: image.width, height: image.height)
         let made: Result<(pixels: CGImage, mask: MaskPlane)?, Error> = await Task.detached(priority: .userInitiated) {
             Result {
-                guard let person = try PortraitLookMasks.person(in: image) else { return nil }
+                guard let person = try findPerson(image) else { return nil }
                 // The mask at a working size: it is soft, and stretched over the photo loses nothing.
                 let factor = min(1, 2048 / CGFloat(max(image.width, image.height)))
                 let width = max(1, Int((CGFloat(image.width) * factor).rounded())), height = max(1, Int((CGFloat(image.height) * factor).rounded()))
@@ -150,33 +152,42 @@ extension EditorSession {
         }
         do {
             let names = PortraitRetouchNames.self
-            let asset = result.pixels.bitsPerComponent > 8 ? try DeepLayer.asset(result.pixels, name: names.backgroundBlur)
-                : ImportedImage(image: result.pixels, thumbnail: try PixelAdjust.thumbnail(of: result.pixels), name: names.backgroundBlur)
+            // Its settings are in its name, for the panel to show when the project is opened again.
+            let name = names.backgroundBlur(BackgroundBlurSettings(amount: amount, usesDepth: hasDepth)), made: UUID
+            let asset = result.pixels.bitsPerComponent > 8 ? try DeepLayer.asset(result.pixels, name: name)
+                : ImportedImage(image: result.pixels, thumbnail: try PixelAdjust.thumbnail(of: result.pixels), name: name)
             var layers = current.layers
             if !rebuild, let existing = backgroundBlurLayer, let index = layers.firstIndex(where: { $0.id == existing.id }) {
+                layers[index] = Self.settled(existing, on: photo, madeUnlinked: true)
                 layers[index].asset = asset
-                layers[index].transform = photo.transform
+                // One the person named keeps their name. The mask is the one it had, and so is how it goes by distance.
+                if let said = names.blurSettings(of: existing.name) {
+                    layers[index].name = names.backgroundBlur(BackgroundBlurSettings(amount: amount, usesDepth: said.usesDepth))
+                } else if existing.name == names.backgroundBlur { layers[index].name = name }
+                made = existing.id
             } else {
                 // The photo's last blur goes; one on the other side of a stamp is another photo's, and stays.
                 let old = layers.filter { !$0.isGroup && $0.name.hasPrefix(names.backgroundBlurMark) && $0.parentID == photo.parentID
                     && Self.retouch($0, isOf: photo, in: layers) }.map(\.id)
-                layers.removeAll { old.contains($0.id) }
+                layers = Self.taking(Set(old), outOf: layers)
                 let maskImage = try result.mask.image(width: result.mask.width, height: result.mask.height)
-                var layer = ImageLayer(id: UUID(), asset: asset, name: names.backgroundBlur, isVisible: true, transform: photo.transform,
+                var layer = ImageLayer(id: UUID(), asset: asset, name: name, isVisible: true, transform: photo.transform,
                                        opacity: 1, blendMode: .normal,
-                                       mask: LayerMask(asset: try LayerMask.asset(from: maskImage), placement: photo.transform, isLinked: false))
+                                       mask: LayerMask(asset: try LayerMask.asset(from: maskImage)))
                 layer.parentID = photo.parentID
                 // Over the photo and over what retouches it (the blur is of the photo, and only shows on the background),
                 // under the looks, which color the whole picture.
                 let index = Self.retouchInsertionIndex(in: layers, photo: photo, above: [names.frequencyMark, names.autoMark, names.makeupMark])
                 layers.insert(layer, at: index)
+                made = layer.id
             }
             guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
             finishOpacityEdit()
             beginEdit(String(localized: "Background Blur"))
-            self.document?.layers = layers
+            installRetouch(layers, selecting: photo.id)
             endEdit()
             BackgroundBlurReport.shared.usedDepth = hasDepth
+            RetouchSettingsMemory.shared.remember(BackgroundBlurSettings(amount: amount, usesDepth: usesDepth), for: made)
             return true
         } catch { brushError = error.localizedDescription; return false }
     }
@@ -189,9 +200,10 @@ extension EditorSession {
 
     /// Takes the background blur away.
     func removeBackgroundBlur() {
-        guard canEditLayers, let layer = backgroundBlurLayer else { return }
+        guard canEditLayers, let layer = backgroundBlurLayer, let document else { return }
+        let photo = retouchPhotoLayer?.id
         beginEdit(String(localized: "Remove Background Blur"))
-        document?.layers.removeAll { $0.id == layer.id }
+        installRetouch(Self.taking([layer.id], outOf: document.layers), selecting: photo)
         endEdit()
     }
 }
