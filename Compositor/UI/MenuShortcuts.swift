@@ -153,7 +153,7 @@ enum ShortcutMenu: String, CaseIterable {
         ] + LayerAlignment.allCases.map { command($0.shortcutTitle) } + LayerDistribution.allCases.map { command($0.shortcutTitle) } + [
             command("Delete Layer / Mask / Effect"),
         ]
-        case .adjustment: return (AdjustmentKind.imageAdjustments + AdjustmentKind.filters).map {
+        case .adjustment: return (AdjustmentKind.imageAdjustments + AdjustmentKind.filters + [.liquify]).map {
             command($0.shortcutTitle, shown: $0.rawValue, filter: AdjustmentKind.filters.contains($0) ? $0.filterKind : nil)
         }
         case .retouch: return [

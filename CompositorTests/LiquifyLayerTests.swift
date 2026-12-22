@@ -23,14 +23,14 @@ import Testing
 
     /// The liquify layer added over the photo, holding a face warp: as if its panel had been run.
     @discardableResult
-    static func addFaceLayer(_ session: EditorSession) throws -> UUID {
+    static func addFaceLayer(_ session: EditorSession, face: FaceLandmarks? = nil) throws -> UUID {
+        let face = face ?? FaceLiquifyTests.face()
         session.addAdjustment(.liquify)
         let id = try #require(session.activeLayerID)
         var adjustment = try #require(session.activeLayer?.adjustment)
         var settings = try #require(adjustment.liquifySettings)
-        // 600 × 720 is under the field's longest side: a cell to a pixel.
-        #expect(settings.columns == width && settings.rows == height)
-        settings.setFace(FaceWarp(faces: [FaceLiquifyTests.face()], adjustments: [faceSettings]))
+        let toCells = settings.placement(try #require(session.activeLayer).transform).inverted()
+        settings.setFace(FaceWarp(faces: [face.mapped { $0.applying(toCells) }], adjustments: [faceSettings]))
         adjustment.liquifySettings = settings
         session.updateAdjustment(id, value: adjustment)
         return id
@@ -41,10 +41,18 @@ import Testing
     }
 
     /// What Face-Aware Liquify makes of `image` with the same sliders.
-    static func filtered(_ image: CGImage) throws -> CGImage {
+    static func filtered(_ image: CGImage, face: FaceLandmarks? = nil) throws -> CGImage {
+        let face = face ?? FaceLiquifyTests.face()
         var settings = FaceLiquifySettings(faces: 1)
         settings.faces[0] = faceSettings
-        return try FaceLiquify.apply(settings, faces: [FaceLiquifyTests.face()], to: image)
+        return try FaceLiquify.apply(settings, faces: [face], to: image)
+    }
+
+    static func flatSession(_ image: CGImage) -> EditorSession {
+        let session = EditorSession()
+        session.createDocument(width: image.width, height: image.height)
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Photo"))
+        return session
     }
 
     /// The largest and the mean difference of any channel.
@@ -143,16 +151,21 @@ import Testing
         flat.insert(ImportedImage(image: filtered, thumbnail: filtered, name: "Photo"))
         let expected = try await ImageExporter.shared.render(PerspectiveCrop.crop(try #require(flat.projectSnapshot()), corners: corners)).image
         let result = try await ImageExporter.shared.render(PerspectiveCrop.crop(try #require(warped.projectSnapshot()), corners: corners)).image
-        let apart = try Self.difference(result, expected)
-        // Warped before the perspective on one side and after it on the other: the same picture, resampled once more.
-        #expect(apart.mean < 2, "mean \(apart.mean)")
+        let unwarped = try await ImageExporter.shared.render(PerspectiveCrop.crop(try #require(plain.projectSnapshot()), corners: corners)).image
+        let apart = try Self.difference(result, expected), dropped = try Self.difference(unwarped, expected)
+        // Warped before the perspective on one side and after it on the other: the same picture, resampled once more, and
+        // nothing like the one without the warp.
+        #expect(apart.mean < dropped.mean / 4, "mean \(apart.mean), without the warp \(dropped.mean)")
     }
 
     /// The canvas's GPU drawing of `session`, a document pixel to a pixel.
-    static func canvasBytes(_ session: EditorSession, _ renderer: GPUCanvasRenderer) throws -> [UInt8] {
+    static func canvasBytes(_ session: EditorSession, _ renderer: GPUCanvasRenderer, zoom: CGFloat = 1) throws -> [UInt8] {
+        let document = try #require(session.document)
+        let width = Int(CGFloat(document.width) * zoom), height = Int(CGFloat(document.height) * zoom)
+        let size = CGSize(width: width, height: height)
         session.viewport.resize(to: size, backingScale: 1, documentSize: nil)
         session.selectLayer(nil)
-        session.zoom(to: 1)
+        session.zoom(to: zoom)
         let canvas = CanvasView(session: session)
         canvas.frame = CGRect(origin: .zero, size: size)
         let frame = try #require(canvas.gpuFrame(size: size))
@@ -187,6 +200,38 @@ import Testing
         }
         let mean = Double(total) / Double(expected.count)
         #expect(mean < 0.2 && most <= 3, "most \(most), mean \(mean)")
+    }
+
+    static func apart(_ a: [UInt8], _ b: [UInt8]) -> (most: Int, mean: Double) {
+        var most = 0, total = 0
+        for (x, y) in zip(a, b) {
+            let apart = abs(Int(x) - Int(y))
+            most = max(most, apart)
+            total += apart
+        }
+        return (most, Double(total) / Double(max(1, a.count)))
+    }
+
+    /// Past 2048 on its long side the field is coarser than the picture: still the filter's picture.
+    @Test func aLargeCanvasWarpsAsTheFilterWouldThroughACoarserField() async throws {
+        let width = 3000, height = 3600
+        let photo = try FaceLiquifyTests.photo(width: width, height: height), face = FaceLiquifyTests.face().scaled(by: 5)
+        let warped = Self.flatSession(photo), filtered = try Self.filtered(photo, face: face)
+        try Self.addFaceLayer(warped, face: face)
+        let settings = try #require(warped.activeLayer?.adjustment?.liquifySettings)
+        #expect(settings.columns == 1707 && settings.rows == 2048)
+        let apartExport = try Self.difference(try await Self.export(warped), filtered)
+        let unwarped = try Self.difference(photo, filtered)
+        #expect(apartExport.mean < 0.3 && apartExport.mean < unwarped.mean / 10 && apartExport.most <= 8,
+                "most \(apartExport.most), mean \(apartExport.mean), without the warp \(unwarped.mean)")
+        // Zoomed out on the canvas, too.
+        guard let renderer = GPUCanvasRenderer.shared else { return }
+        let flat = Self.flatSession(filtered), plain = Self.flatSession(photo)
+        let expected = try Self.canvasBytes(flat, renderer, zoom: 0.25)
+        let shown = Self.apart(try Self.canvasBytes(warped, renderer, zoom: 0.25), expected)
+        let without = Self.apart(try Self.canvasBytes(plain, renderer, zoom: 0.25), expected)
+        #expect(shown.mean < 0.5 && shown.mean < without.mean / 5 && shown.most <= 16,
+                "most \(shown.most), mean \(shown.mean), without the warp \(without.mean)")
     }
 
     @Test func faceSlidersReopenFromTheLayerAndCancelRestoresThem() async throws {
@@ -249,8 +294,10 @@ import Testing
         // Faces first, then the body over them.
         let plain = try Self.photoSession()
         let expected = try BodyLiquify.apply(sliders, bodies: [body], to: try Self.filtered(try await Self.export(plain)))
-        let apart = try Self.difference(try await Self.export(session), expected)
-        #expect(apart.mean < 0.5, "most \(apart.most), mean \(apart.mean)")
+        let result = try await Self.export(session)
+        let apart = try Self.difference(result, expected)
+        let faceOnly = try Self.difference(try Self.filtered(try await Self.export(plain)), expected)
+        #expect(apart.mean < 0.5 && apart.mean < faceOnly.mean / 4, "most \(apart.most), mean \(apart.mean), face only \(faceOnly.mean)")
 
         session.beginFilter(.bodyLiquify)
         await session.beginAdjustmentEditing(id)
@@ -259,7 +306,7 @@ import Testing
         settings.bodyLiquify.waist = 20
         session.updateFilter(settings, preview: true)
         await session.commitFilter()
-        let result = try #require(session.activeLayer?.adjustment?.liquifySettings)
-        #expect(result.body?.adjustments.waist == 20 && result.face == adjustment.liquifySettings?.face)
+        let kept = try #require(session.activeLayer?.adjustment?.liquifySettings)
+        #expect(kept.body?.adjustments.waist == 20 && kept.face == adjustment.liquifySettings?.face)
     }
 }

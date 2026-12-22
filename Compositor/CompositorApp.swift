@@ -492,10 +492,13 @@ struct CompositorApp: App {
                         if !filterLayers.isEmpty {
                             Divider()
                             ForEach(filterLayers, id: \.self) { kind in
-                                Button(kind.title + (kind.isEditable ? "…" : "")) { session.addAdjustment(kind) }
+                                Button(kind.title + "…") { session.addAdjustment(kind) }
                                     .assignableShortcut(kind.shortcutTitle)
                             }
                         }
+                        Divider()
+                        Button(AdjustmentKind.liquify.title) { session.addAdjustment(.liquify) }
+                            .assignableShortcut(AdjustmentKind.liquify.shortcutTitle)
                     }.disabled(!session.canEditLayers || !session.hasDocument)
                     Button("Edit Adjustment…") {
                         session.adjustmentEditingID = session.activeLayerID

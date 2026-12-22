@@ -50,8 +50,8 @@ nonisolated final class LiquifyKernel: CIImageProcessorKernel {
     /// `image` (frame pixels) warped by a liquify layer: `mapping` takes the document into the frame, whose canvas is
     /// `document`'s size. Nil when it can't be done on the GPU.
     static func apply(_ settings: LiquifyLayerSettings?, to image: CIImage, mapping: CGAffineTransform, document: CGSize?) -> CIImage? {
-        guard let settings, let field = settings.drawn else { return image }
-        guard pipeline != nil, let texture = texture(of: field), !image.extent.isEmpty else { return nil }
+        guard let settings, let field = settings.drawn, !image.extent.isEmpty else { return image }
+        guard pipeline != nil, let texture = texture(of: field) else { return nil }
         let canvas = document ?? image.extent.applying(mapping.inverted()).size
         let page = CGRect(origin: .zero, size: canvas).applying(mapping)
         let cells = settings.placed(over: canvas).concatenating(mapping), toCell = cells.inverted()

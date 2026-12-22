@@ -81,7 +81,7 @@ nonisolated struct FaceWarp: Codable, Equatable, Sendable {
                 let lines = [face.leftEye, face.rightEye, face.leftBrow, face.rightBrow, face.nose, face.outerLips, face.contour, face.innerLips]
                 let points = lines.flatMap { $0 } + [face.leftPupil, face.rightPupil].compactMap { $0 }
                     + [face.bounds.origin, CGPoint(x: face.bounds.width, y: face.bounds.height)]
-                return face.yaw.isFinite && lines.allSatisfy { $0.count <= 1000 } && points.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+                return face.yaw.isFinite && lines.allSatisfy { $0.count <= 1000 } && points.allSatisfy(LiquifyLayerSettings.isPlausible)
             }
     }
 }
@@ -95,7 +95,7 @@ nonisolated struct BodyWarp: Codable, Equatable, Sendable {
 
     var isValid: Bool {
         bodies.count <= 100 && adjustments == adjustments.normalized && bodies.allSatisfy {
-            (0...1).contains($0.share) && $0.joints.values.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+            (0...1).contains($0.share) && $0.joints.values.allSatisfy(LiquifyLayerSettings.isPlausible)
         }
     }
 }
@@ -145,6 +145,9 @@ nonisolated struct LiquifyLayerSettings: Codable, Equatable, Sendable {
         a.columns == b.columns && a.rows == b.rows && a.fieldFile == b.fieldFile && a.face == b.face && a.body == b.body
             && a.brush === b.brush && a.placement == b.placement
     }
+
+    /// A point a face or body could be at: what's read from a file is made into pushes only when all of it is.
+    static func isPlausible(_ point: CGPoint) -> Bool { abs(point.x) <= 1_000_000 && abs(point.y) <= 1_000_000 }
 
     var isValid: Bool {
         (1...Self.maxSide).contains(columns) && (1...Self.maxSide).contains(rows)

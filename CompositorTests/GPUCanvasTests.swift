@@ -563,6 +563,40 @@ import Testing
         #expect(difference.mean < 1.5 && difference.over < 0.01, "\(kind.rawValue): mean \(difference.mean), over 12 levels \(difference.over * 100)%")
     }
 
+    /// A liquify layer warps what's under it alike on both canvases, through its mask, zoomed out.
+    @Test(arguments: [1.0, 2.0 / 3.0])
+    func matchesALiquifyLayer(zoom: CGFloat) throws {
+        guard GPUCanvasRenderer.shared != nil else { return }
+        let session = EditorSession()
+        session.viewport.resize(to: CGSize(width: 600, height: 500), backingScale: 1, documentSize: nil)
+        session.createDocument(width: 600, height: 500)
+        let image = try pattern(600, 500, seed: 3)
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Photo"))
+        var settings = LiquifyLayerSettings(canvas: CGSize(width: 600, height: 500))
+        var moves = [Float](repeating: 0, count: 600 * 500 * 2)
+        for y in 0..<500 { for x in 0..<600 {
+            // Pushed in toward the middle, most at it.
+            let dx = Double(x) - 300, dy = Double(y) - 250, near = max(0, 1 - (dx * dx + dy * dy) / (200 * 200))
+            moves[(y * 600 + x) * 2] = Float(60 * near * near)
+        } }
+        settings.setBrush(LiquifyField(columns: 600, rows: 500, values: moves))
+        var layer = ImageLayer(name: "Liquify", blankSize: CGSize(width: 600, height: 500))
+        layer.adjustment = LayerAdjustment(kind: .liquify)
+        layer.adjustment!.liquifySettings = settings
+        layer.mask = LayerMask(asset: try LayerMask.asset(from: gradientMask(600, 500)))
+        session.document!.layers.append(layer)
+        session.selectLayer(nil)
+        session.zoom(to: zoom)
+        // Zoomed out, the two canvases shrink noisy pixels differently with no warp at all: the warp adds nothing to that.
+        let last = session.document!.layers.count - 1
+        session.document!.layers[last].isVisible = false
+        let plain = try compare(session, name: "liquify-plain-\(Int(zoom * 100))", width: 600, height: 500, backingScale: 1)
+        session.document!.layers[last].isVisible = true
+        let difference = try compare(session, name: "liquify-\(Int(zoom * 100))", width: 600, height: 500, backingScale: 1)
+        #expect(difference.mean < plain.mean + 0.2 && difference.over < plain.over + 0.005,
+                "mean \(difference.mean), over 12 levels \(difference.over * 100)%, without the warp \(plain.mean), \(plain.over * 100)%")
+    }
+
     /// Noise and Grain belong to the document on both canvases, wherever it sits in the view and however it's zoomed.
     @Test(arguments: [AdjustmentKind.addNoise, .grain])
     func patternsStayWithTheDocument(kind: AdjustmentKind) throws {

@@ -154,8 +154,9 @@ void warp_grid_compose(float *combined, const float *brush, int columns, int row
                 px -= dx;
                 py -= dy;
             }
-            combined[index] = px - cx;
-            combined[index + 1] = py - cy;
+            float mx = px - cx, my = py - cy;
+            combined[index] = isfinite(mx) ? mx : 0;
+            combined[index + 1] = isfinite(my) ? my : 0;
         }
     });
 }
