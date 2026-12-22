@@ -15,6 +15,9 @@ nonisolated final class LiveMaskRenderer {
     private var stackModes: [UUID: LayerBlendMode] = [:]
     private var blendMode: (UUID) -> LayerBlendMode = { _ in .normal }
     var adjustment: (UUID) -> LayerAdjustment? = { _ in nil }
+    /// What an adjustment makes of an image showing `region` of the document, when that's in progress elsewhere (a brush
+    /// stroke on a liquify layer); nil, the adjustment is worked out from the image.
+    var inProgress: (UUID, CGImage, CGRect) -> CGImage? = { _, _, _ in nil }
     var adjustmentOpacity: (UUID) -> Double = { _ in 1 }
     var adjustmentClip: (UUID, CGContext) -> Void = { _, _ in }
     /// Where `adjustmentClip` lets an adjustment through, in `bounds`' space, when that's known: a color adjustment is
@@ -74,9 +77,14 @@ nonisolated final class LiveMaskRenderer {
         // by a pattern that stays with it.
         origin.x += Int((bounds.minX * resolution).rounded())
         origin.y += Int((bounds.minY * resolution).rounded())
-        guard var adjusted = try? deep ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument,
-                                                                  origin: origin)
-                                       : settings.apply(original, region: region, scale: scale, document: adjustmentDocument) else { return }
+        // The part of the document `original` shows, when it was cut from the whole.
+        let shown = part == nil ? region : CGRect(x: region.minX + (target.minX - bounds.minX) * region.width / bounds.width,
+                                                  y: region.minY + (target.minY - bounds.minY) * region.height / bounds.height,
+                                                  width: target.width * region.width / bounds.width,
+                                                  height: target.height * region.height / bounds.height)
+        guard var adjusted = try? inProgress(id, original, shown) ?? (deep
+            ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument, origin: origin)
+            : settings.apply(original, region: region, scale: scale, document: adjustmentDocument)) else { return }
         // In a blend mode the adjustment blends at 8 bits.
         if blendMode(id) != .normal {
             // Blend colors at full coverage, then restore the original alpha.

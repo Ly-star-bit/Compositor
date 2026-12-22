@@ -2740,3 +2740,7 @@
 "Edit Liquify Adjustment" = "编辑液化调整";
 "No face found under this layer. The faces in the picture below should be large enough to see clearly, and not turned far away." = "这个图层下面没有找到人脸。下方画面里的脸需要足够大、清晰，且没有大幅侧转。";
 "No body found under this layer. The person in the picture below should show at least their shoulders or hips clearly." = "这个图层下面没有找到人体。下方画面里的人至少要清楚露出肩部或胯部。";
+"Smudge and Blur work on a layer’s pixels. On a liquify layer, choose Liquify." = "涂抹和模糊作用在图层像素上。在液化图层上请选择“液化”。";
+"Select just the liquify layer, shown, with something selected if there’s a selection." = "请只选中液化图层并让它可见；如果有选区，选区里要有内容。";
+"A clipped liquify layer can’t be brushed. Release its clipping mask first." = "剪切蒙版中的液化图层不能用画笔。请先释放剪切蒙版。";
+"Brushing a liquify layer needs the graphics processor, which isn’t available." = "在液化图层上用画笔需要图形处理器，当前不可用。";

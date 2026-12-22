@@ -306,6 +306,15 @@ final class WarpStroke {
         if gpu != nil { unread = unread.map { $0.union(dab) } ?? dab }
     }
 
+    /// A liquify layer's earlier brush moves taken into the working copy, which then shows them. `toCell` and `fromCell`
+    /// as `MetalWarp.load` takes them.
+    func load(_ field: LiquifyField, toCell: [Double], fromCell: [Double]) -> Bool {
+        guard let gpu, gpu.load(field, toCell: toCell, fromCell: fromCell) else { return false }
+        unread = CGRect(x: 0, y: 0, width: width, height: height)
+        cpuImage = nil
+        return true
+    }
+
     /// Sends the dabs and has `image` made afresh.
     private func refresh() {
         if let gpu {
@@ -425,6 +434,8 @@ final class WarpStroke {
 
 extension EditorSession {
     func beginWarp(at point: CGPoint, pressure: CGFloat? = nil) {
+        // A liquify layer takes the Liquify brush itself: it moves the picture under it.
+        if activeLayer?.isLiquifyLayer == true, !isMaskSelected { return beginLiquifyLayerStroke(at: point, pressure: pressure) }
         guard canPaint, !isMaskSelected, let active = activeLayer, let document else {
             brushError = isMaskSelected ? String(localized: "Smudge and Liquify work on a layer's pixels, not its mask.") : paintRefusal
             return
@@ -456,24 +467,28 @@ extension EditorSession {
                                                 warp: stroke.gpu, layerImage: layer.asset?.image)
                 if earlierMask != nil { liquifySession?.refreshOverlays(mesh: showsLiquifyMesh) }
             }
-            stroke.append(point, pressure: pressure)
-            warpStroke = stroke
-            lastBrushPoint = (point, layer.id, false)
-            brushRevision += 1
-            if stroke.isRadial {
-                // Twirl, Bloat and Pucker go on while the button is held, as Photoshop's do, even with the pointer still.
-                let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self, weak stroke] timer in
-                    MainActor.assumeIsolated {
-                        guard let self, let stroke, self.warpStroke === stroke else { timer.invalidate(); return }
-                        stroke.hold()
-                        self.refreshLiquifyOverlaysDuringStroke()
-                        self.brushRevision += 1
-                    }
-                }
-                RunLoop.main.add(timer, forMode: .common)
-                stroke.holdTimer = timer
-            }
+            start(stroke, at: point, pressure: pressure, on: layer.id)
         } catch { brushError = error.localizedDescription }
+    }
+
+    /// The first dab of a stroke made ready, and the ones it goes on making while the button is held.
+    func start(_ stroke: WarpStroke, at point: CGPoint, pressure: CGFloat?, on id: UUID) {
+        stroke.append(point, pressure: pressure)
+        warpStroke = stroke
+        lastBrushPoint = (point, id, false)
+        brushRevision += 1
+        guard stroke.isRadial else { return }
+        // Twirl, Bloat and Pucker go on while the button is held, as Photoshop's do, even with the pointer still.
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self, weak stroke] timer in
+            MainActor.assumeIsolated {
+                guard let self, let stroke, self.warpStroke === stroke else { timer.invalidate(); return }
+                stroke.hold()
+                self.refreshLiquifyOverlaysDuringStroke()
+                self.brushRevision += 1
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        stroke.holdTimer = timer
     }
 
     /// Puts the finished Smudge or Liquify result into the layer's pixels, as one undo step: copied in over the area
@@ -490,6 +505,7 @@ extension EditorSession {
         defer { if warp.liquify.paintsFreeze || showsLiquifyMesh { session?.refreshOverlays(mesh: showsLiquifyMesh) } }
         // The freeze mask's brushes change nothing in the layer.
         guard !warp.liquify.paintsFreeze || warp.mode != .liquify else { return }
+        if warp.layer.isLiquifyLayer { return finishLiquifyLayerStroke(warp) }
         guard let touched = warp.touched, let result = warp.image,
               let current = document?.layers.first(where: { $0.id == warp.layer.id }),
               pixelEditTargetMatches(current, original: warp.layer) else {

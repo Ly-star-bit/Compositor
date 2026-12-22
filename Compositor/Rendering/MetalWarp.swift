@@ -99,7 +99,16 @@ import Metal
         return renderer.device.makeTexture(descriptor: descriptor)
     }
 
-    private func dispatch(_ name: String, _ dab: Dab, textures: [MTLTexture], threads: Int, area: SIMD4<Int32>? = nil) {
+    /// A liquify layer's field over the canvas, for `warp_load`.
+    private struct Grid {
+        var toCell: SIMD4<Float>
+        var toCellOffset: SIMD2<Float>
+        var cells: SIMD2<Float>
+        var fromCell: SIMD4<Float>
+    }
+
+    private func dispatch(_ name: String, _ dab: Dab, textures: [MTLTexture], threads: Int, area: SIMD4<Int32>? = nil,
+                          grid: Grid? = nil) {
         guard let pipeline = Self.pipelines?[name] else { return }
         var dab = dab
         dab.steps = steps
@@ -114,6 +123,7 @@ import Metal
         for (index, texture) in textures.enumerated() { encoder.setTexture(texture, index: index) }
         encoder.setBytes(&dab, length: MemoryLayout<Dab>.stride, index: 0)
         if var area { encoder.setBytes(&area, length: MemoryLayout<SIMD4<Int32>>.stride, index: 1) }
+        if var grid { encoder.setBytes(&grid, length: MemoryLayout<Grid>.stride, index: 1) }
         let group = MTLSize(width: 16, height: 16, depth: 1)
         encoder.dispatchThreadgroups(MTLSize(width: (threads + 15) / 16, height: (threads + 15) / 16, depth: 1),
                                      threadsPerThreadgroup: group)
@@ -244,6 +254,50 @@ import Metal
         dispatch("warp_copy", whole, textures: [original, texture], threads: max(width, height))
         dispatch("warp_clear", whole, textures: [offsets], threads: max(width, height))
         commit()
+    }
+
+    /// A liquify layer's brush moves taken up as the offsets, and the working copy drawn through them: a later stroke goes
+    /// on from what the earlier ones did. `toCell` (a, b, c, d, tx, ty) takes a point of the canvas to the field's cells,
+    /// `fromCell` (a, b, c, d) a move in cells to one in pixels. False when there's no room for it on the GPU.
+    func load(_ field: LiquifyField, toCell: [Double], fromCell: [Double]) -> Bool {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Float, width: field.columns,
+                                                                  height: field.rows, mipmapped: false)
+        descriptor.usage = .shaderRead
+        descriptor.storageMode = .shared
+        guard let (original, offsets, _) = offsetTextures(side: 1), let grid = renderer.device.makeTexture(descriptor: descriptor)
+        else { return false }
+        field.values.withUnsafeBytes {
+            grid.replace(region: MTLRegionMake2D(0, 0, field.columns, field.rows), mipmapLevel: 0,
+                         withBytes: $0.baseAddress!, bytesPerRow: field.columns * MemoryLayout<SIMD2<Float>>.stride)
+        }
+        let to = toCell.map { Float($0) }, from = fromCell.map { Float($0) }
+        dispatch("warp_load", Dab(center: .zero, radius: 0, size: SIMD2(Int32(width), Int32(height)), origin: .zero,
+                                  area: SIMD2(Int32(width), Int32(height)), inverseRadius: 0, hardness: 0, keep: 0, move: .zero),
+                 textures: [grid, original, offsets, texture], threads: max(width, height),
+                 grid: Grid(toCell: SIMD4(to[0], to[1], to[2], to[3]), toCellOffset: SIMD2(to[4], to[5]),
+                            cells: SIMD2(Float(field.columns), Float(field.rows)), fromCell: SIMD4(from[0], from[1], from[2], from[3])))
+        commit()
+        return true
+    }
+
+    /// The offsets in `area` (whole pixels within the canvas, rows top-down), two floats a pixel, once every dab has run.
+    func offsets(in area: CGRect) -> [Float]? {
+        let width = Int(area.width), height = Int(area.height)
+        guard width > 0, height > 0 else { return nil }
+        guard let offsets else { return [Float](repeating: 0, count: width * height * 2) }
+        commit()
+        let rowBytes = width * MemoryLayout<SIMD2<Float>>.stride
+        guard let buffer = renderer.device.makeBuffer(length: rowBytes * height, options: .storageModeShared),
+              let command = renderer.queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder() else { return nil }
+        blit.copy(from: offsets, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: Int(area.minX), y: Int(area.minY), z: 0),
+                  sourceSize: MTLSize(width: width, height: height, depth: 1), to: buffer, destinationOffset: 0,
+                  destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * height)
+        blit.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else { return nil }
+        let floats = buffer.contents().bindMemory(to: Float.self, capacity: width * height * 2)
+        return Array(UnsafeBufferPointer(start: floats, count: width * height * 2))
     }
 
     /// How many mesh points lie along `length` pixels, one every `step`: the last pixel has one too where the steps stop
@@ -388,7 +442,7 @@ import Metal
         else { return nil }
         var result: [String: MTLComputePipelineState] = [:]
         for name in ["warp_pick_up", "warp_smudge", "warp_copy", "warp_clear", "warp_push", "warp_radial", "warp_reconstruct",
-                     "warp_smooth", "warp_freeze", "warp_sample"] {
+                     "warp_smooth", "warp_freeze", "warp_sample", "warp_load"] {
             guard let function = library.makeFunction(name: name),
                   let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
             result[name] = pipeline
@@ -498,6 +552,32 @@ import Metal
         float2 o01 = before.read(uint2(ix, iy + 1)).xy, o11 = before.read(uint2(ix + 1, iy + 1)).xy;
         float2 moved = mix(mix(o00, o10, fx), mix(o01, o11, fx), fy) - move;
         redraw(p, moved, offsets, original, canvas, d);
+    }
+
+    struct Grid { float4 toCell; float2 toCellOffset; float2 cells; float4 fromCell; };
+
+    // Every pixel's offset from a liquify layer's field, and the pixel drawn through it (`LiquifyKernel`).
+    kernel void warp_load(texture2d<float, access::read> field [[texture(0)]],
+                          texture2d<float, access::read> original [[texture(1)]],
+                          texture2d<float, access::write> offsets [[texture(2)]],
+                          texture2d<float, access::write> canvas [[texture(3)]],
+                          constant Dab &d [[buffer(0)]], constant Grid &g [[buffer(1)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+        if (int(gid.x) >= d.size.x || int(gid.y) >= d.size.y) return;
+        float2 at = float2(gid) + 0.5;
+        float2 cell = float2(g.toCell.x * at.x + g.toCell.z * at.y, g.toCell.y * at.x + g.toCell.w * at.y) + g.toCellOffset;
+        float2 moved = float2(0.0f);
+        if (all(cell >= 0.0f) && all(cell <= g.cells)) {
+            float2 size = float2(field.get_width(), field.get_height());
+            float2 q = clamp(cell - 0.5f, float2(0.0f), size - 1.0f);
+            uint2 a = uint2(min(floor(q), max(size - 2.0f, float2(0.0f))));
+            uint2 b = min(a + 1, uint2(size) - 1);
+            float2 f = q - float2(a);
+            float2 move = mix(mix(field.read(a).xy, field.read(uint2(b.x, a.y)).xy, f.x),
+                              mix(field.read(uint2(a.x, b.y)).xy, field.read(b).xy, f.x), f.y);
+            moved = float2(g.fromCell.x * move.x + g.fromCell.z * move.y, g.fromCell.y * move.x + g.fromCell.w * move.y);
+        }
+        redraw(int2(gid), moved, offsets, original, canvas, d);
     }
 
     // Forward warp: what's under the brush moves with it, most at its center, fading to none at its rim.

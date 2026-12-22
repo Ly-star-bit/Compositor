@@ -1358,6 +1358,16 @@ final class CanvasView: NSView {
             guard let self, let layer = byID[id] else { return nil }
             return layer.adjustment?.placed(by: self.session.displayedTransform(for: layer))
         }
+        // A brush stroke on a liquify layer shows its working copy, the whole canvas, in place of the layer's warp.
+        live.inProgress = { [weak self] id, image, region in
+            guard let warp = self?.session.warpStroke, warp.layer.id == id, region.width > 0, region.height > 0,
+                  let working = warp.image,
+                  let context = try? BrushRaster.context(width: image.width, height: image.height, mask: false) else { return nil }
+            context.scaleBy(x: CGFloat(image.width) / region.width, y: CGFloat(image.height) / region.height)
+            context.translateBy(x: -region.minX, y: -region.minY)
+            BrushRaster.draw(working, in: CGRect(origin: .zero, size: document.size), mask: false, context: context)
+            return context.makeImage()
+        }
         live.adjustmentOpacity = { byID[$0]?.effectiveOpacity(in: byID) ?? 1 }
         // Adjustments run on the surface's pixels, one per screen pixel (see AdjustmentSurface).
         live.adjustmentScale = scale * LayerRenderer.deviceScale(of: context)
@@ -4059,7 +4069,12 @@ extension CanvasView {
         // An adjustment re-colors what's under it, through its own mask and its folders' masks, at its opacity.
         func adjusted(_ below: CIImage, by layer: ImageLayer, adjustment: LayerAdjustment, folders: Bool) -> CIImage? {
             var changed: CIImage
-            if folders, Self.keptExactly.contains(adjustment.kind), let exact = exactAdjustments[layer.id], exact.key == exactLatest[layer.id],
+            if let warp = session.warpStroke, warp.layer.id == layer.id, let working = warp.gpu?.image {
+                // A brush stroke on a liquify layer: its working copy, the whole canvas, in place of the layer's warp.
+                guard let placed = placement.place(live: working, width: warp.width, height: warp.height,
+                                                   transform: LayerTransform(origin: .zero, size: document.size)) else { return nil }
+                changed = placed
+            } else if folders, Self.keptExactly.contains(adjustment.kind), let exact = exactAdjustments[layer.id], exact.key == exactLatest[layer.id],
                let placed = placement.place(exact.image, transform: LayerTransform(origin: .zero, size: document.size)) {
                 changed = placed
             } else {
@@ -4154,7 +4169,7 @@ extension CanvasView {
         }
         // An adjustment layer as it's drawn: its settings, its own mask, opacity and blend mode.
         func adjustmentPrint(_ layer: ImageLayer, _ adjustment: LayerAdjustment) -> String {
-            if liveMaskEdit(for: layer.id) != nil { return transient() }
+            if liveMaskEdit(for: layer.id) != nil || session.warpStroke?.layer.id == layer.id { return transient() }
             let mask = layer.mask.map { "\(ObjectIdentifier($0.asset.image)) \($0.isEnabled)" } ?? "unmasked"
             // Shaped by a transform of its group, the mask is made for that draft and those corners.
             let moved = session.transformEdit?.group?.originals[layer.id] == nil ? "" : "\(session.transformEdit!.draft) \(session.transformEdit!.corners ?? []) "

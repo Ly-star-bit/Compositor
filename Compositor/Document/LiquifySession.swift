@@ -23,6 +23,11 @@ import AppKit
     var layerImage: CGImage?
     /// Everywhere the session's strokes have reached, in document points.
     var touched: CGRect?
+    /// A liquify layer's session: the brush moves its offsets stand for, the face and body warps the layer held, and what
+    /// lay under the layer; `original` is that picture as those warps leave it. Any of them changed, the session is over.
+    var field: LiquifyField?
+    var warps: (face: FaceWarp?, body: BodyWarp?) = (nil, nil)
+    var under: ProjectSnapshot?
     /// The freeze mask in red, to draw over the canvas over `frozenOverlayRect` (document points), at most about 1600
     /// pixels across; nil with nothing frozen.
     private(set) var frozenOverlay: CGImage?
@@ -42,6 +47,7 @@ import AppKit
     /// Still the session for `layer`: the same layer, where it was, holding what the last stroke left.
     func continues(_ layer: ImageLayer, transform: LayerTransform, canvas: CGSize) -> Bool {
         !released && placed(layer, transform: transform, canvas: canvas) && layer.asset?.image === layerImage
+            && layer.adjustment?.liquifySettings?.brush === field
     }
 
     /// The same layer, where it was, on a canvas the same size: its freeze mask still fits, whatever its pixels.
@@ -143,9 +149,11 @@ extension EditorSession {
 
     /// Liquify › Restore All: everything the session has moved, back as it was, as one step to undo.
     var canRestoreLiquify: Bool {
-        canPaint && brushStroke == nil && warpStroke == nil && currentLiquifySession?.touched != nil
+        if activeLayer?.isLiquifyLayer == true, !isMaskSelected { return canRestoreLiquifyLayer }
+        return canPaint && brushStroke == nil && warpStroke == nil && currentLiquifySession?.touched != nil
     }
     func restoreLiquify() {
+        if activeLayer?.isLiquifyLayer == true, !isMaskSelected { return restoreLiquifyLayer() }
         guard canRestoreLiquify, let session = currentLiquifySession, let touched = session.touched,
               let current = document?.layers.first(where: { $0.id == session.layerID }) else { return }
         do {
