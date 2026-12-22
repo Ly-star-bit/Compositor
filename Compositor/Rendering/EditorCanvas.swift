@@ -15,6 +15,7 @@ struct EditorCanvas: NSViewRepresentable {
         _ = session.document?.guides
         _ = session.moviePreview
         _ = session.filterEdit?.relightLamp // and the marker of the lamp Lighting Effects' panel has chosen
+        _ = session.cameraRawCompare // and Camera Raw's before and after
         view.synchronizeDisplay()
         view.window?.isDocumentEdited = session.isModified
     }
@@ -27,6 +28,11 @@ final class CanvasView: NSView {
     /// Each adjustment layer's last result on the GPU canvas, with what it was made from: reused while nothing under it
     /// or about it has changed — painting above it, a redraw that changes nothing — rather than computed again.
     private var adjustmentCache: [UUID: (key: [String], image: CIImage)] = [:]
+    /// The same for Camera Raw's before side, whose layers are drawn on the same frame from other pixels, and its layers'
+    /// effects.
+    private var beforeAdjustments: [UUID: (key: [String], image: CIImage)] = [:]
+    private var beforeEffects = EffectsPreviewCache()
+    private var beforePictures = CameraRawPictures()
     /// Off, each adjustment is computed every frame, as before the cache: for comparing the two.
     var cachesAdjustments = true
     /// A Reduce Noise or Lens Effects layer's picture: what's under it, worked on at the document's own pixels by the
@@ -40,8 +46,8 @@ final class CanvasView: NSView {
     private var exactMaking: [UUID: (key: [String], number: Int, task: Task<Void, Never>)] = [:]
     private var exactLast: Task<Void, Never>?
     private var exactCount = 0
-    /// Whether every Reduce Noise and Lens Effects layer on the last frame has its picture made for what it showed.
-    var adjustmentsSettled: Bool { exactLatest.allSatisfy { exactAdjustments[$0.key]?.key == $0.value } }
+    /// Whether every Reduce Noise, Lens Effects and Camera Raw layer on the last frame has its picture made for what it showed.
+    var adjustmentsSettled: Bool { exactLatest.allSatisfy { exactAdjustments[$0.key]?.key == $0.value } && session.cameraRawPictures.isSettled && beforePictures.isSettled }
     /// The adjustments too slow to work out every frame, which `exactAdjustments` keeps instead.
     private static let keptExactly: Set<AdjustmentKind> = [.reduceNoise, .lensEffects]
     /// The effects rendered for the text being edited, and what they were rendered from.
@@ -106,6 +112,12 @@ final class CanvasView: NSView {
     private var guideDragging = false {
         didSet { if !guideDragging { releaseDragCursor() } }
     }
+    /// Camera Raw's divider between before and after being dragged, and how far off its line the drag began.
+    private var dividerDrag: CGVector? {
+        didSet { if dividerDrag == nil { releaseDragCursor() } }
+    }
+    /// The pointer is over that divider, and its cursor up.
+    private var overDivider = false
     private let transformOverlay: TransformOverlay
     private var displayedState: DisplayState?
     private var displayedTool: NavigationTool?
@@ -117,7 +129,7 @@ final class CanvasView: NSView {
         palettePicking || (session.colorPicker != nil && !session.pickingForDialog) || session.hueSampleMode != nil || session.levels?.sampleMode != nil
             || session.colorRange != nil
             || session.filterEdit?.samplesWhiteBalance == true || session.filterEdit?.samplesPointColor == true
-            || session.filterEdit?.samplesDefringe == true
+            || session.filterEdit?.samplesDefringe == true || session.cameraRawMaskEdit?.samplesColor == true
             || session.filterEdit?.drawingCameraRawGeometryGuide == true
     }
     /// Whether a click on the canvas places something of the open filter's (Volumetric Light's light, RGB Split's
@@ -129,6 +141,7 @@ final class CanvasView: NSView {
         case .volumetricLight, .relight: return session.colorPicker == nil
         case .rgbSplit: return edit.settings.rgbSplitRadial
         case .progressiveBlur: return true
+        case .cameraRaw: return session.drawsCameraRawMask
         default: return false
         }
     }
@@ -663,6 +676,8 @@ final class CanvasView: NSView {
         /// The mask shown by itself, which may be one the composite doesn't draw (disabled, or a folder's).
         let mesh: WarpMesh?
         let maskAlone: ObjectIdentifier?
+        /// Camera Raw's before and after, while its panel is open.
+        let compare: CameraRawCompare?
     }
 
     @discardableResult
@@ -696,19 +711,26 @@ final class CanvasView: NSView {
                 DisplayState.FolderMask(id: $0.id, maskID: $0.mask?.enabledImage.map { ObjectIdentifier($0) },
                                         transform: session.displayedTransform(for: $0))
             }, textStyle: session.textDraft?.style, textTransform: session.textDraft == nil ? nil : inlineTextEditor?.shownTransform,
-            mesh: session.transformEdit?.mesh, maskAlone: session.maskAloneLayer?.mask.map { ObjectIdentifier($0.asset.image) })
+            mesh: session.transformEdit?.mesh, maskAlone: session.maskAloneLayer?.mask.map { ObjectIdentifier($0.asset.image) },
+            compare: session.cameraRawCompare)
         var changed = false
         if displayedState != state {
             if let previous = displayedState, previous.documentID == state.documentID,
                previous.size == state.size, previous.viewport == state.viewport,
                previous.renderBounds == state.renderBounds, previous.layers == state.layers,
-               previous.folderMasks == state.folderMasks,
+               previous.folderMasks == state.folderMasks, previous.compare == state.compare,
                let stroke = session.brushStroke, let document,
                let dirty = stroke.dirtyDocumentRect {
                 let origin = session.viewport.viewPoint(from: dirty.origin, documentSize: document.size)
                 let scale = session.viewport.pointsPerPixel
                 setNeedsDisplay(CGRect(origin: origin, size: CGSize(width: dirty.width * scale, height: dirty.height * scale)).insetBy(dx: -2, dy: -2))
             } else { needsDisplay = true }
+            if displayedState?.compare != state.compare || (state.compare != nil && displayedState?.viewport != state.viewport) {
+                if state.compare == nil { beforeAdjustments = [:]; beforeEffects = EffectsPreviewCache(); beforePictures.clear() }
+                // Its divider has a cursor of its own, wherever it now is.
+                updateTrackingAreas()
+                window?.invalidateCursorRects(for: self)
+            }
             displayedState = state
             changed = true
         }
@@ -1067,20 +1089,56 @@ final class CanvasView: NSView {
                 }
             }
         }
-        if session.viewport.zoom >= Self.crispZoom, !visible.isNull, !visible.isEmpty {
-            drawDocumentPixels(covering: visible, clippedTo: pixels, document: document, in: context)
+        func drawPicture(_ document: CanvasDocument, _ visible: CGRect) {
+            if session.viewport.zoom >= Self.crispZoom, !visible.isNull, !visible.isEmpty {
+                drawDocumentPixels(covering: visible, clippedTo: pixels, document: document, in: context)
+            } else {
+                // Draw native-resolution assets into the same document/view mapping as navigation.
+                // The AppKit view is flipped; flip each image locally so its top stays at the top.
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+                drawLayers(document, scale: session.viewport.pointsPerPixel,
+                           center: { self.session.viewport.viewPoint(from: $0, documentSize: document.size) }, in: context)
+                context.endTransparencyLayer()
+            }
+        }
+        if let compare = session.cameraRawCompare, let area = session.cameraRawCompareArea {
+            for part in compare.parts(of: bounds, in: area) where part.rect.intersects(visible) {
+                context.saveGState()
+                context.clip(to: part.rect)
+                if part.isBefore { drawingBefore(document) { drawPicture($0, visible.intersection(part.rect)) } }
+                else { drawPicture(document, visible.intersection(part.rect)) }
+                context.restoreGState()
+            }
         } else {
-            // Draw native-resolution assets into the same document/view mapping as navigation.
-            // The AppKit view is flipped; flip each image locally so its top stays at the top.
-            context.beginTransparencyLayer(auxiliaryInfo: nil)
-            drawLayers(document, scale: session.viewport.pointsPerPixel,
-                       center: { self.session.viewport.viewPoint(from: $0, documentSize: document.size) }, in: context)
-            context.endTransparencyLayer()
+            drawPicture(document, visible)
         }
         context.restoreGState()
         context.setStrokeColor(NSColor.white.withAlphaComponent(0.13).cgColor)
         context.setLineWidth(1 / session.viewport.backingScale)
         context.stroke(rect)
+    }
+
+    /// `draw` with the document as it was before Camera Raw, for the before side of its comparison: without the filter's
+    /// preview or, for a Camera Raw layer, without that layer. What the canvas keeps from frame to frame is kept apart for
+    /// it, or the two sides would undo each other's on every frame.
+    private func drawingBefore<Result>(_ document: CanvasDocument, _ draw: (CanvasDocument) -> Result) -> Result {
+        guard let edit = session.filterEdit else { return draw(document) }
+        var before = document
+        beforePictures.without = session.editsCameraRawLayer ? session.adjustmentEditingID : nil
+        if let id = beforePictures.without { before.compareHidden.insert(id) }
+        let latest = exactLatest
+        edit.drawsBefore = true
+        swap(&session.effectsPreviews, &beforeEffects)
+        swap(&adjustmentCache, &beforeAdjustments)
+        swap(&session.cameraRawPictures, &beforePictures)
+        defer {
+            edit.drawsBefore = false
+            swap(&session.effectsPreviews, &beforeEffects)
+            swap(&adjustmentCache, &beforeAdjustments)
+            swap(&session.cameraRawPictures, &beforePictures)
+            exactLatest = latest
+        }
+        return draw(before)
     }
 
     /// From 200% (2 screen pixels per document pixel) the canvas shows hard-edged
@@ -1377,6 +1435,12 @@ final class CanvasView: NSView {
         live.adjustmentRegion = { rect in
             CGRect(x: (rect.minX - corner.x) / scale, y: (rect.minY - corner.y) / scale, width: rect.width / scale, height: rect.height / scale)
         }
+        live.page = CGRect(origin: corner, size: CGSize(width: document.size.width * scale, height: document.size.height * scale))
+        live.frame = { [session] id in
+            guard let layer = byID[id], let frame = LiveMaskRenderer.frame(of: session.displayedTransform(for: layer), effects: layer.effects,
+                                                                           image: layer.asset?.image, document: document.size) else { return nil }
+            return CGRect(x: corner.x + frame.minX * scale, y: corner.y + frame.minY * scale, width: frame.width * scale, height: frame.height * scale)
+        }
         let area = context.boundingBoxOfClipPath
         live.adjustmentClip = { [weak self] id, ctx in
             guard let self, let layer = byID[id], layer.mask?.isEnabled == true else { return }
@@ -1620,6 +1684,8 @@ final class CanvasView: NSView {
         }
         drawLiquifyOverlays(document: document, context: context)
         drawFaceOverlay(document: document, context: context)
+        session.drawCameraRawMaskOverlay(in: context)
+        if let compare = session.cameraRawCompare, let area = session.cameraRawCompareArea { compare.draw(in: area, context: context) }
         drawTextBoxDraft()
     }
 
@@ -1824,6 +1890,8 @@ final class CanvasView: NSView {
             keepColorRangeCursor()
             return
         }
+        // Over the tool's own cursor, which goes on the whole canvas below.
+        defer { addDividerCursorRects() }
         if session.hueTargeting { addCursorRect(bounds, cursor: .resizeLeftRight); return }
         if placingOnCanvas, !spaceHeld { addCursorRect(bounds, cursor: .crosshair); return }
         if session.tool.isSelectionTool, !spaceHeld { addCursorRect(bounds, cursor: lassoCursor); return }
@@ -1850,6 +1918,33 @@ final class CanvasView: NSView {
             }
         }
     }
+    /// The cursor over Camera Raw's divider between before and after.
+    private var dividerCursor: NSCursor { session.filterEdit?.compare.split == .horizontal ? .resizeUpDown : .resizeLeftRight }
+    private func addDividerCursorRects() {
+        guard !spaceHeld, let compare = session.cameraRawCompare, let area = session.cameraRawCompareArea,
+              session.takesCameraRawDivider else { return }
+        let grip = compare.grip(in: area), reach = CameraRawCompare.reach, radius = CameraRawCompare.gripRadius
+        let line = compare.split == .horizontal
+            ? CGRect(x: area.minX, y: grip.y - reach, width: area.width, height: reach * 2)
+            : CGRect(x: grip.x - reach, y: area.minY, width: reach * 2, height: area.height)
+        for rect in [line, CGRect(x: grip.x - radius, y: grip.y - radius, width: radius * 2, height: radius * 2)] {
+            let shown = rect.intersection(bounds)
+            if !shown.isNull, !shown.isEmpty { addCursorRect(shown, cursor: dividerCursor) }
+        }
+    }
+    /// Camera Raw's divider under the pointer: its cursor stands in for the tool's, and the brush's outline goes.
+    private func updateDividerCursor(at point: CGPoint) -> Bool {
+        let hit = !spaceHeld && session.hitsCameraRawDivider(at: point)
+        if hit {
+            brushPointer = nil
+            updateBrushCursor()
+            dividerCursor.set()
+        } else if overDivider {
+            restoreToolCursor()
+        }
+        overDivider = hit
+        return hit
+    }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
@@ -1858,8 +1953,11 @@ final class CanvasView: NSView {
         // Every tool hears the mouse leave, so its cursor never follows it out of the canvas;
         // only tools whose cursor depends on where the pointer is also track movement.
         // The picker panel stays key, so sampling must track while this window is not.
-        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, picking ? .activeAlways : .activeInKeyWindow, .inVisibleRect]
-        if picking || session.tool == .move || session.tool.isBrushTool || session.tool.isSelectionTool {
+        // So does Camera Raw's panel, while the divider between before and after is there to be picked up.
+        let divides = session.cameraRawCompare?.hasDivider == true
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, picking ? .activeAlways : divides ? .activeInActiveApp : .activeInKeyWindow,
+                                               .inVisibleRect]
+        if picking || divides || session.tool == .move || session.tool.isBrushTool || session.tool.isSelectionTool {
             options.formUnion([.mouseMoved, .cursorUpdate])
         }
         let area = NSTrackingArea(rect: .zero, options: options, owner: self)
@@ -1959,7 +2057,8 @@ final class CanvasView: NSView {
                     LayerRenderer.draw(part, transform: placed, center: placed.center, in: context)
                 }
             } else if session.cloneSettings.sampleAllLayers {
-                session.drawLiveComposite(document, in: context)
+                // A part of the picture can't be graded on its own; the canvas has Camera Raw layers' whole ones.
+                session.drawLiveComposite(document, in: context, made: { self.session.cameraRawPictures.standing($0) })
             } else if let layer = session.activeLayer, let source = layer.asset?.image {
                 let transform = session.displayedTransform(for: layer)
                 LayerRenderer.draw(source, transform: transform, center: transform.center, in: context)
@@ -1997,6 +2096,7 @@ final class CanvasView: NSView {
             return
         }
         if picking { pickCursor.set(); return }
+        if updateDividerCursor(at: convert(event.locationInWindow, from: nil)) { return }
         if session.tool.isSelectionTool {
             // Keys may have changed while the app was in the background.
             session.updateHeldSelectionKeys(shift: event.modifierFlags.contains(.shift), option: event.modifierFlags.contains(.option))
@@ -2034,6 +2134,7 @@ final class CanvasView: NSView {
         guard session.document != nil else { return }
         if spaceHeld, dragCursor == nil { NSCursor.openHand.set() }
         else if picking { pickCursor.set() }
+        else if updateDividerCursor(at: convert(event.locationInWindow, from: nil)) { return }
         else if placingOnCanvas { NSCursor.crosshair.set() }
         else if session.tool.isSelectionTool, !spaceHeld { lassoCursor.set() }
         // Cursor-update events carry no modifier flags (AppKit sends one after every key change), so read
@@ -2271,6 +2372,11 @@ final class CanvasView: NSView {
             FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
             return
         }
+        if session.cameraRawMaskEdit?.samplesColor == true, !spaceHeld, let document = session.document {
+            session.sampleCameraRawMaskColor(at: session.viewport.documentPoint(from: point, documentSize: document.size))
+            FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
+            return
+        }
         if session.filterEdit?.drawingCameraRawGeometryGuide == true, !spaceHeld, let document = session.document {
             session.beginCameraRawGeometryGuide(at: session.viewport.documentPoint(from: point, documentSize: document.size))
             return
@@ -2280,6 +2386,10 @@ final class CanvasView: NSView {
             session.beginCameraRawDrag(at: session.viewport.documentPoint(from: point, documentSize: document.size))
             return
         }
+        // Camera Raw's divider between before and after, once everything of the panel's that takes a press has had it, but
+        // before a press that would draw the mask's gradient anew.
+        if !spaceHeld, beginDividerDrag(at: point) { return }
+        if !spaceHeld, session.beginCameraRawMaskDrag(at: point) { return }
         if session.filterEdit?.kind == .progressiveBlur, !spaceHeld {
             beginProgressiveDrag(at: point)
             return
@@ -2431,11 +2541,17 @@ final class CanvasView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard session.document != nil else { return }
         let point = convert(event.locationInWindow, from: nil)
+        if let dividerDrag {
+            session.moveCameraRawDivider(to: CGPoint(x: point.x + dividerDrag.dx, y: point.y + dividerDrag.dy))
+            synchronizeDisplay()
+            return
+        }
         if session.filterEdit?.drawingCameraRawGeometryGuide == true, session.filterEdit?.cameraRawGuideDraft != nil,
            let document = session.document {
             session.continueCameraRawGeometryGuide(to: session.viewport.documentPoint(from: point, documentSize: document.size))
             return
         }
+        if session.dragCameraRawMask(to: point, shift: event.modifierFlags.contains(.shift)) { synchronizeDisplay(); return }
         if session.filterEdit?.cameraRawDrag != nil, let document = session.document {
             session.dragCameraRaw(to: session.viewport.documentPoint(from: point, documentSize: document.size))
             return
@@ -2726,11 +2842,22 @@ final class CanvasView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         selectionLift.held = false
+        if dividerDrag != nil {
+            dividerDrag = nil
+            window?.invalidateCursorRects(for: self)
+            // The panel keeps the keyboard, for Return and Escape.
+            FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
+            return
+        }
         if rgbSplitDrag || volumetricDrag || relightDrag {
             rgbSplitDrag = false
             volumetricDrag = false
             relightDrag = false
             relightDragOffset = .zero
+            FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
+            return
+        }
+        if session.endCameraRawMaskDrag() {
             FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
             return
         }
@@ -2743,7 +2870,13 @@ final class CanvasView: NSView {
         if session.filterEdit?.cameraRawGuideDraft != nil {
             session.commitCameraRawGeometryGuide()
         }
-        session.filterEdit?.cameraRawDrag = nil
+        if let edit = session.filterEdit, edit.cameraRawDrag != nil {
+            edit.cameraRawDrag = nil
+            // The panel has the keyboard again, for the arrows to go on with the curve's point.
+            if edit.targetsCameraRawCurve, edit.cameraRawCurvePage == .point {
+                FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
+            }
+        }
         if textBoxAnchor != nil { finishTextGesture(); return }
         stopMarqueeAutoscroll()
         if let drag = zoomDrag {
@@ -2863,6 +2996,8 @@ final class CanvasView: NSView {
         let physicalKey = event.keyCode
         guard let event = ShortcutSettings.shared.canvasEvent(event) else { return }
         if handleKeyboardZoom(event) { return }
+        // With Camera Raw open the backslash is its before and after's.
+        if physicalKey == CameraRawCompare.keyCode, session.holdsCameraRawBefore(event) { return }
         // Held, the backslash shows the picture without its retouch layers; let go, they are back.
         if physicalKey == 42, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
            session.canCompare || session.isComparing {
@@ -2999,6 +3134,7 @@ final class CanvasView: NSView {
         } else { super.keyDown(with: event) }
     }
     override func keyUp(with event: NSEvent) {
+        if session.holdsCameraRawBefore(event) { return }
         if event.keyCode == 42, session.isComparing { session.endCompare(); return }
         if event.keyCode == panPhysicalKey || (panPhysicalKey == nil && event.keyCode == 49) {
             panPhysicalKey = nil
@@ -3281,6 +3417,18 @@ final class CanvasView: NSView {
         if CropGeometry.valid(next) { session.cropRect = next }
     }
 
+    private func beginDividerDrag(at point: CGPoint) -> Bool {
+        guard session.hitsCameraRawDivider(at: point), let compare = session.cameraRawCompare, let area = session.cameraRawCompareArea
+        else { return false }
+        let grip = compare.grip(in: area)
+        dividerDrag = CGVector(dx: grip.x - point.x, dy: grip.y - point.y)
+        dragCursor = dividerCursor
+        cursorLockWindow = window
+        cursorLockWindow?.disableCursorRects()
+        dragCursor?.set()
+        return true
+    }
+
     private func beginGuideDrag(at point: CGPoint) -> Bool {
         guard session.canEditGuides, let guide = session.hitGuide(at: point) else { return false }
         session.beginGuideMove(guide)
@@ -3459,7 +3607,7 @@ final class CanvasView: NSView {
     }
 
     private func releaseDragCursor() {
-        guard transformDrag == nil, cropDrag == nil, !guideDragging, dragCursor != nil else { return }
+        guard transformDrag == nil, cropDrag == nil, !guideDragging, dividerDrag == nil, dragCursor != nil else { return }
         dragCursor = nil
         cursorLockWindow?.enableCursorRects()
         cursorLockWindow?.invalidateCursorRects(for: self)
@@ -3656,8 +3804,21 @@ extension CanvasView {
         // From 200% the document's own pixels are composited one to one and enlarged as crisp squares.
         let crisp = viewport.zoom >= Self.crispZoom
         let placement = GPUPlacement(mapping: crisp ? .identity : mapping, scale: crisp ? 1 : perPixel, renderer: renderer)
-        guard var layers = gpuLayers(document, placement: placement) else { return nil }
-        if crisp { layers = layers.cropped(to: pixels).samplingNearest().transformed(by: mapping) }
+        func shown(_ document: CanvasDocument) -> CIImage? {
+            guard let layers = gpuLayers(document, placement: placement) else { return nil }
+            return crisp ? layers.cropped(to: pixels).samplingNearest().transformed(by: mapping) : layers
+        }
+        var layers = CIImage.empty()
+        if let compare = session.cameraRawCompare, let area = session.cameraRawCompareArea {
+            let toFrame = CGAffineTransform(scaleX: device, y: device)
+            for part in compare.parts(of: full.applying(toFrame.inverted()), in: area) {
+                guard let side = part.isBefore ? drawingBefore(document, shown) : shown(document) else { return nil }
+                layers = side.cropped(to: part.rect.applying(toFrame)).composited(over: layers)
+            }
+        } else {
+            guard let whole = shown(document) else { return nil }
+            layers = whole
+        }
         var picture = layers.cropped(to: rect)
         // Proof Colors: on white paper, through the CMYK profile and back, as printing would give it; Gamut Warning: what
         // it can't print as it is, gray, over the proof or the document's own colors (`CMYK`).
@@ -3710,6 +3871,18 @@ extension CanvasView {
             guard !children.isEmpty else { continue }
             stacks[base] = children
             stacked.formUnion(children)
+        }
+        // Camera Raw layers' pictures, worked out apart from the frame (`CameraRawPictures`), and the ones it draws.
+        let raws = session.cameraRawPictures
+        var drawnRaws = Set<UUID>()
+        defer { raws.endFrame(drawnRaws, of: document) }
+        raws.whenReady = { [weak self] in self?.needsDisplay = true }
+        func graded(_ below: CIImage, by layer: ImageLayer, _ adjustment: LayerAdjustment, prints: ArraySlice<String>, clippedTo base: ImageLayer? = nil) -> CIImage? {
+            drawnRaws.insert(layer.id)
+            guard let shown = raws.shown(layer, adjustment, over: below, prints: prints, clippedTo: base, isRecolored: recoloredAbove(layer),
+                                         placement: placement, session: session) else { return nil }
+            note(shown.print)
+            return shown.image
         }
         // What the picture so far was made from, a line per part: an adjustment's cached result is good while these
         // match. A part drawn from something in progress — a stroke, a drag, a preview, a draft — gets a line of its
@@ -4067,9 +4240,15 @@ extension CanvasView {
             return GPUBlend.faded(image, opacity)
         }
         // An adjustment re-colors what's under it, through its own mask and its folders' masks, at its opacity.
-        func adjusted(_ below: CIImage, by layer: ImageLayer, adjustment: LayerAdjustment, folders: Bool) -> CIImage? {
+        func adjusted(_ below: CIImage, by layer: ImageLayer, adjustment: LayerAdjustment, folders: Bool, graded: CIImage? = nil) -> CIImage? {
             var changed: CIImage
-            if let warp = session.warpStroke, warp.layer.id == layer.id, let working = warp.gpu?.image {
+            if let graded {
+                changed = graded
+                // What the open panel shows in the grade's place (what's clipped, a mask) is shown as it is.
+                if session.adjustmentEditingID == layer.id, session.filterEdit?.showsCameraRawView == true {
+                    return covered(changed, over: below, by: layer, folders: folders, opacity: 1)
+                }
+            } else if let warp = session.warpStroke, warp.layer.id == layer.id, let working = warp.gpu?.image {
                 // A brush stroke on a liquify layer: its working copy, the whole canvas, in place of the layer's warp.
                 guard let placed = placement.place(live: working, width: warp.width, height: warp.height,
                                                    transform: LayerTransform(origin: .zero, size: document.size)) else { return nil }
@@ -4173,7 +4352,8 @@ extension CanvasView {
             let mask = layer.mask.map { "\(ObjectIdentifier($0.asset.image)) \($0.isEnabled)" } ?? "unmasked"
             // Shaped by a transform of its group, the mask is made for that draft and those corners.
             let moved = session.transformEdit?.group?.originals[layer.id] == nil ? "" : "\(session.transformEdit!.draft) \(session.transformEdit!.corners ?? []) "
-            return "adjustment \(layer.id) \(adjustment) \(mask) \(session.adjustmentMaskTransform(for: layer)) \(moved)\(layer.effectiveOpacity(in: byID)) "
+            let settings = adjustment.kind == .cameraRaw ? "Camera Raw \(raws.revision(of: layer.id, adjustment))" : "\(adjustment)"
+            return "adjustment \(layer.id) \(settings) \(mask) \(session.adjustmentMaskTransform(for: layer)) \(moved)\(layer.effectiveOpacity(in: byID)) "
                 + "\(session.displayedBlendMode(for: layer))"
         }
         note("frame \(placement.mapping) \(placement.scale) \(hasHDR) \(document.size)")
@@ -4183,6 +4363,7 @@ extension CanvasView {
         for id in ids where !stacked.contains(id) {
             guard let layer = byID[id] else { continue }
             let mode = session.displayedBlendMode(for: layer)
+            let under = prints.count
             note("layer \(id) \(mode)")
             if let adjustment = layer.adjustment?.placed(by: session.displayedTransform(for: layer)) {
                 guard layer.maskSourceID == nil else { continue }
@@ -4192,11 +4373,16 @@ extension CanvasView {
                 if Self.keptExactly.contains(adjustment.kind), !hasHDR {
                     // What's under it and its settings, not the frame: panning and zooming keep the picture made. Its own
                     // mask, opacity and blend mode go on over it as they're painted and dragged, so none of them leaves it.
-                    let key = prints.filter { !$0.hasPrefix("frame ") } + ["exact \(id) \(adjustment) \(document.size)"]
+                    let key = prints.filter { !$0.hasPrefix("frame ") && !$0.hasPrefix("shown ") } + ["exact \(id) \(adjustment) \(document.size)"]
                     exactLatest[id] = key
-                    if !key.contains(where: { $0.hasPrefix("transient") }), exactAdjustments[id]?.key != key {
+                    if !key.contains(where: { $0.hasPrefix("transient") }), exactAdjustments[id]?.key != key, session.filterEdit?.drawsBefore != true {
                         makeExact(id, key: key, adjustment: adjustment)
                     }
+                }
+                var picture: CIImage?
+                if adjustment.kind == .cameraRaw {
+                    guard let shown = graded(result, by: layer, adjustment, prints: prints[..<under]) else { return nil }
+                    picture = shown
                 }
                 note(adjustmentPrint(layer, adjustment))
                 if Self.keptExactly.contains(adjustment.kind) {
@@ -4208,7 +4394,7 @@ extension CanvasView {
                     cached.insert(id)
                     continue
                 }
-                guard let changed = adjusted(result, by: layer, adjustment: adjustment, folders: true) else { return nil }
+                guard let changed = adjusted(result, by: layer, adjustment: adjustment, folders: true, graded: picture) else { return nil }
                 if cachesAdjustments, steady, let kept = placement.renderer.keep(changed) {
                     adjustmentCache[id] = (prints, kept)
                     cached.insert(id)
@@ -4220,6 +4406,7 @@ extension CanvasView {
             }
             if let children = stacks[id] {
                 // The base's pixels, opaque, take the layers clipped to it; the stack then keeps the base's coverage.
+                let start = prints.count
                 guard let base = own(layer) else {
                     if unsupported { return nil }
                     continue
@@ -4230,8 +4417,13 @@ extension CanvasView {
                 for childID in children {
                     guard let child = byID[childID] else { continue }
                     if let adjustment = child.adjustment?.placed(by: session.displayedTransform(for: child)) {
+                        var picture: CIImage?
+                        if adjustment.kind == .cameraRaw {
+                            guard let shown = graded(group, by: child, adjustment, prints: prints[start...], clippedTo: layer) else { return nil }
+                            picture = shown
+                        }
                         note(adjustmentPrint(child, adjustment))
-                        guard let changed = adjusted(group, by: child, adjustment: adjustment, folders: false) else { return nil }
+                        guard let changed = adjusted(group, by: child, adjustment: adjustment, folders: false, graded: picture) else { return nil }
                         group = changed
                     } else if let image = own(child) {
                         note("layer \(childID) \(session.displayedBlendMode(for: child))")

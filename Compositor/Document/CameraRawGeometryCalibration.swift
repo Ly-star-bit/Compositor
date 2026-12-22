@@ -1,13 +1,13 @@
 import AppKit
 import CoreImage
 
-nonisolated enum CameraRawUprightMode: String, CaseIterable, Sendable {
+nonisolated enum CameraRawUprightMode: String, CaseIterable, Codable, Sendable {
     case off = "Off"
     case guided = "Guided"
     var title: String { rawValue.localized }
 }
 
-nonisolated enum CameraRawProjection: String, CaseIterable, Sendable {
+nonisolated enum CameraRawProjection: String, CaseIterable, Codable, Sendable {
     case perspective = "Perspective"
     case rectilinear = "Rectilinear"
     var title: String { rawValue.localized }
@@ -24,7 +24,7 @@ nonisolated struct CameraRawGeometryGuide: Equatable, Sendable, Codable {
     var end: CGPoint { CGPoint(x: endX, y: endY) }
 }
 
-nonisolated struct CameraRawGeometrySettings: Equatable, Sendable {
+nonisolated struct CameraRawGeometrySettings: Codable, Equatable, Sendable {
     var upright: CameraRawUprightMode = .off
     var projection: CameraRawProjection = .perspective
     var vertical: Double = 0
@@ -174,7 +174,7 @@ nonisolated struct CameraRawGeometrySettings: Equatable, Sendable {
     }
 }
 
-nonisolated enum CameraRawProcessVersion: String, CaseIterable, Sendable {
+nonisolated enum CameraRawProcessVersion: String, CaseIterable, Codable, Sendable {
     case version1 = "Version 1"
     case version2 = "Version 2"
     case version3 = "Version 3"
@@ -212,7 +212,7 @@ nonisolated enum CameraRawProcessVersion: String, CaseIterable, Sendable {
     }
 }
 
-nonisolated struct CameraRawCalibrationSettings: Equatable, Sendable {
+nonisolated struct CameraRawCalibrationSettings: Codable, Equatable, Sendable {
     var process: CameraRawProcessVersion = .version6
     var shadowTint: Double = 0
     var redHue: Double = 0
@@ -253,5 +253,40 @@ nonisolated extension CameraRawSettings {
         guard calibration.shadowTint != 0 else { return }
         (sixteenBit ? adjust_camera_raw_calibration_16 : adjust_camera_raw_calibration)(
             pixels, width, height, stride, calibration.shadowTint, 0, 0, 0, 0, 0, 0, calibration.process.kernelValue)
+    }
+}
+
+extension CameraRawGeometrySettings {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.upright, into: &upright)
+        try values.read(.projection, into: &projection)
+        try values.read(.vertical, into: &vertical)
+        try values.read(.horizontal, into: &horizontal)
+        try values.read(.rotate, into: &rotate)
+        try values.read(.aspect, into: &aspect)
+        try values.read(.scale, into: &scale)
+        try values.read(.offsetX, into: &offsetX)
+        try values.read(.offsetY, into: &offsetY)
+        try values.read(.constrainCrop, into: &constrainCrop)
+        try values.read(.guides, into: &guides)
+    }
+}
+
+extension CameraRawCalibrationSettings {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.process, into: &process)
+        try values.read(.shadowTint, into: &shadowTint)
+        try values.read(.redHue, into: &redHue)
+        try values.read(.redSaturation, into: &redSaturation)
+        try values.read(.greenHue, into: &greenHue)
+        try values.read(.greenSaturation, into: &greenSaturation)
+        try values.read(.blueHue, into: &blueHue)
+        try values.read(.blueSaturation, into: &blueSaturation)
     }
 }

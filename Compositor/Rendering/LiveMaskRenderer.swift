@@ -38,14 +38,28 @@ nonisolated final class LiveMaskRenderer {
     /// Pixels per unit of `bounds` for the surfaces made along the way (a clipping stack, a coverage): the screen's, on
     /// the canvas, so they're as sharp as what they're drawn into.
     var resolution: CGFloat = 1
+    /// The whole document in `bounds`' space: what a Camera Raw layer over everything goes by. Nil: `bounds` is all of it.
+    var page: CGRect?
+    /// Where a layer lies, its effects with it, in `bounds`' space: what a Camera Raw layer clipped to it goes by, as the
+    /// filter goes by the layer's own pixels. Nil: `bounds`.
+    var frame: (UUID) -> CGRect? = { _ in nil }
+    /// Draws a layer's picture alone, before its mask and opacity, for a Camera Raw layer clipped to it to work on: what
+    /// they hide still counts, as for the filter. False when it has no such picture (its effects are part of it).
+    var drawPicture: (UUID, CGContext) -> Bool = { _, _ in false }
+    /// A Camera Raw layer's result worked out already, and where it lies in `bounds`' space.
+    var made: (UUID) -> (image: CGImage, frame: CGRect)? = { _ in nil }
     /// `bounds` in the surfaces' pixels, and whether a surface that size is allowed.
-    private var pixelSize: (width: Int, height: Int)? {
+    private var pixelSize: (width: Int, height: Int)? { pixelSize(of: bounds) }
+    private func pixelSize(of bounds: CGRect) -> (width: Int, height: Int)? {
         let w = Int((bounds.width * resolution).rounded()), h = Int((bounds.height * resolution).rounded())
         guard w > 0, h > 0, CGFloat(w * h) <= DocumentLimits.maxSurfaceExtent else { return nil }
         return (w, h)
     }
-    private func adjust(_ id: UUID, in context: CGContext) {
+    /// `bounds`: what `context` shows, in the document's units. `coverage`: the picture's own alpha, when `context` holds a
+    /// clipping stack, opaque while it's worked on.
+    private func adjust(_ id: UUID, in context: CGContext, bounds: CGRect, coverage: Coverage? = nil) {
         guard let settings = adjustment(id) else { return }
+        let isCameraRaw = settings.kind == .cameraRaw
         // A color adjustment behind a mask is worked out only where the mask lets it through: the pixels there come out
         // as they would from the whole, and elsewhere nothing of it shows. The context's pixels span `bounds`, the first
         // row at its top, as the whole of them is drawn back below.
@@ -70,6 +84,23 @@ nonisolated final class LiveMaskRenderer {
                                 width: pixels.width / across, height: pixels.height / down)
             }
         }
+        // Camera Raw works on the document and nothing past it, which its vignette would frame.
+        var isWhole = true
+        if isCameraRaw, coverage == nil, let page, page != bounds {
+            let across = CGFloat(context.width) / bounds.width, down = CGFloat(context.height) / bounds.height
+            let all = CGRect(x: 0, y: 0, width: context.width, height: context.height)
+            let wanted = CGRect(x: ((page.minX - bounds.minX) * across).rounded(), y: ((page.minY - bounds.minY) * down).rounded(),
+                                width: max(1, (page.width * across).rounded()), height: max(1, (page.height * down).rounded()))
+            isWhole = all.insetBy(dx: -1, dy: -1).contains(wanted)
+            let pixels = wanted.intersection(all)
+            guard !pixels.isNull, pixels.width >= 1, pixels.height >= 1 else { return }
+            if pixels != all, let copied = Self.pixels(of: context, in: pixels) {
+                part = copied
+                origin = (Int(pixels.minX), Int(pixels.minY))
+                target = CGRect(x: bounds.minX + pixels.minX / across, y: bounds.minY + pixels.minY / down,
+                                width: pixels.width / across, height: pixels.height / down)
+            }
+        }
         guard let original = part ?? context.makeImage() else { return }
         let region = adjustmentRegion?(bounds) ?? bounds, scale = adjustmentScale
         let deep = sixteenBit && original.bitsPerComponent == 16
@@ -82,9 +113,15 @@ nonisolated final class LiveMaskRenderer {
                                                   y: region.minY + (target.minY - bounds.minY) * region.height / bounds.height,
                                                   width: target.width * region.width / bounds.width,
                                                   height: target.height * region.height / bounds.height)
-        guard var adjusted = try? inProgress(id, original, shown) ?? (deep
-            ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument, origin: origin)
-            : settings.apply(original, region: region, scale: scale, document: adjustmentDocument)) else { return }
+        let worked: CGImage?
+        if isCameraRaw {
+            worked = try? graded(id, settings, original, in: target, coverage: coverage, isWhole: isWhole)
+        } else {
+            worked = try? inProgress(id, original, shown) ?? (deep ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument,
+                                                            origin: origin)
+                                 : settings.apply(original, region: region, scale: scale, document: adjustmentDocument))
+        }
+        guard var adjusted = worked else { return }
         // In a blend mode the adjustment blends at 8 bits.
         if blendMode(id) != .normal {
             // Blend colors at full coverage, then restore the original alpha.
@@ -128,6 +165,96 @@ nonisolated final class LiveMaskRenderer {
         BrushRaster.draw(image, in: target, mask: false, context: context)
         context.restoreGState()
     }
+    /// Camera Raw's result on `original`, which shows `target`: worked out here, or drawn from the picture `made` already.
+    /// In a clipping stack it works on what the base covers, as the filter works on a layer, and comes back opaque; where
+    /// it took coverage away (a lens profile's edges) what was there shows.
+    private func graded(_ id: UUID, _ settings: LayerAdjustment, _ original: CGImage, in target: CGRect, coverage: Coverage?,
+                        isWhole: Bool) throws -> CGImage {
+        let deep = original.bitsPerComponent == 16
+        var result: CGImage
+        if let made = made(id) {
+            let context = try surface(original.width, original.height)
+            let across = CGFloat(original.width) / target.width, down = CGFloat(original.height) / target.height
+            let placed = LayerTransform(origin: CGPoint(x: (made.frame.minX - target.minX) * across, y: (made.frame.minY - target.minY) * down),
+                                        size: CGSize(width: made.frame.width * across, height: made.frame.height * down))
+            LayerRenderer.draw(made.image, transform: placed, center: placed.center, in: context)
+            guard let image = context.makeImage() else { throw ExportError.render }
+            result = image
+        } else {
+            let input = try coverage.map { try $0.restored(to: original) } ?? original
+            // Part of the picture can't say how bright the whole is, nor where its edges are: only what each color becomes.
+            let settings = isWhole ? settings : settings.onPartOfAPicture
+            result = try deep ? settings.applySixteenBit(input, scale: adjustmentScale) : settings.apply(input, scale: adjustmentScale)
+        }
+        guard coverage != nil else { return result }
+        let context = try surface(original.width, original.height)
+        BrushRaster.draw(result, in: CGRect(x: 0, y: 0, width: original.width, height: original.height), mask: false, context: context)
+        let left = try Coverage(takenFrom: context)
+        if settings.cameraRaw.optics.movesPixels { try left.fillEmpty(of: context, from: original) }
+        guard let image = context.makeImage() else { throw ExportError.render }
+        return image
+    }
+    private func surface(_ width: Int, _ height: Int) throws -> CGContext {
+        sixteenBit ? try DeepLayer.context(width: width, height: height, hdr: hdr) : try BrushRaster.context(width: width, height: height, mask: false)
+    }
+    /// The coverage taken out of a surface while it's worked on opaque, at the surface's depth.
+    private struct Coverage {
+        private var eight: CGContext?
+        private var sixteen: [UInt16] = []
+        private var half: [Float] = []
+        /// Takes `context`'s coverage, leaving its colors opaque: black where there was nothing.
+        init(takenFrom context: CGContext) throws {
+            let w = context.width, h = context.height
+            guard let data = context.data else { throw ExportError.render }
+            if context.bitsPerComponent == 8 {
+                let alpha = try BrushRaster.context(width: w, height: h, mask: true), pixels = data.assumingMemoryBound(to: UInt8.self)
+                layer_extract_alpha(pixels, context.bytesPerRow, alpha.data!.assumingMemoryBound(to: UInt8.self), alpha.bytesPerRow, w, h)
+                layer_unpremultiply_opaque(pixels, context.bytesPerRow, w, h)
+                eight = alpha
+            } else if context.bitmapInfo.contains(.floatComponents) {
+                half = [Float](repeating: 0, count: w * h)
+                deep_extract_alpha_hdr(data.assumingMemoryBound(to: UInt16.self), context.bytesPerRow, &half, w, h)
+            } else {
+                sixteen = [UInt16](repeating: 0, count: w * h)
+                deep_extract_alpha(data.assumingMemoryBound(to: UInt16.self), context.bytesPerRow, &sixteen, w, h)
+            }
+        }
+        /// Puts it back on `context`, the surface it was taken from or one its size and depth.
+        func restore(to context: CGContext) {
+            let w = context.width, h = context.height
+            guard let data = context.data else { return }
+            if let eight {
+                layer_restore_alpha(data.assumingMemoryBound(to: UInt8.self), context.bytesPerRow,
+                                    eight.data!.assumingMemoryBound(to: UInt8.self), eight.bytesPerRow, w, h)
+            } else if !half.isEmpty {
+                deep_restore_alpha_hdr(data.assumingMemoryBound(to: UInt16.self), context.bytesPerRow, half, w, h)
+            } else {
+                deep_restore_alpha(data.assumingMemoryBound(to: UInt16.self), context.bytesPerRow, sixteen, w, h)
+            }
+        }
+        /// `image`, copied, with it back on.
+        func restored(to image: CGImage) throws -> CGImage {
+            let context = try copy(of: image)
+            restore(to: context)
+            guard let result = context.makeImage() else { throw ExportError.render }
+            return result
+        }
+        /// Where there was no coverage at all, `image`'s pixels in `context`, the surface it was taken from.
+        func fillEmpty(of context: CGContext, from image: CGImage) throws {
+            let from = try copy(of: image), w = context.width, h = context.height
+            guard let source = from.data, let target = context.data else { return }
+            let bytes = context.bitsPerPixel / 8
+            for y in 0..<h {
+                let alpha = eight.map { $0.data!.assumingMemoryBound(to: UInt8.self) + y * $0.bytesPerRow }
+                for x in 0..<w where alpha.map({ $0[x] == 0 }) ?? (half.isEmpty ? sixteen[y * w + x] == 0 : half[y * w + x] == 0) {
+                    memcpy(target + y * context.bytesPerRow + x * bytes, source + y * from.bytesPerRow + x * bytes, bytes)
+                }
+            }
+        }
+        private func copy(of image: CGImage) throws -> CGContext {
+            eight != nil ? try BrushRaster.copy(image) : half.isEmpty ? try DeepLayer.canonical(image) : try DeepLayer.hdr(image)
+        }
+    }
     /// The pixels `rect` covers in `context` (in its pixels, the first row at the top), copied out as an image of their
     /// own: one cut from the context's whole image would still hand its whole buffer to anything reading its bytes.
     private static func pixels(of context: CGContext, in rect: CGRect) -> CGImage? {
@@ -163,43 +290,14 @@ nonisolated final class LiveMaskRenderer {
     func drawComposite(_ id: UUID, in context: CGContext) {
         guard !stacked.contains(id) else { return }
         if adjustment(id) != nil {
-            if source(id) == nil { adjust(id, in: context) }
+            if source(id) == nil { adjust(id, in: context, bounds: bounds) }
             return
         }
-        guard let children = stacks[id], let (w, h) = pixelSize,
-              let group = try? sixteenBit ? DeepLayer.context(width: w, height: h, hdr: hdr) : BrushRaster.context(width: w, height: h, mask: false),
-              let alpha = try? BrushRaster.context(width: w, height: h, mask: true) else {
+        guard let children = stacks[id], let (group, bounds) = try? stack(id, children[...]) else {
             if let children = stacks[id] { stacked.subtract(children) }
             draw(id, in: context); return
         }
-        group.scaleBy(x: resolution, y: resolution)
-        group.translateBy(x: -bounds.minX, y: -bounds.minY)
-        drawOwn(id, group)
-        var deepAlpha = sixteenBit && !hdr ? [UInt16](repeating: 0, count: w * h) : []
-        var hdrAlpha = sixteenBit && hdr ? [Float](repeating: 0, count: w * h) : []
-        if sixteenBit && hdr {
-            deep_extract_alpha_hdr(group.data!.assumingMemoryBound(to: UInt16.self), group.bytesPerRow, &hdrAlpha, w, h)
-        } else if sixteenBit {
-            deep_extract_alpha(group.data!.assumingMemoryBound(to: UInt16.self), group.bytesPerRow, &deepAlpha, w, h)
-        } else {
-            let pixels = group.data!.assumingMemoryBound(to: UInt8.self)
-            layer_extract_alpha(pixels, group.bytesPerRow, alpha.data!.assumingMemoryBound(to: UInt8.self), alpha.bytesPerRow, w, h)
-            layer_unpremultiply_opaque(pixels, group.bytesPerRow, w, h)
-        }
-        for child in children {
-            if adjustment(child) != nil { adjust(child, in: group) }
-            else { drawOwn(child, group) }
-        }
-        if sixteenBit && hdr {
-            deep_restore_alpha_hdr(group.data!.assumingMemoryBound(to: UInt16.self), group.bytesPerRow, hdrAlpha, w, h)
-        } else if sixteenBit {
-            deep_restore_alpha(group.data!.assumingMemoryBound(to: UInt16.self), group.bytesPerRow, deepAlpha, w, h)
-        } else {
-            layer_restore_alpha(group.data!.assumingMemoryBound(to: UInt8.self), group.bytesPerRow,
-                                alpha.data!.assumingMemoryBound(to: UInt8.self), alpha.bytesPerRow, w, h)
-        }
         if let image = group.makeImage() {
-            let bounds = bounds
             func place(_ target: CGContext) {
                 target.saveGState()
                 target.translateBy(x: bounds.minX, y: bounds.maxY)
@@ -217,6 +315,58 @@ nonisolated final class LiveMaskRenderer {
                 context.restoreGState()
             }
         }
+    }
+    /// `base` with `children` clipped to it, and where it lies: `bounds`, or with a Camera Raw layer among them all of the
+    /// base, past the edges of `bounds` too. `bare`: keeping the coverage a Camera Raw layer over them works on.
+    private func stack(_ base: UUID, _ children: ArraySlice<UUID>, bare: Bool = false) throws -> (CGContext, CGRect) {
+        let grades = bare || children.contains { adjustment($0)?.kind == .cameraRaw }
+        let bounds = grades ? frame(base) ?? bounds : bounds
+        guard let (w, h) = pixelSize(of: bounds) else { throw ExportError.render }
+        func empty() throws -> CGContext {
+            let surface = try surface(w, h)
+            surface.scaleBy(x: resolution, y: resolution)
+            surface.translateBy(x: -bounds.minX, y: -bounds.minY)
+            return surface
+        }
+        let group = try empty()
+        let isPicture = grades && drawPicture(base, group)
+        if !isPicture { drawOwn(base, group) }
+        let coverage = try Coverage(takenFrom: group)
+        for child in children {
+            if adjustment(child) != nil { adjust(child, in: group, bounds: bounds, coverage: grades ? coverage : nil) }
+            else { drawOwn(child, group) }
+        }
+        if isPicture, !bare {
+            let own = try empty()
+            drawOwn(base, own)
+            try Coverage(takenFrom: own).restore(to: group)
+        } else { coverage.restore(to: group) }
+        return (group, bounds)
+    }
+    /// What a Camera Raw layer clipped to `base` works on: the base and the layers clipped to it under this one.
+    func picture(under child: UUID, clippedTo base: UUID) throws -> (image: CGImage, frame: CGRect)? {
+        guard let children = stacks[base], let index = children.firstIndex(of: child) else { return nil }
+        let (group, bounds) = try stack(base, children[..<index], bare: true)
+        return group.makeImage().map { ($0, bounds) }
+    }
+    /// Where a layer lies in a document that size, its effects with it, in whole pixels: all of it, past the canvas's edges
+    /// too, unless that's more than a few canvases, which is cut back to the canvas.
+    static func frame(of transform: LayerTransform, effects: LayerEffects?, image: CGImage?, document: CGSize) -> CGRect? {
+        var transform = transform
+        if let effects = effects?.visible, !effects.isEmpty, effects.isValid, let image {
+            // The margin its effects take is in the layer's own pixels.
+            let margin = LayerEffectsRenderer.margin(for: effects)
+            transform = transform.scaled(width: 1 + 2 * margin / CGFloat(max(1, image.width)), height: 1 + 2 * margin / CGFloat(max(1, image.height)),
+                                         about: CGPoint(x: 0.5, y: 0.5))
+        }
+        let corners = [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 1)].map(transform.point)
+        let xs = corners.map(\.x), ys = corners.map(\.y), slack: CGFloat = 0.01
+        let left = (xs.min()! + slack).rounded(.down), top = (ys.min()! + slack).rounded(.down)
+        let frame = CGRect(x: left, y: top, width: max(1, (xs.max()! - slack).rounded(.up) - left), height: max(1, (ys.max()! - slack).rounded(.up) - top))
+        let page = CGRect(origin: .zero, size: document)
+        if frame.width * frame.height <= max(4 * document.width * document.height, 4_000_000) { return frame }
+        let part = frame.intersection(page)
+        return part.isNull || part.isEmpty ? nil : part
     }
     init(bounds: CGRect, source: @escaping (UUID) -> UUID?, drawOwn: @escaping (UUID, CGContext) -> Void) {
         self.bounds = bounds.integral; self.source = source; self.drawOwn = drawOwn

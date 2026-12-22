@@ -1,7 +1,7 @@
 import Foundation
 
 /// The Camera Raw panel's sections, each of which can be put back to its defaults on its own.
-nonisolated enum CameraRawGroup: String, CaseIterable, Sendable {
+nonisolated enum CameraRawGroup: String, CaseIterable, Codable, Sendable {
     case light = "Light"
     case color = "Color"
     case effects = "Effects"
@@ -27,6 +27,13 @@ nonisolated extension CameraRawSettings {
     func keeping(_ group: CameraRawGroup) -> Self {
         var result = CameraRawSettings()
         Self.copy(group, from: self, to: &result)
+        return result
+    }
+
+    /// These settings with `group` as `other` has it.
+    func taking(_ group: CameraRawGroup, from other: Self) -> Self {
+        var result = self
+        Self.copy(group, from: other, to: &result)
         return result
     }
 
@@ -122,4 +129,9 @@ extension EditorSession {
         if group == .geometry { edit.cameraRawGuideDraft = nil }
         updateFilter(settings, preview: edit.preview)
     }
+}
+
+extension EditorSession {
+    /// The Camera Raw panel is open on a Camera Raw layer, not as the filter.
+    var editsCameraRawLayer: Bool { adjustmentOriginal?.kind == .cameraRaw }
 }

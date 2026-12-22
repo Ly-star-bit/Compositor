@@ -167,6 +167,8 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     /// Pixelate: a block's side, in canvas pixels.
     var pixelSize: Double = 16
     var cameraRaw = CameraRawSettings()
+    /// The preset last put on in Camera Raw's panel, for its Amount to change.
+    var cameraRawPreset: CameraRawPresetUse?
     /// Remove Background: Basic is the quick subject mask; Advanced refines it (see the three settings below).
     var backgroundQuality: BackgroundQuality = .basic
     /// Remove Background: how far the mask is pulled onto the image's own edges (0 off, in layer pixels).
@@ -278,6 +280,8 @@ nonisolated struct FilterJob: @unchecked Sendable {
     var showsHighlightClipping = false
     /// What Camera Raw's adaptive sliders read from `image`, when known already: measured once for a session's previews.
     var cameraRawBrightness: CameraRawTables.Brightness? = nil
+    /// The photo with its lens's faults taken out, kept for the panel's other sliders. Preview only.
+    var cameraRawLensCache: CameraRawLensCache? = nil
     /// Preview only: the CPU remains the reference for OK, export, and unsupported GPU paths.
     var cameraRawUsesGPU = false
     /// Point-color range preview. −1 leaves the grade alone.
@@ -479,7 +483,7 @@ nonisolated enum PixelFilter {
         case .cameraRaw: image = try settings.cameraRaw.apply(job.image, clipping: job.cameraRawClipping, scale: job.scale, seed: job.seed,
                                                                 visualizePointColor: job.visualizesPointColor, sharpenMask: job.showsSharpenMask,
                                                                 brightness: job.cameraRawBrightness, usesGPU: job.cameraRawUsesGPU,
-                                                                sixteenBit: job.sixteenBit)
+                                                                sixteenBit: job.sixteenBit, lensCache: job.cameraRawLensCache)
         // Grain sits in layer pixels; the job's seed gives each application its own pattern.
         case .grain: image = try settings.grain.apply(job.image, unitsPerPixel: 1 / job.scale, seed: job.seed)
         case .dither: image = try settings.dither.apply(job.image)
@@ -711,7 +715,8 @@ nonisolated enum PixelFilter {
 @Observable
 final class FilterEdit {
     /// The panel's own undo, apart from the document's: the settings before each change, newest last, and those undone,
-    /// to redo. A change made while the mouse is held joins the one before it in the same press.
+    /// to redo. A change made while the mouse is held joins the one before it in the same press, and a digit typed for a
+    /// curve's point the ones before it.
     var settingsPast: [FilterSettings] = []
     var settingsFuture: [FilterSettings] = []
     @ObservationIgnored var changePress: Int?
@@ -748,7 +753,7 @@ final class FilterEdit {
     var previewError: String?
     var preparing = false
     /// Add Noise's grain, fixed while the panel is open so changing Amount doesn't reshuffle it.
-    let seed = UInt32.random(in: .min ... .max)
+    var seed = UInt32.random(in: .min ... .max)
     /// Lighting Effects: which of its lamps the panel shows and the canvas drags.
     var relightLamp = 0
     /// Face-Aware Liquify: the faces found as the panel opened, in the layer's pixels, which the preview and OK both
@@ -770,7 +775,7 @@ final class FilterEdit {
     var showsCameraRawOptics = true
     var showsCameraRawGeometry = true
     var showsCameraRawCalibration = true
-    var cameraRawCurvePage: CameraRawCurvePage = .parametric
+    var cameraRawCurvePage: CameraRawCurvePage = .lastUsed { didSet { CameraRawCurvePage.lastUsed = cameraRawCurvePage } }
     var cameraRawPointChannel: CameraRawPointChannel = .rgb
     var cameraRawMixerPage: CameraRawMixerPage = .hsl
     var cameraRawMixerTab: CameraRawMixerTab = .hue
@@ -797,9 +802,19 @@ final class FilterEdit {
     var cameraRawClipping: CameraRawClipping?
     /// Set while Option is held on Sharpening Masking.
     var cameraRawSharpenMask = false
+    /// Camera Raw's before and after on the canvas.
+    var compare = CameraRawCompare()
+    /// Its preview's picture with the picked lens's faults taken out.
+    @ObservationIgnored let lensCache = CameraRawLensCache()
+    /// Set while the canvas draws the picture as it was, for `compare`: nothing previews then.
+    @ObservationIgnored var drawsBefore = false
+    /// The layer's mask as the panel's Mask section makes it; nil for the filter.
+    var cameraRawMask: CameraRawMaskEdit?
     /// Histogram clipping indicators. They paint the preview and are not baked in on OK.
     var showsShadowClipping = false
     var showsHighlightClipping = false
+    /// The curve's graph, in Curves and in Camera Raw: the point selected in it, and the drag going on.
+    var curveEditor: CurveGraphEditor
     /// Histogram, or the vectorscope chosen from its context menu.
     var cameraRawScopeMode: CameraRawScopeMode = .histogram
     var cameraRawScope: CameraRawScope?
@@ -836,6 +851,8 @@ final class FilterEdit {
     }
     /// The settings `preparedPreview` was made with, for the automatic filters that have settings of their own.
     @ObservationIgnored var preparedSettings: FilterSettings?
+    /// Whether `preparedPreview` is Camera Raw's grade, with nothing of the panel's painted over it or in its place.
+    @ObservationIgnored var preparedIsGrade = false
     @ObservationIgnored var pending: FilterJob?
     @ObservationIgnored var previewTask: Task<Void, Never>?
     /// Volumetric Light's first preview, held for the depth model (`beginFilter`).
@@ -850,6 +867,7 @@ final class FilterEdit {
         guard let asset = layer.asset else { throw ProjectError.invalid }
         self.kind = kind
         self.settings = settings.normalized
+        curveEditor = CurveGraphEditor(rule: kind == .cameraRaw ? .cameraRaw : .curves)
         layerID = layer.id; original = asset; transform = layer.transform; self.selection = selection
         let ready = try Self.prepared(kind: kind, from: asset.image, placed: layer.transform)
         mapping = ready.mapping
@@ -970,8 +988,10 @@ final class FilterEdit {
         return context.makeImage()
     }
 
-    func previewImage(for id: UUID) -> CGImage? { preview && id == layerID ? preparedPreview : nil }
+    func previewImage(for id: UUID) -> CGImage? { preview && !drawsBefore && id == layerID ? preparedPreview : nil }
     /// Sliders as they will be rendered: a hidden Camera Raw group contributes nothing.
+    /// False for a Camera Raw layer's panel: a layer keeps no Geometry, so its preview shows none.
+    var keepsGeometry = true
     func renderSettings() -> FilterSettings {
         var value = settings
         if kind == .cameraRaw {
@@ -979,7 +999,7 @@ final class FilterEdit {
                                                         showsEffects: showsCameraRawEffects, showsCurve: showsCameraRawCurve,
                                                         showsMixer: showsCameraRawMixer, showsGrading: showsCameraRawGrading,
                                                         showsDetail: showsCameraRawDetail, showsOptics: showsCameraRawOptics,
-                                                        showsGeometry: showsCameraRawGeometry, showsCalibration: showsCameraRawCalibration)
+                                                        showsGeometry: showsCameraRawGeometry && keepsGeometry, showsCalibration: showsCameraRawCalibration)
         }
         return value
     }
@@ -1041,7 +1061,7 @@ extension EditorSession {
                 guard let clear = try BrushRaster.context(width: width, height: height, mask: false).makeImage() else { throw ExportError.render }
                 layer.asset = ImportedImage(image: clear, thumbnail: try PixelAdjust.thumbnail(of: clear), name: layer.name)
             }
-            var settings = repeating ? filterMemory.repeating(kind, filterSettings, in: document.id) : filterMemory.opening(filterSettings)
+            var settings = repeating ? filterMemory.repeating(kind, filterSettings, in: document.id, photo: lensPhoto) : filterMemory.opening(filterSettings)
             // Last Filter goes where it was on this picture; one not used on it yet is placed as it is on opening.
             let places = !repeating || !filtersPlaced.contains(kind)
             // Face-Aware Liquify finds the faces first: none, and there's nothing for it to do. Each opens with its
@@ -1072,6 +1092,12 @@ extension EditorSession {
                     return
                 }
                 if !repeating { settings.bodyLiquify = BodyAdjustments() }
+            }
+            // Camera Raw starts from its defaults: what it applied before is in the pixels. Undone, the layer holds the
+            // pixels that grade was made on, and it opens with it, to go on from there.
+            if kind == .cameraRaw, !repeating {
+                settings.cameraRaw = layer.asset.flatMap { filterMemory.undoneGrade(on: layer.id, holding: $0.image) } ?? CameraRawSettings()
+                settings.cameraRawPreset = nil
             }
             // Progressive Blur starts sharp at the top of the layer's visible part, blurring to its foot; Last Filter
             // keeps the line it had.
@@ -1287,10 +1313,11 @@ extension EditorSession {
         if edit.waitsForDepth, settings.normalized == edit.settings, preview == edit.preview { return }
         let settings = settings.normalized
         if settings != edit.settings, !edit.restoringSettings {
-            let press = MouseGesture.current
+            let press = MouseGesture.current ?? edit.curveEditor.typing
             if press == nil || press != edit.changePress {
                 edit.settingsPast.append(edit.settings)
                 edit.settingsFuture.removeAll()
+                edit.cameraRawMask?.recordStep(ofSettings: true)
             }
             edit.changePress = press
         }
@@ -1301,7 +1328,8 @@ extension EditorSession {
             do { try edit.growForBlur() }
             catch { brushError = error.localizedDescription }
         }
-        if previewAdjustmentEditing(preview: preview) { return }
+        // An adjustment layer shows its settings itself; Camera Raw's panel also needs the picture they make.
+        if previewAdjustmentEditing(preview: preview), edit.kind != .cameraRaw { return }
         if edit.kind == .contentAwareFill && !preview {
             // Keep the full-resolution fill ready for OK even with Preview off.
             brushRevision += 1
@@ -1320,7 +1348,7 @@ extension EditorSession {
     /// cancelling it, so dragging a slider keeps the canvas updating.
     private func renderFilterPreview(_ edit: FilterEdit) {
         guard filterEdit === edit, edit.previewTask == nil, var job = edit.pending else { return }
-        if job.kind == .cameraRaw { job.cameraRawBrightness = edit.previewBrightness }
+        if job.kind == .cameraRaw { job.cameraRawBrightness = edit.previewBrightness; job.cameraRawLensCache = edit.lensCache }
         edit.pending = nil
         let placement = edit.pendingTransform
         let sourceVersion = edit.previewSourceVersion
@@ -1366,6 +1394,7 @@ extension EditorSession {
                 edit.preparedPreview = result.0
                 edit.preparedTransform = placement
                 edit.preparedSettings = current ? job.settings : nil
+                edit.preparedIsGrade = !job.showsCameraRawView
                 self.brushRevision += 1
             }
             self.renderFilterPreview(edit)
@@ -1379,11 +1408,13 @@ extension EditorSession {
     func undoFilterChange() {
         guard let edit = filterEdit, !edit.committing, let before = edit.settingsPast.popLast() else { return }
         edit.settingsFuture.append(edit.settings)
+        edit.cameraRawMask?.stepBack()
         restoreFilterSettings(before, in: edit)
     }
     func redoFilterChange() {
         guard let edit = filterEdit, !edit.committing, let after = edit.settingsFuture.popLast() else { return }
         edit.settingsPast.append(edit.settings)
+        edit.cameraRawMask?.stepForward()
         restoreFilterSettings(after, in: edit)
     }
     private func restoreFilterSettings(_ settings: FilterSettings, in edit: FilterEdit) {
@@ -1391,6 +1422,7 @@ extension EditorSession {
         edit.restoringSettings = true
         updateFilter(settings, preview: edit.preview)
         edit.restoringSettings = false
+        renderCameraRawMask()
     }
 
     func cancelFilter() {
@@ -1430,6 +1462,7 @@ extension EditorSession {
         if case .volumetricLight = colorPicker?.target { closeColorPicker(commit: true) }
         if case .relightLight = colorPicker?.target { closeColorPicker(commit: true) }
         if case .dither = colorPicker?.target { closeColorPicker(commit: true) }
+        await settleCameraRawMask()
         if finishAdjustmentEditing(commit: true) { return }
         guard let edit = filterEdit, !edit.committing else { return }
         if edit.kind.isAutomatic {
@@ -1437,10 +1470,12 @@ extension EditorSession {
             guard filterEdit === edit, !edit.committing, edit.preparedPreview != nil, edit.previewError == nil else { return }
             // Remove Background masks from the full-size image, so a preview made at preview size is fine to discard.
         }
-        // A hidden Camera Raw group is absent from the layer. Remember that rendered grade, including
-        // when every remaining amount is zero, so the next open does not put the hidden sliders back.
+        // A hidden Camera Raw group is absent from the layer. Remember that rendered grade, so undoing it and opening
+        // the panel again doesn't put the hidden sliders back.
         let rendered = edit.renderSettings()
-        if edit.kind == .cameraRaw { filterSettings = rendered }
+        if edit.kind == .cameraRaw {
+            filterMemory.remember(rendered.cameraRaw.isIdentity ? nil : rendered.cameraRaw, on: edit.layerID, holding: edit.original.image)
+        }
         // No distortion to remove: close as Cancel does, without an undo step.
         if (edit.kind == .lensCorrection && edit.settings.distortion == 0)
             || (edit.kind == .vignette && edit.settings.vignetteAmount == 0)

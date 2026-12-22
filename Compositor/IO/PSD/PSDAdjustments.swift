@@ -54,7 +54,9 @@ nonisolated extension PSDAdjustments {
             carry[i] = (6 * turn / (before + after) - share * carry[i - 1]) / pivot
         }
         for i in p.indices.dropFirst().dropLast().reversed() { bend[i] = bend[i] * bend[i + 1] + carry[i] }
-        return { x in
+        return { place in
+            // Level before the first point and after the last, as in Photoshop.
+            let x = min(p[p.count - 1].x, max(p[0].x, place))
             let i = min(p.count - 2, max(0, p.lastIndex { $0.x <= x } ?? 0))
             let width = p[i + 1].x - p[i].x, a = (p[i + 1].x - x) / width, b = 1 - a
             let y = a * p[i].y + b * p[i + 1].y + ((a * a * a - a) * bend[i] + (b * b * b - b) * bend[i + 1]) * width * width / 6
@@ -88,20 +90,24 @@ nonisolated extension PSDAdjustments {
         let most = 19
         var curve = settings.channels[channel]
         if curve.count > most {
+            let first = curve[0].x, last = curve[curve.count - 1].x
             curve = (0..<most).map { step in
-                let x = Double(step) * 255 / Double(most - 1)
+                let x = first + Double(step) * (last - first) / Double(most - 1)
                 return CurvePoint(x: x, y: settings.value(x, channel: channel))
             }
         }
         var result: [(input: Int, output: Int)] = []
-        for point in curve {
+        for (index, point) in curve.enumerated() {
             let place = (input: whole(point.x), output: min(255, max(0, whole(point.y))))
-            if let last = result.last, last.input >= place.input {
-                // The ends stay where they are.
-                if place.input == 255 { result[result.count - 1] = place }
-                continue
+            guard let last = result.last, last.input >= place.input else { result.append(place); continue }
+            // The ends stay where they are, or a level apart where there are only the two.
+            guard index == curve.count - 1 else { continue }
+            if result.count > 1 {
+                result[result.count - 1] = place
+            } else {
+                result[0].input = min(254, last.input)
+                result.append((input: result[0].input + 1, output: place.output))
             }
-            result.append(place)
         }
         return result
     }
@@ -267,12 +273,9 @@ nonisolated extension PSDAdjustments {
                 guard let output = reader.u16(), let input = reader.u16() else { return (nil, nil) }
                 curve.append(CurvePoint(x: Double(min(255, input)), y: Double(min(255, output))))
             }
-            guard channel < 4, curve.count >= 2 else { continue }
-            curve.sort { $0.x < $1.x }
-            // Before its first point and after its last, a curve stays level.
-            if curve[0].x != 0 { curve.insert(CurvePoint(x: 0, y: curve[0].y), at: 0) }
-            if curve[curve.count - 1].x != 255 { curve.append(CurvePoint(x: 255, y: curve[curve.count - 1].y)) }
-            settings.channels[channel] = curve
+            // Before its first point and after its last a curve stays level, here as in Photoshop.
+            guard channel < 4, let points = CurveRule.curves.repaired(curve) else { continue }
+            settings.channels[channel] = points
         }
         return (LayerAdjustment(kind: .curves, curves: settings), nil)
     }

@@ -183,10 +183,10 @@ extension EditorSession {
     /// adjustment or filter is previewing in place of a layer's own pixels, as the canvas does; anything that writes
     /// pixels out wants the committed picture and leaves it off.
     func drawLiveComposite(_ document: CanvasDocument, in context: CGContext, onSurface: Bool = false, sixteenBit: Bool = false,
-                           hdr: Bool = false, previews: Bool = false) {
+                           hdr: Bool = false, previews: Bool = false, made: @escaping (UUID) -> (image: CGImage, frame: CGRect)? = { _ in nil }) {
         if !onSurface, document.layers.contains(where: { $0.adjustment != nil }) {
             AdjustmentSurface.draw(in: context, sixteenBit: sixteenBit, hdr: hdr) {
-                self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr, previews: previews)
+                self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr, previews: previews, made: made)
             }
             return
         }
@@ -232,6 +232,19 @@ extension EditorSession {
         live.resolution = scale
         live.adjustmentScale = scale
         live.adjustmentDocument = document.size
+        live.page = CGRect(origin: .zero, size: document.size)
+        live.frame = { id in
+            records[id].flatMap { LiveMaskRenderer.frame(of: self.displayedTransform(for: $0), effects: $0.effects, image: $0.asset?.image, document: document.size) }
+        }
+        live.drawPicture = { id, target in
+            guard let layer = records[id], layer.effects?.visible.isEmpty != false else { return false }
+            let transform = self.displayedTransform(for: layer), committed = self.displayedLayer(for: layer, onCanvas: previews)
+            let displayed = previews ? (self.colorPreviewLayer(for: committed, transform: transform) ?? committed) : committed
+            guard let image = displayed.asset?.image else { return false }
+            LayerRenderer.draw(image, transform: transform, center: transform.center, in: target)
+            return true
+        }
+        live.made = made
         live.adjustment = { id in records[id].flatMap { $0.adjustment?.placed(by: self.displayedTransform(for: $0)) } }
         live.adjustmentOpacity = { records[$0]?.effectiveOpacity(in: records) ?? 1 }
         live.adjustmentClip = { id, ctx in

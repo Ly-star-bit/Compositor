@@ -345,7 +345,8 @@ struct CameraRawTests {
         #expect(abs(baked[0] - 181) <= 2, "OK bakes the grade: \(baked)")
     }
 
-    /// OK stores the grade the eye left in the layer. A hidden slider must not come back on the next open.
+    /// OK stores the grade the eye left in the layer. The next open starts over it, and once it's undone opens with it: the
+    /// hidden slider must not come back.
     @Test func hiddenGroupStaysOutOfTheNextOpen() async throws {
         let input = try gray(width: 8, height: 8)
         let session = EditorSession()
@@ -362,6 +363,10 @@ struct CameraRawTests {
         let source = try pixels(input)
         #expect(baked != source)
 
+        session.beginFilter(.cameraRaw)
+        #expect(session.filterEdit?.settings.cameraRaw == CameraRawSettings())
+        session.cancelFilter()
+        session.undo()
         session.beginFilter(.cameraRaw)
         let restored = try #require(session.filterEdit).settings.cameraRaw
         #expect(restored.exposure == 0)

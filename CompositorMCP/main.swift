@@ -101,9 +101,14 @@ tool("move_layer", "Move a layer one position up or down among its siblings.",
      ["layer_id": uuid, "direction": ["enum": ["up", "down"]]])
 tool("delete_layer", "Delete a layer as an undoable edit. Groups and live mask sources are handled in the editor.",
      ["layer_id": uuid])
-tool("add_adjustment", "Add a non-destructive adjustment or filter layer, using a kind from get_project.",
+tool("add_adjustment", "Add a non-destructive adjustment or filter layer, using a kind from get_project. Camera Raw holds a "
+     + "whole photo grade in one layer: light, color, curve, color mixer, grading, detail, effects and lens corrections.",
      ["kind": string])
-tool("set_adjustment", "Update fields on a native adjustment layer. Read the existing settings with get_project.",
+tool("set_adjustment", "Update fields on a native adjustment layer. Read the existing settings with get_project; fields left "
+     + "out keep their values, and an array replaces the one there. A Camera Raw layer takes cameraRawSettings: exposure is "
+     + "-5 to 5 stops, most other sliders -100 to 100 (glow, grain, noise reduction and vignette shape 0 to 100, sharpenAmount 0 to 150), "
+     + "mixer.hue, .saturation and .luminance 8 values each from reds to magentas, curve points 0 to 1 on both axes; "
+     + "its geometry can't be used on a layer.",
      ["layer_id": uuid, "settings": ["type": "object"]])
 tool("add_mask", "Add a layer mask using the current selection, or fill it to reveal or hide the whole layer.", [:],
      ["reveal": boolean])

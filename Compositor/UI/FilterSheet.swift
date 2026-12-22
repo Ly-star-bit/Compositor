@@ -27,6 +27,7 @@ struct FilterSheet: View {
             switch edit?.kind ?? .gaussianBlur {
             case .curves:
                 CurvesControls(settings: Binding(get: { settings.curves }, set: { new in update { $0.curves = new } }),
+                               editor: Binding(get: { edit?.curveEditor ?? CurveGraphEditor(rule: .curves) }, set: { edit?.curveEditor = $0 }),
                                histogram: edit?.histogram)
             case .exposure:
                 control("Exposure", \.exposure.exposure, range: ExposureSettings.exposureRange, unit: "", decimals: 2, logarithmic: false)

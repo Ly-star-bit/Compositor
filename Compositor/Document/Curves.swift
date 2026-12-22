@@ -9,11 +9,12 @@ nonisolated struct CurvesSettings: Codable, Equatable, Sendable {
     var channels = Array(repeating: [CurvePoint(x: 0, y: 0), CurvePoint(x: 255, y: 255)], count: 4)
     var isValid: Bool {
         channels.count == 4 && channels.allSatisfy { points in
-            (2...32).contains(points.count) && points.first?.x == 0 && points.last?.x == 255
-            && points.allSatisfy { $0.x.isFinite && $0.y.isFinite && (0...255).contains($0.x) && (0...255).contains($0.y) }
+            (2...32).contains(points.count) && points.allSatisfy { $0.x.isFinite && $0.y.isFinite && (0...255).contains($0.x) && (0...255).contains($0.y) }
             && zip(points, points.dropFirst()).allSatisfy { $0.x < $1.x }
         }
     }
+    /// An end moved in from its corner: everything past it comes out as it does. From format version 28.
+    var movesEnds: Bool { channels.contains { $0.first?.x != 0 || $0.last?.x != 255 } }
     /// Shape-preserving cubic Hermite interpolation avoids overshoot between handles.
     func value(_ x: Double, channel: Int) -> Double {
         let p = channels[channel]
@@ -30,11 +31,14 @@ nonisolated struct CurvesSettings: Codable, Equatable, Sendable {
             + (-2*t*t*t+3*t*t)*p[i+1].y + (t*t*t-t*t)*h*slope(i+1)
         return min(255, max(0, y))
     }
+    /// Red's output, then green's, then blue's, 0…1, for each input level: its own curve, then RGB's over it.
+    var table: [Float] {
+        (1...3).flatMap { channel in (0...255).map { Float(value(value(Double($0), channel: channel), channel: 0)/255) } }
+    }
     func apply(_ image: CGImage) throws -> CGImage {
         guard isValid else { throw ProjectError.invalid }
         let ctx = try BrushRaster.context(width: image.width, height: image.height, mask: false)
         BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height), mask: false, context: ctx)
-        let table = (1...3).flatMap { channel in (0...255).map { Float(value(value(Double($0), channel: channel), channel: 0)/255) } }
         levels_apply(ctx.data!.assumingMemoryBound(to: UInt8.self), image.width*image.height, table)
         guard let result = ctx.makeImage() else { throw ExportError.render }
         return result

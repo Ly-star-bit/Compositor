@@ -17,15 +17,17 @@ extension UTType {
 
 nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write when they need it: 25 brought Color Lookup layers and Bloom / Glow's threshold,
-    /// and 26 liquify layers. A project with none of them still saves as `beforeVersion25`, and one without a liquify
-    /// layer as `beforeVersion26`, which builds from before those open.
-    static let current = 26
+    /// 26 Liquify layers, and 28 Camera Raw layers and curves whose ends are moved in (27 is the GIF branch's own). A project
+    /// is saved at the earliest version that has what it holds (24 when none of those), which builds from before the later
+    /// ones open.
+    static let current = 28
     static let beforeVersion25 = 24
     static let beforeVersion26 = 25
-    /// Every version `load` accepts: each one a release has written (1 through `current`), and 27 from the
-    /// GIF branch's own builds. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
+    static let beforeVersion28 = 26
+    /// Every version `load` accepts: each one a release has written (1 through `current`), 27 from the GIF branch's own
+    /// builds among them. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
-    static let supported = Set(1...current).union([27])
+    static let supported = Set(1...current)
 
     var format = "com.compositor.project"
     var version = ProjectManifest.current
@@ -173,7 +175,7 @@ nonisolated enum ProjectError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalid: String(localized: "This is not a valid Compositor project, or its metadata is damaged.")
-        case .version(let version): String(localized: "This project uses format version \(version). This app supports versions 1–\(ProjectManifest.current) and 27.")
+        case .version(let version): String(localized: "This project uses format version \(version). This app supports versions 1–\(ProjectManifest.current).")
         case .missingImage: String(localized: "An image inside the project is missing or damaged. The current document has not been replaced.")
         case .tooLarge: String(localized: "This project exceeds the supported canvas, layer, file-size, or \(DocumentLimits.documentBudgetMegapixels)-megapixel document limit.")
         case .encode: String(localized: "An image could not be saved. The previous project has not been replaced.")
@@ -222,8 +224,10 @@ actor ProjectStore {
                 manifest.layers[index].adjustment = adjustment
             }
         }
-        if manifest.version == ProjectManifest.current, !needsVersion26 {
-            manifest.version = needsVersion25 ? ProjectManifest.beforeVersion26 : ProjectManifest.beforeVersion25
+        let needsVersion28 = manifest.layers.contains { $0.adjustment?.needsVersion28 == true }
+        if manifest.version == ProjectManifest.current, !needsVersion28 {
+            manifest.version = needsVersion26 ? ProjectManifest.beforeVersion28
+                : needsVersion25 ? ProjectManifest.beforeVersion26 : ProjectManifest.beforeVersion25
         }
         try validate(manifest)
         let animatedIDs = Set(manifest.layers.filter { $0.gif != nil }.map(\.id))
@@ -639,13 +643,15 @@ actor ProjectStore {
                         throw ProjectError.invalid
                     }
                 }
+                // Camera Raw layers, and curves with their ends moved in, arrived in version 28.
+                guard manifest.version >= 28 || !adjustment.needsVersion28 else { throw ProjectError.invalid }
                 // Liquify layers arrived in version 26; the brush's moves are a file of the layer's own.
                 if adjustment.kind == .liquify || adjustment.liquifySettings != nil {
                     let file = adjustment.liquifySettings?.fieldFile
                     guard manifest.version >= 26, adjustment.kind == .liquify,
                           file == nil || file == "\(layer.id.uuidString).liquify" else { throw ProjectError.invalid }
                 }
-                // Bloom / Glow's threshold came with it.
+                // Bloom / Glow's threshold came with version 25.
                 if filterLayer?.bloomThreshold != nil {
                     guard manifest.version >= 25 else { throw ProjectError.invalid }
                 }

@@ -29,9 +29,11 @@ nonisolated struct SnapshotCompositor {
     private let hdr: Bool
     private let records: [UUID: ProjectLayerRecord]
     /// The layers that show, bottom to top.
-    private let visible: [UUID]
+    private var visible: [UUID]
     /// What the layers are drawn over: a picture of the region, made at the same depth.
     private var below: CGImage?
+    /// Camera Raw layers' pictures worked out already, each in its place in the document, and at this depth.
+    private var made: [UUID: (image: CGImage, frame: CGRect)] = [:]
 
     /// `region` of the document (all of it, when left out) flattened: at 8 bits a channel; with `sixteenBit` at 16; and
     /// with `hdr` too in half floats, keeping light brighter than white. Where strips can be used there is one for each
@@ -53,6 +55,25 @@ nonisolated struct SnapshotCompositor {
         }
     }
 
+    /// What the Camera Raw layer `id` works on, and where that lies in the document: everything under it, or with the
+    /// layer clipped, its base (all of it, past the canvas's edges too) and what is clipped to that under it. `made`: the
+    /// pictures of other Camera Raw layers that stand, so they aren't worked out again. Nil when it isn't in the snapshot.
+    static func picture(under id: UUID, in snapshot: ProjectSnapshot, sixteenBit: Bool, hdr: Bool,
+                        made: [UUID: (image: CGImage, frame: CGRect)] = [:]) throws -> (image: CGImage, frame: CGRect)? {
+        try LiveMaskGraph.validate(snapshot.manifest.layers)
+        return try autoreleasepool {
+            var compositor = SnapshotCompositor(snapshot, sixteenBit: sixteenBit, hdr: hdr && sixteenBit)
+            compositor.made = made
+            guard let index = compositor.visible.firstIndex(of: id) else { return nil }
+            let page = CGRect(x: 0, y: 0, width: snapshot.manifest.width, height: snapshot.manifest.height)
+            if let base = compositor.records[id]?.maskSourceID {
+                return try compositor.renderer(page, of: compositor.visible, pictures: [:]).picture(under: id, clippedTo: base)
+            }
+            compositor.visible = Array(compositor.visible[..<index])
+            return (try compositor.composite(page, cores: ProcessInfo.processInfo.activeProcessorCount, strips: nil), page)
+        }
+    }
+
     private init(_ snapshot: ProjectSnapshot, sixteenBit: Bool, hdr: Bool) {
         self.snapshot = snapshot
         self.sixteenBit = sixteenBit
@@ -62,29 +83,54 @@ nonisolated struct SnapshotCompositor {
     }
 
     private func composite(_ region: CGRect, cores: Int, strips wanted: Int?) throws -> CGImage {
+        let page = CGRect(x: 0, y: 0, width: snapshot.manifest.width, height: snapshot.manifest.height)
+        // A Camera Raw layer goes by the whole picture, so a part of it is cut from the whole.
+        if below == nil, region != page, visible.contains(where: { records[$0]?.adjustment?.kind == .cameraRaw && records[$0]?.maskSourceID == nil }) {
+            let whole = try composite(page, cores: cores, strips: wanted), part = try context(width: Int(region.width), height: Int(region.height))
+            BrushRaster.draw(whole, in: page.offsetBy(dx: -region.minX, dy: -region.minY), mask: false, context: part)
+            guard let image = part.makeImage() else { throw ExportError.render }
+            return image
+        }
         let width = Int(region.width), height = Int(region.height)
-        let whole = try context(width: width, height: height)
         let count = min(height, wanted ?? (width * height < Self.minimumPixels ? 1
             : max(1, min(cores, height / Self.minimumRows))))
-        if count > 1, canDrawInStrips, let data = whole.data {
-            nonisolated(unsafe) let pixels = data
-            let rowBytes = whole.bytesPerRow
-            let strips = (0..<count).map { height * $0 / count..<height * ($0 + 1) / count }
-            let drawn = strips.map { max(0, $0.lowerBound - Self.overlap)..<min(height, $0.upperBound + Self.overlap) }
-            // Made before any is drawn, so running out of memory throws here. Each is one strip's alone.
-            nonisolated(unsafe) let contexts = try drawn.map { try context(width: width, height: $0.count) }
-            let pictures = prepare()
-            DispatchQueue.concurrentPerform(iterations: count) { index in
-                autoreleasepool {
-                    let context = contexts[index], rows = drawn[index], own = strips[index]
-                    draw(CGRect(x: region.minX, y: region.minY + CGFloat(rows.lowerBound), width: region.width, height: CGFloat(rows.count)),
-                         of: region, pictures: pictures, in: context)
-                    guard let from = context.data else { return }
-                    memcpy(pixels + own.lowerBound * rowBytes, from + (own.lowerBound - rows.lowerBound) * rowBytes, own.count * rowBytes)
-                }
+        // Bottom to top: layers a strip can draw as the whole does, in strips; the ones between them, which work a pixel
+        // out from others around it or from where it lies, at once over all of it.
+        var drawn: CGImage?
+        for run in count > 1 ? runs : [(visible, false)] {
+            drawn = try autoreleasepool {
+                try run.inStrips ? strips(of: run.ids, over: drawn ?? below, region, count: count) : whole(of: run.ids, over: drawn ?? below, region)
             }
-        } else {
-            draw(region, of: region, pictures: [:], in: whole)
+        }
+        return try drawn ?? whole(of: [], over: below, region)
+    }
+
+    private func whole(of ids: [UUID], over below: CGImage?, _ region: CGRect) throws -> CGImage {
+        let whole = try context(width: Int(region.width), height: Int(region.height))
+        draw(ids, in: region, of: region, over: below, pictures: [:], in: whole)
+        guard let image = whole.makeImage() else { throw ExportError.render }
+        return image
+    }
+
+    private func strips(of ids: [UUID], over below: CGImage?, _ region: CGRect, count: Int) throws -> CGImage {
+        let width = Int(region.width), height = Int(region.height)
+        let whole = try context(width: width, height: height)
+        guard let data = whole.data else { throw ExportError.render }
+        nonisolated(unsafe) let pixels = data
+        let rowBytes = whole.bytesPerRow
+        let strips = (0..<count).map { height * $0 / count..<height * ($0 + 1) / count }
+        let drawn = strips.map { max(0, $0.lowerBound - Self.overlap)..<min(height, $0.upperBound + Self.overlap) }
+        // Made before any is drawn, so running out of memory throws here. Each is one strip's alone.
+        nonisolated(unsafe) let contexts = try drawn.map { try context(width: width, height: $0.count) }
+        let pictures = prepare(ids)
+        DispatchQueue.concurrentPerform(iterations: count) { index in
+            autoreleasepool {
+                let context = contexts[index], rows = drawn[index], own = strips[index]
+                draw(ids, in: CGRect(x: region.minX, y: region.minY + CGFloat(rows.lowerBound), width: region.width, height: CGFloat(rows.count)),
+                     of: region, over: below, pictures: pictures, in: context)
+                guard let from = context.data else { return }
+                memcpy(pixels + own.lowerBound * rowBytes, from + (own.lowerBound - rows.lowerBound) * rowBytes, own.count * rowBytes)
+            }
         }
         guard let image = whole.makeImage() else { throw ExportError.render }
         return image
@@ -96,12 +142,33 @@ nonisolated struct SnapshotCompositor {
         sixteenBit ? try DeepLayer.context(width: width, height: height, hdr: hdr) : try BrushRaster.context(width: width, height: height, mask: false)
     }
 
-    /// Whether strips drawn apart come out as the picture drawn whole does: nothing that shows works a pixel out from
-    /// others around it or from where it lies, which a strip can't see past its rows, and the pixels every strip needs
-    /// aren't more than can be kept at once.
-    private var canDrawInStrips: Bool {
-        guard visible.allSatisfy({ records[$0]?.adjustment?.kind.isPerPixel ?? true }) else { return false }
-        let made = visible.reduce(0) { total, id in
+    /// The layers that show in runs, bottom to top, and whether strips of each, drawn apart, come out as the run drawn
+    /// whole does: nothing in it works a pixel out from others around it or from where it lies, which a strip can't see
+    /// past its rows, and the pixels every strip needs aren't more than can be kept at once. A layer stays with the ones
+    /// clipped to it.
+    private var runs: [(ids: [UUID], inStrips: Bool)] {
+        var runs: [(ids: [UUID], inStrips: Bool)] = []
+        for id in visible {
+            let inStrips = records[id]?.adjustment?.kind.isPerPixel ?? true
+            if let source = records[id]?.maskSourceID, let last = runs.indices.last, let base = runs[last].ids.firstIndex(of: source) {
+                guard runs[last].inStrips, !inStrips else { runs[last].ids.append(id); continue }
+                // The whole stack goes with it.
+                let stack = runs[last].ids[base...] + [id]
+                runs[last].ids.removeSubrange(base...)
+                if runs[last].ids.isEmpty { runs.removeLast() }
+                runs.append((Array(stack), false))
+            } else if let last = runs.indices.last, runs[last].inStrips == inStrips {
+                runs[last].ids.append(id)
+            } else {
+                runs.append(([id], inStrips))
+            }
+        }
+        for index in runs.indices where runs[index].inStrips { runs[index].inStrips = fits(runs[index].ids) }
+        return runs
+    }
+
+    private func fits(_ ids: [UUID]) -> Bool {
+        let made = ids.reduce(0) { total, id in
             guard let layer = records[id], let asset = snapshot.images[id] else { return total }
             let pixels = asset.image.width * asset.image.height
             return total + (sixteenBit && asset.deep != nil && asset.raster != nil ? pixels * 8 : 0)
@@ -112,9 +179,9 @@ nonisolated struct SnapshotCompositor {
 
     /// What every strip needs of each layer, worked out once before they start: left to them, each would lay out a
     /// painted 16-bit layer, or draw a large layer's effects, all over again for itself.
-    private func prepare() -> [UUID: Picture] {
+    private func prepare(_ ids: [UUID]) -> [UUID: Picture] {
         var pictures: [UUID: Picture] = [:]
-        for id in Set(visible + visible.compactMap { records[$0]?.maskSourceID }) { pictures[id] = picture(of: id) }
+        for id in Set(ids + ids.compactMap { records[$0]?.maskSourceID }) { pictures[id] = picture(of: id) }
         // The halvings and extents drawing looks up, found here once rather than by every strip at the same moment.
         let drawn = pictures.map { (records[$0.key]?.transform, $0.value) }
         let masks = snapshot.manifest.layers.compactMap { snapshot.mask(for: $0)?.enabledImage }
@@ -137,11 +204,20 @@ nonisolated struct SnapshotCompositor {
         return Picture(image: image, mask: mask, effects: LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects))
     }
 
-    /// Draws `bounds` of the document, some rows of `region`, into `context`, whose pixels are those rows. `pictures`: the
-    /// layers' that were worked out beforehand; any other's is as it is drawn, and let go again.
-    private func draw(_ bounds: CGRect, of region: CGRect, pictures: [UUID: Picture], in context: CGContext) {
+    /// Draws `ids` in `bounds` of the document, some rows of `region`, into `context`, whose pixels are those rows, over
+    /// `below`. `pictures`: the layers' that were worked out beforehand; any other's is as it is drawn, and let go again.
+    private func draw(_ ids: [UUID], in bounds: CGRect, of region: CGRect, over below: CGImage?, pictures: [UUID: Picture], in context: CGContext) {
         context.translateBy(x: -bounds.minX, y: -bounds.minY)
         if let below { BrushRaster.draw(below, in: region, mask: false, context: context) }
+        let live = renderer(bounds, of: ids, pictures: pictures)
+        FolderMaskClip.draw(ids, parent: { records[$0]?.parentID }, clip: { id in
+            guard let folder = records[id], let image = snapshot.mask(for: folder)?.enabledImage else { return nil }
+            let clip = FolderMaskClip(image: image, transform: folder.transform)
+            return { clip.apply(center: folder.transform.center, in: $0) }
+        }, in: context) { live.drawComposite($0, in: context) }
+    }
+
+    private func renderer(_ bounds: CGRect, of ids: [UUID], pictures: [UUID: Picture]) -> LiveMaskRenderer {
         let live = LiveMaskRenderer(bounds: bounds, source: { records[$0]?.maskSourceID }) { id, target in
             guard let layer = records[id], let picture = pictures[id] ?? picture(of: id) else { return }
             let opacity = layer.effectiveOpacity(in: records)
@@ -176,12 +252,21 @@ nonisolated struct SnapshotCompositor {
             let placed = layer.maskPlacement ?? layer.transform
             return FolderMaskClip(image: image, transform: placed).area(center: placed.center)
         }
-        live.prepareStacks(visible, parent: { records[$0]?.parentID }, blend: { records[$0]?.blendMode ?? .normal })
-        FolderMaskClip.draw(visible, parent: { records[$0]?.parentID }, clip: { id in
-            guard let folder = records[id], let image = snapshot.mask(for: folder)?.enabledImage else { return nil }
-            let clip = FolderMaskClip(image: image, transform: folder.transform)
-            return { clip.apply(center: folder.transform.center, in: $0) }
-        }, in: context) { live.drawComposite($0, in: context) }
+        live.page = CGRect(x: 0, y: 0, width: snapshot.manifest.width, height: snapshot.manifest.height)
+        live.frame = { id in
+            guard let layer = records[id] else { return nil }
+            return LiveMaskRenderer.frame(of: layer.transform, effects: layer.effects, image: snapshot.images[id]?.image,
+                                          document: CGSize(width: snapshot.manifest.width, height: snapshot.manifest.height))
+        }
+        live.drawPicture = { id, target in
+            guard let layer = records[id], layer.effects?.visible.isEmpty != false, let asset = snapshot.images[id] else { return false }
+            let image = sixteenBit ? (try? DeepLayer.flattened(asset)) ?? asset.image : asset.image
+            LayerRenderer.draw(image, transform: layer.transform, center: layer.transform.center, in: target)
+            return true
+        }
+        live.made = { made[$0] }
+        live.prepareStacks(ids, parent: { records[$0]?.parentID }, blend: { records[$0]?.blendMode ?? .normal })
+        return live
     }
 }
 

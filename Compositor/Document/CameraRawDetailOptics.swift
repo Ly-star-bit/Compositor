@@ -1,7 +1,7 @@
 import AppKit
 
 /// Sharpening and manual noise reduction. Amount is 0…150; the rest use Camera Raw's usual 0…100 ranges.
-nonisolated struct CameraRawDetailSettings: Equatable, Sendable {
+nonisolated struct CameraRawDetailSettings: Codable, Equatable, Sendable {
     var sharpenAmount: Double = 0
     var sharpenRadius: Double = 10
     var sharpenDetail: Double = 25
@@ -38,13 +38,16 @@ nonisolated struct CameraRawDetailSettings: Equatable, Sendable {
     func applying(shows: Bool) -> Self { shows ? self : Self() }
 }
 
-/// Lens profile toggles, manual distortion, defringe, and lens-vignetting correction. Profile metadata is not
-/// available on a rendered layer, so the profile sliders only scale generic correction strength.
-nonisolated struct CameraRawOpticsSettings: Equatable, Sendable {
+/// Lens profile toggles, manual distortion, defringe, and lens-vignetting correction. With a `lens` picked the profile
+/// sliders scale its measured faults; without one, a generic correction.
+nonisolated struct CameraRawOpticsSettings: Codable, Equatable, Sendable {
     var removeChromaticAberration = false
     var enableLensProfile = false
     var profileDistortion: Double = 100
     var profileVignetting: Double = 100
+    /// The lens whose measurements the profile corrects by. Nil: none was picked, or the settings are from before there
+    /// were any to pick.
+    var lens: CameraRawLensProfile?
     /// −100…100, same sign convention as the Lens Correction filter.
     var distortion: Double = 0
     var purpleAmount: Double = 0
@@ -82,6 +85,8 @@ nonisolated struct CameraRawOpticsSettings: Equatable, Sendable {
         result.greenHueHigh = ImageAdjustmentPixels.clamp(greenHueHigh, Self.hueRange, 120)
         if result.purpleHueLow > result.purpleHueHigh { swap(&result.purpleHueLow, &result.purpleHueHigh) }
         if result.greenHueLow > result.greenHueHigh { swap(&result.greenHueLow, &result.greenHueHigh) }
+        // A lens that can't be right is dropped with its correction, which would otherwise turn into the generic one.
+        if let lens, !lens.isValid { result.lens = nil; result.enableLensProfile = false }
         return result
     }
 
@@ -125,5 +130,48 @@ nonisolated extension CameraRawSettings {
                                      detail.noiseLuminance, detail.noiseLuminanceDetail, detail.noiseLuminanceContrast,
                                      detail.noiseColor, detail.noiseColorDetail, detail.noiseColorSmoothness, scale)
         }
+    }
+}
+
+extension CameraRawDetailSettings {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.sharpenAmount, into: &sharpenAmount)
+        try values.read(.sharpenRadius, into: &sharpenRadius)
+        try values.read(.sharpenDetail, into: &sharpenDetail)
+        try values.read(.sharpenMasking, into: &sharpenMasking)
+        try values.read(.noiseLuminance, into: &noiseLuminance)
+        try values.read(.noiseLuminanceDetail, into: &noiseLuminanceDetail)
+        try values.read(.noiseLuminanceContrast, into: &noiseLuminanceContrast)
+        try values.read(.noiseColor, into: &noiseColor)
+        try values.read(.noiseColorDetail, into: &noiseColorDetail)
+        try values.read(.noiseColorSmoothness, into: &noiseColorSmoothness)
+    }
+}
+
+extension CameraRawOpticsSettings {
+    /// What isn't named keeps its default, so settings written before a slider existed still read.
+    nonisolated init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try values.read(.removeChromaticAberration, into: &removeChromaticAberration)
+        try values.read(.enableLensProfile, into: &enableLensProfile)
+        try values.read(.profileDistortion, into: &profileDistortion)
+        try values.read(.profileVignetting, into: &profileVignetting)
+        // Nothing read from it is worth not opening the rest for: unreadable, it's a lens that isn't valid.
+        if values.contains(.lens), try !values.decodeNil(forKey: .lens) {
+            lens = (try? values.decode(CameraRawLensProfile.self, forKey: .lens)) ?? CameraRawLensProfile.unreadable
+        }
+        try values.read(.distortion, into: &distortion)
+        try values.read(.purpleAmount, into: &purpleAmount)
+        try values.read(.purpleHueLow, into: &purpleHueLow)
+        try values.read(.purpleHueHigh, into: &purpleHueHigh)
+        try values.read(.greenAmount, into: &greenAmount)
+        try values.read(.greenHueLow, into: &greenHueLow)
+        try values.read(.greenHueHigh, into: &greenHueHigh)
+        try values.read(.vignetteAmount, into: &vignetteAmount)
+        try values.read(.vignetteMidpoint, into: &vignetteMidpoint)
     }
 }

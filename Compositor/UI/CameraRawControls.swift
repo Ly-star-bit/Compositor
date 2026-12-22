@@ -16,9 +16,14 @@ struct CameraRawControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             histogram
+            CameraRawCompareBar(session: session)
+            CameraRawPresetBar(session: session)
+            CameraRawLayerBar(session: session)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Section.allCases) { section in
+                    CameraRawMaskSection(session: session)
+                    // A layer has no pixels of its own for Geometry to move.
+                    ForEach(Section.allCases.filter { $0 != .geometry || !session.editsCameraRawLayer }) { section in
                         disclosure(section)
                     }
                 }
@@ -67,6 +72,12 @@ struct CameraRawControls: View {
             Text(mode == .histogram ? "Histogram" : "Vectorscope")
                 .font(.system(size: 13, weight: .semibold))
             Spacer(minLength: 0)
+            Button("Last Applied") { session.applyLastCameraRaw() }
+                .controlSize(.small)
+                .disabled(session.lastCameraRaw == nil)
+                .help(session.lastCameraRaw == nil
+                      ? "Nothing to put on yet: Camera Raw hasn’t been applied in this document since Compositor was opened."
+                      : "Put on what was last applied in this document. If the picture already has it, it goes on again on top.")
             Button("Previous Settings") { session.applyPreviousCameraRaw() }
                 .controlSize(.small)
                 .disabled(session.previousCameraRaw == nil)

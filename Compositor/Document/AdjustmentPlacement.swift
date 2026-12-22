@@ -133,6 +133,7 @@ nonisolated extension LayerAdjustment {
     func moved(by move: CanvasMove, canvas: CGSize) -> LayerAdjustment {
         var result = self
         func scaled(_ size: inout Double) { size *= move.scale }
+        result.cameraRawMask = cameraRawMask?.moved(by: move)
         switch kind {
         case .gaussianBlur where move.scale != 1:
             result.gaussianRadius = min(250, max(0.1, gaussianRadius * move.scale))
@@ -169,6 +170,8 @@ nonisolated extension LayerAdjustment {
             var sharpen = filterLayer.resolvedSharpen
             scaled(&sharpen.radius)
             result.filterLayer.sharpen = SharpenLayerSettings(sharpen.applied(to: FilterSettings()))
+        case .cameraRaw where move.scale != 1:
+            result.cameraRaw = cameraRaw.sized(by: move.scale).asLayer
         case .lensEffects:
             guard let lens = filterLayer.lens else { break }
             result.filterLayer.lens?.starAngle = move.angle(lens.starAngle)

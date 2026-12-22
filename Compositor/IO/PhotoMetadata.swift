@@ -64,6 +64,10 @@ nonisolated struct PhotoMetadata: Equatable, Sendable {
     }
 
     private(set) var fields: [Group: [String: Value]] = [:]
+    /// The photo's size as it was imported and, for a RAW, whether its lens was corrected then: what Camera Raw's lens
+    /// profiles need to know. Kept in the project, never written into an export.
+    var frame: CGSize?
+    var rawLensCorrected: Bool?
     var isEmpty: Bool { fields.isEmpty }
     /// Where it was taken is in it: left out of exports unless asked for.
     var hasLocation: Bool { self[.gps, kCGImagePropertyGPSLatitude] != nil && self[.gps, kCGImagePropertyGPSLongitude] != nil }
@@ -186,9 +190,15 @@ extension PhotoMetadata: Codable {
                 set(group, key.stringValue, value)
             }
         }
+        if let sides = try? groups.decode([Double].self, forKey: Key(stringValue: "frame")), sides.count == 2, sides.allSatisfy({ $0 >= 1 && $0 <= 1e6 }) {
+            frame = CGSize(width: sides[0], height: sides[1])
+        }
+        rawLensCorrected = try? groups.decode(Bool.self, forKey: Key(stringValue: "rawLensCorrected"))
     }
     nonisolated func encode(to encoder: Encoder) throws {
         var groups = encoder.container(keyedBy: Key.self)
+        if let frame { try groups.encode([frame.width, frame.height], forKey: Key(stringValue: "frame")) }
+        try groups.encodeIfPresent(rawLensCorrected, forKey: Key(stringValue: "rawLensCorrected"))
         for (group, fields) in fields {
             var values = groups.nestedContainer(keyedBy: Key.self, forKey: Key(stringValue: group.rawValue))
             for (key, value) in fields {
