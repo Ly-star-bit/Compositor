@@ -1147,7 +1147,7 @@ final class CanvasView: NSView {
             || SeparableBlend.needsSurface(session.displayedBlendMode(for: $0)) }) {
             let visible = document.effectiveVisibleIDs
             let padding = document.layers.filter { visible.contains($0.id) }
-                .compactMap(\.adjustment).map(\.samplingMargin).max() ?? 0
+                .compactMap(\.drawnAdjustment).map(\.samplingMargin).max() ?? 0
             // The document where it's drawn: no adjustment needs to read past it.
             let corner = center(.zero), far = center(CGPoint(x: document.size.width, y: document.size.height))
             let page = CGRect(x: min(corner.x, far.x), y: min(corner.y, far.y), width: abs(far.x - corner.x), height: abs(far.y - corner.y))
@@ -1354,7 +1354,10 @@ final class CanvasView: NSView {
             LayerRenderer.draw(text.image, transform: text.transform, center: center(text.transform.center), scale: scale, in: context)
         }
         let live = LiveMaskRenderer(bounds: context.boundingBoxOfClipPath, source: { byID[$0]?.maskSourceID }, drawOwn: drawOwnWithDraft)
-        live.adjustment = { byID[$0]?.adjustment }
+        live.adjustment = { [weak self] id in
+            guard let self, let layer = byID[id] else { return nil }
+            return layer.adjustment?.placed(by: self.session.displayedTransform(for: layer))
+        }
         live.adjustmentOpacity = { byID[$0]?.effectiveOpacity(in: byID) ?? 1 }
         // Adjustments run on the surface's pixels, one per screen pixel (see AdjustmentSurface).
         live.adjustmentScale = scale * LayerRenderer.deviceScale(of: context)
@@ -4166,7 +4169,7 @@ extension CanvasView {
             guard let layer = byID[id] else { continue }
             let mode = session.displayedBlendMode(for: layer)
             note("layer \(id) \(mode)")
-            if let adjustment = layer.adjustment {
+            if let adjustment = layer.adjustment?.placed(by: session.displayedTransform(for: layer)) {
                 guard layer.maskSourceID == nil else { continue }
                 // Its folders' masks are part of what it's drawn through.
                 var folder = layer.parentID, depth = 0
@@ -4211,7 +4214,7 @@ extension CanvasView {
                 group = drafts(after: id, over: group)
                 for childID in children {
                     guard let child = byID[childID] else { continue }
-                    if let adjustment = child.adjustment {
+                    if let adjustment = child.adjustment?.placed(by: session.displayedTransform(for: child)) {
                         note(adjustmentPrint(child, adjustment))
                         guard let changed = adjusted(group, by: child, adjustment: adjustment, folders: false) else { return nil }
                         group = changed

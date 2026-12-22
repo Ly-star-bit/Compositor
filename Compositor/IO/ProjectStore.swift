@@ -17,9 +17,11 @@ extension UTType {
 
 nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write when they need it: 25 brought Color Lookup layers and Bloom / Glow's threshold,
-    /// so a project with neither still saves as `beforeVersion25`, which builds from before it open.
-    static let current = 25
+    /// and 26 liquify layers. A project with none of them still saves as `beforeVersion25`, and one without a liquify
+    /// layer as `beforeVersion26`, which builds from before those open.
+    static let current = 26
     static let beforeVersion25 = 24
+    static let beforeVersion26 = 25
     /// Every version `load` accepts: each one a release has written (1 through `current`), and 27 from the
     /// GIF branch's own builds. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -209,7 +211,20 @@ actor ProjectStore {
                 manifest.layers[index].adjustment = adjustment
             }
         }
-        if manifest.version == ProjectManifest.current, !needsVersion25 { manifest.version = ProjectManifest.beforeVersion25 }
+        // A liquify layer's brush moves go in a file of their own.
+        var needsVersion26 = false
+        for index in manifest.layers.indices {
+            guard var adjustment = manifest.layers[index].adjustment, adjustment.kind == .liquify else { continue }
+            needsVersion26 = true
+            if var settings = adjustment.liquifySettings {
+                settings.fieldFile = settings.brush == nil ? nil : "\(manifest.layers[index].id.uuidString).liquify"
+                adjustment.liquifySettings = settings
+                manifest.layers[index].adjustment = adjustment
+            }
+        }
+        if manifest.version == ProjectManifest.current, !needsVersion26 {
+            manifest.version = needsVersion25 ? ProjectManifest.beforeVersion26 : ProjectManifest.beforeVersion25
+        }
         try validate(manifest)
         let animatedIDs = Set(manifest.layers.filter { $0.gif != nil }.map(\.id))
         guard Set(snapshot.animations.keys) == animatedIDs else { throw ProjectError.invalid }
@@ -220,6 +235,9 @@ actor ProjectStore {
         for layer in manifest.layers {
             if let look = layer.adjustment?.colorLookSettings, let file = look.tableFile, let table = look.table {
                 others[file] = ColorLook.cubeFile(table, title: look.importedName)
+            }
+            if let settings = layer.adjustment?.liquifySettings, let file = settings.fieldFile, let brush = settings.brush {
+                others[file] = try brush.fileData()
             }
           for isMask in [false, true] {
             guard let filename = isMask ? layer.maskFile : layer.imageFile else { continue }
@@ -450,6 +468,18 @@ actor ProjectStore {
             do { manifest.layers[index].adjustment?.colorLookSettings?.table = try ColorLook.readCube(Data(contentsOf: tableURL)).table }
             catch { throw ProjectError.missingImage }
         }
+        // Liquify layers' brush moves.
+        for index in manifest.layers.indices {
+            guard var settings = manifest.layers[index].adjustment?.liquifySettings, let file = settings.fieldFile else { continue }
+            let fieldURL = url.appendingPathComponent("images").appendingPathComponent(file)
+            try checkFile(fieldURL, inside: url, maximumBytes: 64 * 1024 * 1024)
+            let brush: LiquifyField
+            do { brush = try LiquifyField.read(Data(contentsOf: fieldURL)) }
+            catch { throw ProjectError.missingImage }
+            guard brush.columns == settings.columns, brush.rows == settings.rows else { throw ProjectError.invalid }
+            settings.setBrush(brush)
+            manifest.layers[index].adjustment?.liquifySettings = settings
+        }
         return ProjectSnapshot(manifest: manifest, images: images, masks: masks, animations: animations)
     }
 
@@ -608,6 +638,12 @@ actor ProjectStore {
                           look.tableFile == nil || (look.isImported && look.tableFile == "\(layer.id.uuidString).cube") else {
                         throw ProjectError.invalid
                     }
+                }
+                // Liquify layers arrived in version 26; the brush's moves are a file of the layer's own.
+                if adjustment.kind == .liquify || adjustment.liquifySettings != nil {
+                    let file = adjustment.liquifySettings?.fieldFile
+                    guard manifest.version >= 26, adjustment.kind == .liquify,
+                          file == nil || file == "\(layer.id.uuidString).liquify" else { throw ProjectError.invalid }
                 }
                 // Bloom / Glow's threshold came with it.
                 if filterLayer?.bloomThreshold != nil {

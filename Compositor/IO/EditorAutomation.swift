@@ -596,7 +596,7 @@ final class EditorAutomation {
         case .lensEffects: var fl = copy.filterLayer; fl.lens = fl.lens ?? LensEffectSettings(); copy.filterLayerSettings = fl
         case .sharpen: var fl = copy.filterLayer; fl.sharpen = fl.resolvedSharpen; copy.filterLayerSettings = fl
         case .reduceNoise: var fl = copy.filterLayer; fl.reduceNoise = fl.resolvedReduceNoise; copy.filterLayerSettings = fl
-        case .levels, .curves, .invert: break
+        case .levels, .curves, .invert, .liquify: break
         }
         return copy
     }
@@ -620,6 +620,11 @@ final class EditorAutomation {
         if let table = old.colorLookSettings?.table, old.colorLook.isImported, value.colorLook.isImported,
            value.colorLookSettings?.importedName == old.colorLookSettings?.importedName {
             value.colorLookSettings?.table = table
+        }
+        // Nor are a liquify layer's brush moves: they stay while its field keeps its size.
+        if let brush = old.liquifySettings?.brush, value.liquifySettings?.columns == brush.columns,
+           value.liquifySettings?.rows == brush.rows {
+            value.liquifySettings?.setBrush(brush)
         }
         if let field = value.invalidField { throw Failure("Invalid setting for \"\(field)\".") }
         return value

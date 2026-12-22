@@ -170,7 +170,7 @@ import Testing
         #expect(session.adjustmentOriginal?.kind == kind)
         #expect(!session.showsBusy)
         switch kind {
-        case .invert: return   // filtered out above: no editor to share
+        case .invert, .liquify: return   // filtered out above: no editor to share
         case .levels:
             let edit = try #require(session.levels)
             await edit.histogramTask?.value
@@ -251,7 +251,7 @@ import Testing
         session.adjustmentEditingID = id
         await session.beginAdjustmentEditing(id)
         switch kind {
-        case .invert: return   // filtered out above: nothing to reopen
+        case .invert, .liquify: return   // filtered out above: nothing to reopen
         case .levels:
             #expect(session.levels?.settings == saved.levels)
             session.updateLevels(LevelsSettings(), preview: true)

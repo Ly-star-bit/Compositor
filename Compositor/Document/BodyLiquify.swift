@@ -1,7 +1,7 @@
 import CoreGraphics
 import Vision
 
-nonisolated enum BodyJoint: CaseIterable, Sendable {
+nonisolated enum BodyJoint: String, CaseIterable, Sendable, Codable, CodingKeyRepresentable {
     case nose, neck, leftShoulder, rightShoulder, leftElbow, rightElbow, leftWrist, rightWrist
     case leftHip, rightHip, leftKnee, rightKnee, leftAnkle, rightAnkle
 
@@ -46,7 +46,7 @@ nonisolated enum BodyJoint: CaseIterable, Sendable {
 
 /// A body's joints as Vision finds them, in the layer's pixels (rows top-down). Sides are the picture's: `left…` is the one
 /// nearer its left edge, whichever of the person's sides that is.
-nonisolated struct BodyPose: Equatable, Sendable {
+nonisolated struct BodyPose: Equatable, Sendable, Codable {
     var joints: [BodyJoint: CGPoint]
     /// How much of the sliders this body takes, 0…1: less where a recipe is lighter on some of the people.
     var share = 1.0
@@ -58,7 +58,7 @@ nonisolated struct BodyPose: Equatable, Sendable {
 
 /// Body Liquify's sliders, each −100…100: positive makes the waist, shoulders, arms and legs slimmer, the legs longer and
 /// the head smaller; negative the other way.
-nonisolated struct BodyAdjustments: Equatable, Sendable {
+nonisolated struct BodyAdjustments: Equatable, Sendable, Codable {
     var waist = 0.0, shoulders = 0.0, arms = 0.0, legs = 0.0, legLength = 0.0, headSize = 0.0
     static let range = -100.0...100.0
 

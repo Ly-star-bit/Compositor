@@ -163,7 +163,7 @@ nonisolated struct SnapshotCompositor {
         live.sixteenBit = sixteenBit
         live.hdr = hdr
         live.adjustmentDocument = CGSize(width: snapshot.manifest.width, height: snapshot.manifest.height)
-        live.adjustment = { records[$0]?.adjustment }
+        live.adjustment = { records[$0]?.drawnAdjustment }
         live.adjustmentOpacity = { records[$0]?.effectiveOpacity(in: records) ?? 1 }
         live.adjustmentClip = { id, ctx in
             if let layer = records[id], let image = snapshot.mask(for: layer)?.enabledImage {

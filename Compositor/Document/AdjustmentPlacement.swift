@@ -53,6 +53,9 @@ nonisolated struct CanvasMove {
         return CGPoint(x: middle.x + (point.x - middle.x) * share, y: middle.y + (point.y - middle.y) * share)
     }
 
+    /// Back again: from the canvas after the change to the one before it.
+    var inverse: CanvasMove { CanvasMove(map.inverse) }
+
     func point(_ point: CGPoint) -> CGPoint {
         let p = projected(inFront(point))
         return CGPoint(x: p.x / p.z, y: p.y / p.z)
@@ -125,7 +128,8 @@ nonisolated extension CanvasMove {
 nonisolated extension LayerAdjustment {
     /// This adjustment after `move` changed the canvas, `canvas` its size before: its positions and angles stay on the same
     /// content and its sizes grow with it, each within the range its slider has. Grain and noise are patterns of the canvas
-    /// itself, a lens's streaks and Vignette proportions of it: those start over on the new one.
+    /// itself, a lens's streaks and Vignette proportions of it: those start over on the new one. A liquify layer's field
+    /// rides on its layer's placement, which moves with it; Perspective Crop, which places the layer anew, regrids it.
     func moved(by move: CanvasMove, canvas: CGSize) -> LayerAdjustment {
         var result = self
         func scaled(_ size: inout Double) { size *= move.scale }

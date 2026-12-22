@@ -492,14 +492,15 @@ struct CompositorApp: App {
                         if !filterLayers.isEmpty {
                             Divider()
                             ForEach(filterLayers, id: \.self) { kind in
-                                Button(kind.title + "…") { session.addAdjustment(kind) }
+                                Button(kind.title + (kind.isEditable ? "…" : "")) { session.addAdjustment(kind) }
                                     .assignableShortcut(kind.shortcutTitle)
                             }
                         }
                     }.disabled(!session.canEditLayers || !session.hasDocument)
                     Button("Edit Adjustment…") {
                         session.adjustmentEditingID = session.activeLayerID
-                    }.assignableShortcut("Edit Adjustment").disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
+                    }.assignableShortcut("Edit Adjustment").disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil
+                        || session.activeLayer?.adjustment?.kind == .liquify && session.activeLayer?.adjustment?.opensEditor != true)
                     Divider()
                     Button(session.canTransformSelection ? "Free Transform Selection" : "Free Transform") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)

@@ -130,6 +130,11 @@ final class DocumentHistory {
         [layer.asset, layer.mask?.asset].compactMap { $0 } + Array(layer.gifAnimation?.framePixels.values ?? [:].values)
     }
 
+    /// A liquify layer's grids of moves: the brush's, and what is drawn from it and the face and body warps.
+    private static func fields(of layer: ImageLayer) -> [LiquifyField] {
+        [layer.adjustment?.liquifySettings?.brush, layer.adjustment?.liquifySettings?.drawn].compactMap { $0 }
+    }
+
     /// Bytes retained only by history, excluding what the live document holds.
     func retainedBytes(current: CanvasDocument?) -> Int {
         var seen = Set<ObjectIdentifier>()
@@ -143,10 +148,14 @@ final class DocumentHistory {
                 for frame in source.frames { seen.insert(ObjectIdentifier(frame.thumbnail)) }
             }
         }
+        var fields = Set((current?.layers ?? []).flatMap(Self.fields).map { ObjectIdentifier($0) })
         var bytes = 0
         for entry in past + future {
             for snapshot in [entry.before, entry.after] {
                 for layer in snapshot.document?.layers ?? [] {
+                    for field in Self.fields(of: layer) where fields.insert(ObjectIdentifier(field)).inserted {
+                        bytes += field.bytes
+                    }
                     for asset in Self.assets(of: layer) {
                         for piece in Self.retained(of: asset) where seen.insert(piece.id).inserted {
                             bytes += piece.bytes

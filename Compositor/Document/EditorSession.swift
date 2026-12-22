@@ -268,6 +268,8 @@ final class EditorSession {
     var canvasFocusRequest = 0
     var showsSampleRing = true
     var adjustmentOriginal: LayerAdjustment?
+    /// The panel the Filter menu asked a liquify layer to open (`beginAdjustmentEditing`).
+    @ObservationIgnored var liquifyEditKind: FilterKind?
     var adjustmentEditingID: UUID? { didSet { resumeFileRequests() } }
     /// The layer whose effects panel is open.
     var effectsEditing: LayerEffectSelection?

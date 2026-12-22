@@ -3,7 +3,7 @@ import Vision
 
 /// A face's landmarks, as Vision finds them, in the layer's pixels (rows top-down). Sides are the picture's: `leftEye`
 /// is the one nearer its left edge, whichever of the person's eyes that is.
-nonisolated struct FaceLandmarks: Equatable, Sendable {
+nonisolated struct FaceLandmarks: Equatable, Sendable, Codable {
     var bounds: CGRect
     var leftEye: [CGPoint]
     var rightEye: [CGPoint]
@@ -35,7 +35,7 @@ nonisolated struct FaceLandmarks: Equatable, Sendable {
 /// higher, wider, tilted up at their outer corners and farther apart; the nose higher and wider; a smile; the lips
 /// fuller, the mouth wider and taller; the forehead taller, the chin longer, the jaw and the face wider.
 /// One eye's own share of the eye sliders, added to what both eyes are given: for eyes that aren't a pair.
-nonisolated struct EyeOffsets: Equatable, Sendable {
+nonisolated struct EyeOffsets: Equatable, Sendable, Codable {
     var size = 0.0, height = 0.0, width = 0.0, tilt = 0.0
 }
 
@@ -65,7 +65,7 @@ nonisolated struct FacePreset: Identifiable, Sendable {
     }()
 }
 
-nonisolated struct FaceAdjustments: Equatable, Sendable {
+nonisolated struct FaceAdjustments: Equatable, Sendable, Codable {
     var eyeSize = 0.0, eyeHeight = 0.0, eyeWidth = 0.0, eyeTilt = 0.0, eyeDistance = 0.0
     /// What the eye on the picture's left and the one on its right take on top of the four sliders above.
     var leftEye = EyeOffsets(), rightEye = EyeOffsets()
@@ -376,45 +376,16 @@ nonisolated enum FaceLiquify {
         guard !primitives.isEmpty, width >= 2, height >= 2 else { return image }
         let region = reach(of: primitives).intersection(CGRect(x: 0, y: 0, width: width, height: height))
         guard !region.isNull, !region.isEmpty else { return image }
-        let float = image.bitmapInfo.contains(.floatComponents)
-        let littleSixteen = image.bitmapInfo.intersection(.byteOrderMask) == .byteOrder16Little
-        var source = image
-        let format: Int32
-        if image.bitsPerComponent == 8, image.bitsPerPixel == 32, !float {
-            format = Int32(warp_field_8)
-        } else if image.bitsPerComponent == 16, image.bitsPerPixel == 64, littleSixteen {
-            format = Int32(float ? warp_field_half : warp_field_16)
-        } else if image.bitsPerComponent == 16 {
-            // Another 16-bit layout: put into the one a 16-bit layer uses.
-            guard let drawn = try DeepLayer.canonical(image).makeImage() else { throw ExportError.render }
-            source = drawn
-            format = Int32(warp_field_16)
-        } else {
-            let context = try BrushRaster.context(width: width, height: height, mask: false)
-            BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
-            guard let drawn = context.makeImage() else { throw ExportError.render }
-            source = drawn
-            format = Int32(warp_field_8)
-        }
-        let rowBytes = source.bytesPerRow
-        guard let provided = source.dataProvider?.data, let bytes = CFDataGetBytePtr(provided),
-              CFDataGetLength(provided) >= rowBytes * height else { throw ExportError.render }
-        let output = NSMutableData(bytes: bytes, length: rowBytes * height)
         let freedom = freedom.flatMap { $0.count >= width * height ? $0 : nil }
-        primitives.withUnsafeBufferPointer { pushes in
-            func run(_ free: UnsafePointer<UInt8>?) {
-                warp_field(bytes, output.mutableBytes, rowBytes, Int32(width), Int32(height), format, pushes.baseAddress,
-                           Int32(pushes.count), free, width, Int32(region.minX), Int32(region.minY), Int32(region.maxX), Int32(region.maxY))
+        return try WarpPixels.rewrite(image) { bytes, output, rowBytes, format in
+            primitives.withUnsafeBufferPointer { pushes in
+                func run(_ free: UnsafePointer<UInt8>?) {
+                    warp_field(bytes, output, rowBytes, Int32(width), Int32(height), format, pushes.baseAddress,
+                               Int32(pushes.count), free, width, Int32(region.minX), Int32(region.minY), Int32(region.maxX), Int32(region.maxY))
+                }
+                if let freedom { freedom.withUnsafeBufferPointer { run($0.baseAddress) } } else { run(nil) }
             }
-            if let freedom { freedom.withUnsafeBufferPointer { run($0.baseAddress) } } else { run(nil) }
         }
-        guard let provider = CGDataProvider(data: output),
-              let result = CGImage(width: width, height: height, bitsPerComponent: source.bitsPerComponent,
-                                   bitsPerPixel: source.bitsPerPixel, bytesPerRow: rowBytes,
-                                   space: source.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: source.bitmapInfo,
-                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { throw ExportError.render }
-        return result
     }
 
     /// A selection's coverage on an image's pixel grid, a byte a pixel, rows top-down, for `apply`'s `freedom`.

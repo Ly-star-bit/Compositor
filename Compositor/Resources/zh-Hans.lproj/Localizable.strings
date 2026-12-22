@@ -2736,3 +2736,7 @@
 "Face-Aware Liquify works from the photo’s layer. Select it and try again." = "人脸识别液化需要在照片图层上进行，请选中照片图层再试。";
 "Face-Aware Liquify couldn’t start. Finish what’s in progress and try again." = "无法开始人脸识别液化，请先完成当前操作再试。";
 "Amounts" = "各项强度";
+"New Liquify Adjustment" = "新建液化调整";
+"Edit Liquify Adjustment" = "编辑液化调整";
+"No face found under this layer. The faces in the picture below should be large enough to see clearly, and not turned far away." = "这个图层下面没有找到人脸。下方画面里的脸需要足够大、清晰，且没有大幅侧转。";
+"No body found under this layer. The person in the picture below should show at least their shoulders or hips clearly." = "这个图层下面没有找到人体。下方画面里的人至少要清楚露出肩部或胯部。";

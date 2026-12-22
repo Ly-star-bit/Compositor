@@ -23,7 +23,21 @@ extension EditorSession {
             guard !Task.isCancelled, adjustmentEditingID == id, adjustmentOriginal == nil else { return }
             let asset = ImportedImage(image: raster.image, thumbnail: try PixelAdjust.thumbnail(of: raster.image), name: "Adjustment input")
             let layer = ImageLayer(asset: asset, origin: .zero)
+            var original = original
+            let liquifyKind = liquifyEditKind
+            liquifyEditKind = nil
             switch original.kind {
+            case .liquify:
+                let canvas = CGSize(width: manifest.width, height: manifest.height)
+                if original.liquifySettings == nil { original.liquifySettings = LiquifyLayerSettings(canvas: canvas) }
+                // Opened from the Filter menu, the panel asked for; opened from the layer, what it holds.
+                let warps = original.liquifySettings
+                guard let kind = liquifyKind ?? (warps?.face != nil ? .faceLiquify : warps?.body != nil ? .bodyLiquify : nil),
+                      let edit = try liquifyEdit(for: original, of: manifest.layers[index], on: layer, kind: kind, canvas: canvas) else {
+                    adjustmentEditingID = nil
+                    return
+                }
+                filterEdit = edit
             case .invert: break
             case .levels:
                 let edit = try LevelsEdit(layer: layer, selection: nil)
@@ -72,6 +86,9 @@ extension EditorSession {
     private var editedAdjustment: LayerAdjustment? {
         guard var value = adjustmentOriginal else { return nil }
         switch value.kind {
+        case .liquify:
+            guard let filterEdit else { return nil }
+            value.take(filterEdit.settings, kind: filterEdit.kind, faces: filterEdit.liquifyFaces, bodies: filterEdit.liquifyBodies)
         // Nothing to carry back: Invert has no settings.
         case .invert: break
         case .levels:

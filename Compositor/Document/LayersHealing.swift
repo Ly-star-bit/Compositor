@@ -148,7 +148,7 @@ extension CanvasDocument {
         layers[own].effects = nil
         let byID = Dictionary(uniqueKeysWithValues: layers.map { ($0.id, $0) })
         let drawn = hierarchy.drawn.filter { byID[$0] != nil }, place = Dictionary(uniqueKeysWithValues: drawn.enumerated().map { ($1, $0) })
-        let adjustments = drawn.map { byID[$0]?.adjustment }
+        let adjustments = drawn.map { byID[$0]?.drawnAdjustment }
         let reach = adjustments.reduce(0) { $0 + ($1?.samplingMargin ?? 0) }
         // A Vignette frames what it is worked out on, which has to be the canvas.
         let margin = reach >= max(size.width, size.height) || adjustments.contains { $0?.kind == .vignette } ? nil : reach

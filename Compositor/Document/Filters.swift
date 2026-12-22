@@ -756,6 +756,9 @@ final class FilterEdit {
     var faces: [FaceLandmarks] = []
     /// Body Liquify: the bodies found as the panel opened, in the layer's pixels.
     var bodies: [BodyPose] = []
+    /// Setting a liquify layer: its faces or bodies in the cells of its field, as the layer keeps them.
+    var liquifyFaces: [FaceLandmarks] = []
+    var liquifyBodies: [BodyPose] = []
     /// Camera Raw panel eyes. Off drops that group's amounts from the preview and from OK, without clearing the sliders.
     var showsCameraRawLight = true
     var showsCameraRawColor = true
@@ -1006,6 +1009,7 @@ extension EditorSession {
     }
     func canBeginFilter(_ kind: FilterKind) -> Bool {
         if kind == .contentAwareFill { return canContentAwareFill }
+        if canSetLiquifyLayer(kind) { return true }
         return hueSaturation == nil && (kind == .vignette ? canVignette : canAdjustColors)
     }
     /// `repeating` is Last Filter: the settings go on as they are, without a preview or the panel.
@@ -1020,6 +1024,12 @@ extension EditorSession {
             return
         }
         commitTransform(); cancelCrop(); cancelLasso()
+        // A liquify layer keeps its own faces and bodies, and is set over the picture under it.
+        if canSetLiquifyLayer(kind) {
+            liquifyEditKind = kind
+            adjustmentEditingID = activeLayerID
+            return
+        }
         guard var layer = activeLayer, let document else { return }
         pauseGIFForEditing(for: layer.id)
         layer = pixelEditingLayer(for: layer)

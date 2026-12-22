@@ -67,7 +67,7 @@ struct FloatingPanelTests {
         case .curves, .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
              .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise, .colorLookup:
             controller.show(title: kind.rawValue, content: FilterSheet(session: session))
-        case .invert: return   // filtered out above: no editor, so no panel to test
+        case .invert, .liquify: return   // filtered out above: no editor, so no panel to test
         }
         settle()
         let panel = try #require(NSApp.windows.first { $0.identifier == controller.identifier })
