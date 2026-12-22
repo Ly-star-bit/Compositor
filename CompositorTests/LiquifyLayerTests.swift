@@ -141,6 +141,23 @@ import Testing
         #expect(apart.mean < 0.2 && apart.most <= 3, "most \(apart.most), mean \(apart.mean)")
     }
 
+    @Test func imageSizeScalesTheWarpWithThePicture() async throws {
+        let plain = try Self.photoSession(), warped = try Self.photoSession()
+        try Self.addFaceLayer(warped)
+        let filtered = try Self.filtered(try await Self.export(plain))
+        let flat = EditorSession()
+        flat.createDocument(width: Self.width, height: Self.height)
+        flat.insert(ImportedImage(image: filtered, thumbnail: filtered, name: "Photo"))
+        for session in [plain, flat, warped] {
+            session.applyImageSize(try await ImageResizer.shared.resize(try #require(session.projectSnapshot()),
+                to: ImageSizeOptions(width: Self.width / 2, height: Self.height / 2, resolution: 72)))
+        }
+        let result = try await Self.export(warped)
+        let apart = try Self.difference(result, try await Self.export(flat)), moved = try Self.difference(result, try await Self.export(plain))
+        // Shrunk after warping or warped after shrinking, the same picture but for resampling.
+        #expect(apart.mean < moved.mean / 4 && apart.mean < 1, "apart \(apart.mean), most \(apart.most), moved \(moved.mean)")
+    }
+
     @Test func perspectiveCropKeepsTheWarpOnThePicture() async throws {
         let corners = [CGPoint(x: 40, y: 30), CGPoint(x: 560, y: 70), CGPoint(x: 540, y: 690), CGPoint(x: 70, y: 660)]
         let plain = try Self.photoSession(), warped = try Self.photoSession()
