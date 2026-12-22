@@ -231,6 +231,45 @@ struct PerformanceBehaviorTests {
         #expect(field(host) { $0.stringValue == "131" } != nil)
     }
 
+    /// A number typed in any field, then another layer selected without Return: the field going over to that layer isn't
+    /// typing, so the layer keeps its exact place and no transform is started on it.
+    @Test func aNumberTypedForOneLayerLeavesTheNextAlone() throws {
+        for index in 0..<8 {
+            let session = try session(layers: 2)
+            let ids = try #require(session.document?.layers.map(\.id))
+            let exact = LayerTransform(origin: CGPoint(x: 111.12345, y: 20.98765), size: CGSize(width: 61.23456, height: 47.65432), rotation: 12.34567)
+            session.document?.layers[0].transform = exact
+            session.selectLayer(ids[1])
+            let host = NSHostingView(rootView: TransformInspector(session: session))
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 2000, height: 50), styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = host
+            window.makeKeyAndOrderFront(nil)
+            defer { window.orderOut(nil) }
+            settle()
+            var fields: [NSTextField] = []
+            func collect(_ view: NSView) {
+                if let field = view as? NSTextField, field.isEditable { fields.append(field) }
+                view.subviews.forEach(collect)
+            }
+            collect(host)
+            try #require(fields.count == 8)
+            let field = fields[index], before = session.document?.layers[1].transform
+            #expect(window.makeFirstResponder(field))
+            settle()
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText("33", replacementRange: editor.selectedRange())
+            settle()
+            session.selectLayer(ids[0])
+            settle()
+            #expect(session.document?.layers[1].transform != before, "field \(index) was applied to its own layer")
+            #expect(session.document?.layers[0].transform == exact, "field \(index) changed the layer selected next")
+            #expect(session.transformEdit == nil, "field \(index) started a transform on the layer selected next")
+            session.undo()
+            #expect(session.document?.layers[1].transform == before, "field \(index): one Undo takes the number back")
+        }
+    }
+
     /// Every state the menu bar reads: none follows a transform's drag from one step to the next, or the whole menu bar
     /// would be brought up to date at each.
     @Test func noMenuFollowsEachStepOfADrag() throws {

@@ -282,8 +282,10 @@ struct TransformValueField: View {
                 .onChange(of: focused) { if !focused { finish(); sync() } }
                 // Return applies the value and leaves the field, whichever of it and the bar's Apply takes the key.
                 .onSubmit { focused = false; returned() }
+                // The value's own number isn't typing: it's written here when another layer is selected, before the field
+                // has let go of the keyboard, and would round that layer or start a transform on it.
                 .onChange(of: text) {
-                    if focused, let number = Double(text), number.isFinite { change(CGFloat(number)) }
+                    if focused, text != Self.formatted(Double(value)), let number = Double(text), number.isFinite { change(CGFloat(number)) }
                 }
                 // The field holds off syncing while it has focus, so as not to fight what is being typed; a step
                 // is not typing, so it writes the number it applied.
