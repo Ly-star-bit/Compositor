@@ -189,6 +189,13 @@ import Testing
             session.updateFilter(settings, preview: true)
             #expect(session.activeLayer?.adjustment?.curves == settings.curves)
             await session.commitFilter()
+        case .cameraRaw:
+            var settings = try #require(session.filterEdit).settings
+            settings.cameraRaw.exposure = 1
+            settings.cameraRaw.vignetteAmount = -40
+            session.updateFilter(settings, preview: true)
+            #expect(session.activeLayer?.adjustment?.cameraRaw.settings == settings.cameraRaw)
+            await session.commitFilter()
         case .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
              .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise, .colorLookup:
             #expect(session.filterEdit?.kind == kind.filterKind)
@@ -252,6 +259,10 @@ import Testing
         await session.beginAdjustmentEditing(id)
         switch kind {
         case .invert, .liquify: return   // filtered out above: nothing to reopen
+        case .cameraRaw:
+            #expect(session.filterEdit?.settings.cameraRaw == saved.cameraRaw.settings)
+            session.updateFilter(FilterSettings(), preview: true)
+            session.cancelFilter()
         case .levels:
             #expect(session.levels?.settings == saved.levels)
             session.updateLevels(LevelsSettings(), preview: true)

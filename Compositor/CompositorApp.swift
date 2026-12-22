@@ -497,6 +497,8 @@ struct CompositorApp: App {
                             }
                         }
                         Divider()
+                        Button(AdjustmentKind.cameraRaw.title + "…") { session.addAdjustment(.cameraRaw) }
+                            .assignableShortcut(AdjustmentKind.cameraRaw.shortcutTitle)
                         Button(AdjustmentKind.liquify.title) { session.addAdjustment(.liquify) }
                             .assignableShortcut(AdjustmentKind.liquify.shortcutTitle)
                     }.disabled(!session.canEditLayers || !session.hasDocument)

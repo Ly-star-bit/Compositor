@@ -45,7 +45,19 @@ nonisolated struct SnapshotCompositor {
                   layer.maskFile == nil || snapshot.masks[layer.id] != nil else { throw ProjectError.missingImage }
         }
         try LiveMaskGraph.validate(snapshot.manifest.layers)
-        let region = region ?? CGRect(x: 0, y: 0, width: snapshot.manifest.width, height: snapshot.manifest.height)
+        let canvas = CGRect(x: 0, y: 0, width: snapshot.manifest.width, height: snapshot.manifest.height)
+        let region = region ?? canvas
+        // Camera Raw reads the whole picture: a part of one is cut from the whole.
+        if region != canvas, below == nil, LayerHierarchy.visibleLayers(snapshot.manifest.layers).contains(where: {
+            $0.adjustment?.kind == .cameraRaw
+        }) {
+            let whole = try composite(snapshot, sixteenBit: sixteenBit, hdr: hdr, cores: cores, strips: strips)
+            let part = try sixteenBit ? DeepLayer.context(width: Int(region.width), height: Int(region.height), hdr: hdr)
+                                      : BrushRaster.context(width: Int(region.width), height: Int(region.height), mask: false)
+            BrushRaster.draw(whole, in: canvas.offsetBy(dx: -region.minX, dy: -region.minY), mask: false, context: part)
+            guard let cut = part.makeImage() else { throw ExportError.render }
+            return cut
+        }
         return try autoreleasepool {
             var compositor = SnapshotCompositor(snapshot, sixteenBit: sixteenBit, hdr: hdr && sixteenBit)
             compositor.below = below

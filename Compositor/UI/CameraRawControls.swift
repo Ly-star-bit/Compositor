@@ -18,7 +18,8 @@ struct CameraRawControls: View {
             histogram
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Section.allCases) { section in
+                    // A Camera Raw layer keeps no Geometry (see `CameraRawLayerSettings`).
+                    ForEach(Section.allCases.filter { $0 != .geometry || session.adjustmentEditingID == nil }) { section in
                         disclosure(section)
                     }
                 }

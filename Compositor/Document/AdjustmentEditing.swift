@@ -13,15 +13,22 @@ extension EditorSession {
         // Keep records for live-mask references and group ancestry, but exclude the
         // adjustment itself and everything above it from the sampling image.
         let underneath = Set(LayerHierarchy.entries(manifest.layers).prefix { $0.layer.id != id }.map { $0.layer.id })
+        // Camera Raw previews from exactly what the layer reads.
+        let wholeInput = original.kind == .cameraRaw ? snapshot : nil
         for i in manifest.layers.indices where manifest.layers[i].isGroup != true && !underneath.contains(manifest.layers[i].id) {
             manifest.layers[i].isVisible = false
         }
         let source = ProjectSnapshot(manifest: manifest, images: snapshot.images, masks: snapshot.masks,
                                      animations: snapshot.animations)
         do {
-            let raster = try await ImageExporter.shared.render(source)
+            let picture: CGImage
+            if let wholeInput {
+                picture = try await Task.detached(priority: .userInitiated) { try wholeInput.input(of: id) }.value
+            } else {
+                picture = try await ImageExporter.shared.render(source).image
+            }
             guard !Task.isCancelled, adjustmentEditingID == id, adjustmentOriginal == nil else { return }
-            let asset = ImportedImage(image: raster.image, thumbnail: try PixelAdjust.thumbnail(of: raster.image), name: "Adjustment input")
+            let asset = ImportedImage(image: picture, thumbnail: try PixelAdjust.thumbnail(of: picture), name: "Adjustment input")
             let layer = ImageLayer(asset: asset, origin: .zero)
             var original = original
             let liquifyKind = liquifyEditKind
@@ -37,6 +44,13 @@ extension EditorSession {
                     adjustmentEditingID = nil
                     return
                 }
+                filterEdit = edit
+            case .cameraRaw:
+                var settings = FilterSettings()
+                settings.cameraRaw = original.cameraRaw.settings
+                let edit = try FilterEdit(kind: .cameraRaw, layer: layer, selection: nil, settings: settings)
+                edit.seed = original.cameraRaw.seed
+                edit.keepsGeometry = false
                 filterEdit = edit
             case .invert: break
             case .levels:
@@ -76,6 +90,8 @@ extension EditorSession {
             }
             adjustmentOriginal = original
             beginEdit("Edit \(original.kind.rawValue) Adjustment")
+            // The canvas shows this preview while the panel is open (see `cameraRawPreview`).
+            if original.kind == .cameraRaw, let filterEdit { updateFilter(filterEdit.settings, preview: true) }
         } catch {
             guard adjustmentEditingID == id else { return }
             adjustmentEditingID = nil
@@ -89,6 +105,9 @@ extension EditorSession {
         case .liquify:
             guard let filterEdit else { return nil }
             value.take(filterEdit.settings, kind: filterEdit.kind, faces: filterEdit.liquifyFaces, bodies: filterEdit.liquifyBodies)
+        case .cameraRaw:
+            guard let filterEdit else { return nil }
+            value.cameraRaw = CameraRawLayerSettings(settings: filterEdit.renderSettings().cameraRaw, seed: value.cameraRaw.seed)
         // Nothing to carry back: Invert has no settings.
         case .invert: break
         case .levels:
@@ -125,6 +144,12 @@ extension EditorSession {
             }
         }
         return value
+    }
+
+    /// What the open Camera Raw panel makes of the picture under the layer it is setting, to show in that layer's place.
+    func cameraRawPreview(for id: UUID) -> CGImage? {
+        guard adjustmentEditingID == id, let edit = filterEdit, edit.kind == .cameraRaw else { return nil }
+        return edit.previewImage(for: edit.layerID)
     }
 
     @discardableResult

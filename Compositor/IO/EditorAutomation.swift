@@ -596,6 +596,7 @@ final class EditorAutomation {
         case .lensEffects: var fl = copy.filterLayer; fl.lens = fl.lens ?? LensEffectSettings(); copy.filterLayerSettings = fl
         case .sharpen: var fl = copy.filterLayer; fl.sharpen = fl.resolvedSharpen; copy.filterLayerSettings = fl
         case .reduceNoise: var fl = copy.filterLayer; fl.reduceNoise = fl.resolvedReduceNoise; copy.filterLayerSettings = fl
+        case .cameraRaw: copy.cameraRawSettings = copy.cameraRaw
         case .levels, .curves, .invert, .liquify: break
         }
         return copy

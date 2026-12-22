@@ -43,7 +43,13 @@ final class CanvasView: NSView {
     /// Whether every Reduce Noise and Lens Effects layer on the last frame has its picture made for what it showed.
     var adjustmentsSettled: Bool { exactLatest.allSatisfy { exactAdjustments[$0.key]?.key == $0.value } }
     /// The adjustments too slow to work out every frame, which `exactAdjustments` keeps instead.
-    private static let keptExactly: Set<AdjustmentKind> = [.reduceNoise, .lensEffects]
+    private static let keptExactly: Set<AdjustmentKind> = [.reduceNoise, .lensEffects, .cameraRaw]
+    /// Each Camera Raw layer's picture as last shown, with what was under it and the sliders it had then.
+    private var cameraRawShown: [UUID: (below: [String], adjustment: LayerAdjustment, image: CGImage)] = [:]
+    /// The same for the Core Graphics canvas, which makes it as it draws.
+    private var cameraRawDrawn: [UUID: (key: String, image: CGImage)] = [:]
+    /// What each Camera Raw layer's tone sliders last read from the whole picture under it, for the stand-in's.
+    private var cameraRawBrightness: [UUID: CameraRawTables.Brightness] = [:]
     /// The effects rendered for the text being edited, and what they were rendered from.
     private var draftEffects: (image: CGImage, effects: LayerEffects, transform: LayerTransform, rendered: CGImage, inset: CGFloat)?
     /// Which layer and text `draftEffects` were made for, so they can stand in once the edit is committed.
@@ -1359,9 +1365,15 @@ final class CanvasView: NSView {
             return layer.adjustment?.placed(by: self.session.displayedTransform(for: layer))
         }
         // A brush stroke on a liquify layer shows its working copy, the whole canvas, in place of the layer's warp.
+        // So does a Camera Raw layer, worked out over the whole canvas.
         live.inProgress = { [weak self] id, image, region in
-            guard let warp = self?.session.warpStroke, warp.layer.id == id, region.width > 0, region.height > 0,
-                  let working = warp.image,
+            guard let self, region.width > 0, region.height > 0 else { return nil }
+            var whole: CGImage?
+            if let warp = self.session.warpStroke, warp.layer.id == id { whole = warp.image }
+            else if let adjustment = byID[id]?.adjustment, adjustment.kind == .cameraRaw {
+                whole = self.drawnCameraRawPicture(id, adjustment: adjustment)
+            }
+            guard let working = whole,
                   let context = try? BrushRaster.context(width: image.width, height: image.height, mask: false) else { return nil }
             context.scaleBy(x: CGFloat(image.width) / region.width, y: CGFloat(image.height) / region.height)
             context.translateBy(x: -region.minX, y: -region.minY)
@@ -3530,7 +3542,8 @@ extension CanvasView {
             guard self.exactLatest[id] == key, var document = self.session.document,
                   document.layers.contains(where: { $0.id == id }) else { return }
             let underneath = Set(document.renderLayers.map(\.id).prefix { $0 != id })
-            for index in document.layers.indices where document.layers[index].isGroup != true && !underneath.contains(document.layers[index].id) {
+            for index in document.layers.indices where adjustment.kind != .cameraRaw && document.layers[index].isGroup != true
+                && !underneath.contains(document.layers[index].id) {
                 document.layers[index].isVisible = false
             }
             guard let below = self.session.shownSnapshot(of: document.layers) else { return }
@@ -3540,20 +3553,24 @@ extension CanvasView {
             let size = document.size, before = self.exactLast, number = self.exactCount
             let task = Task.detached(priority: .userInitiated) { [weak self] in
                 await before?.value
-                let image = Self.exactPicture(over: below, adjustment: adjustment, size: size)
-                await self?.finishExact(id, key: key, number: number, image: image)
+                let made = Self.exactPicture(over: below, id: id, adjustment: adjustment, size: size)
+                await self?.finishExact(id, key: key, number: number, image: made?.image, brightness: made?.brightness)
             }
             self.exactMaking[id] = (key, number, task)
             self.exactLast = task
         } }
     }
 
-    nonisolated private static func exactPicture(over below: ProjectSnapshot, adjustment: LayerAdjustment, size: CGSize) -> CGImage? {
-        guard !Task.isCancelled, let picture = try? SnapshotCompositor.composite(below), !Task.isCancelled else { return nil }
-        return try? adjustment.apply(picture, document: size)
+    nonisolated private static func exactPicture(over below: ProjectSnapshot, id: UUID, adjustment: LayerAdjustment,
+                                                 size: CGSize) -> (image: CGImage, brightness: CameraRawTables.Brightness?)? {
+        guard !Task.isCancelled,
+              let picture = try? adjustment.kind == .cameraRaw ? below.input(of: id) : SnapshotCompositor.composite(below),
+              !Task.isCancelled else { return nil }
+        guard let image = try? adjustment.apply(picture, document: size) else { return nil }
+        return (image, adjustment.kind == .cameraRaw ? CameraRawTables.brightness(of: picture) : nil)
     }
 
-    private func finishExact(_ id: UUID, key: [String], number: Int, image: CGImage?) {
+    private func finishExact(_ id: UUID, key: [String], number: Int, image: CGImage?, brightness: CameraRawTables.Brightness?) {
         // Changed and changed back, the same picture may have been asked for again meanwhile: this one will do.
         if let making = exactMaking[id], making.number == number || (image != nil && making.key == key) {
             making.task.cancel()
@@ -3563,7 +3580,30 @@ extension CanvasView {
         guard let image, exactLatest[id] == key else { return }
         exactAdjustments = exactAdjustments.filter { exactLatest[$0.key] != nil }
         exactAdjustments[id] = (key, image)
+        if let brightness { cameraRawBrightness[id] = brightness }
         needsDisplay = true
+    }
+
+    /// A Camera Raw layer's picture over the whole canvas, when there is one to show: the open panel's preview, the exact
+    /// one once made, or the one last shown with these sliders over this same picture.
+    private func cameraRawPicture(_ id: UUID, below: [String], adjustment: LayerAdjustment) -> CGImage? {
+        let picture = session.cameraRawPreview(for: id)
+            ?? exactAdjustments[id].flatMap { $0.key == exactLatest[id] ? $0.image : nil }
+            ?? cameraRawShown[id].flatMap { $0.below == below && $0.adjustment == adjustment ? $0.image : nil }
+        if let picture { cameraRawShown[id] = (below, adjustment, picture) }
+        return picture
+    }
+
+    /// The same for the Core Graphics canvas, which has no stand-in to show meanwhile: it makes the picture now.
+    private func drawnCameraRawPicture(_ id: UUID, adjustment: LayerAdjustment) -> CGImage? {
+        if let preview = session.cameraRawPreview(for: id) { return preview }
+        guard let document = session.document else { return nil }
+        let key = "\(adjustment) \(session.brushRevision) \(session.history.currentRevision) \(String(describing: session.transformEdit?.draft))"
+        if let kept = cameraRawDrawn[id], kept.key == key { return kept.image }
+        guard let shown = session.shownSnapshot(of: document.layers), let input = try? shown.input(of: id),
+              let picture = try? adjustment.apply(input, document: document.size) else { return nil }
+        cameraRawDrawn[id] = (key, picture)
+        return picture
     }
 
     /// The frame the GPU would draw, `size` screen pixels across, for comparing with the Core Graphics canvas.
@@ -4067,14 +4107,22 @@ extension CanvasView {
             return GPUBlend.faded(image, opacity)
         }
         // An adjustment re-colors what's under it, through its own mask and its folders' masks, at its opacity.
-        func adjusted(_ below: CIImage, by layer: ImageLayer, adjustment: LayerAdjustment, folders: Bool) -> CIImage? {
+        func adjusted(_ below: CIImage, by layer: ImageLayer, adjustment: LayerAdjustment, folders: Bool,
+                      whole: CGImage? = nil) -> CIImage? {
             var changed: CIImage
             if let warp = session.warpStroke, warp.layer.id == layer.id, let working = warp.gpu?.image {
                 // A brush stroke on a liquify layer: its working copy, the whole canvas, in place of the layer's warp.
                 guard let placed = placement.place(live: working, width: warp.width, height: warp.height,
                                                    transform: LayerTransform(origin: .zero, size: document.size)) else { return nil }
                 changed = placed
-            } else if folders, Self.keptExactly.contains(adjustment.kind), let exact = exactAdjustments[layer.id], exact.key == exactLatest[layer.id],
+            } else if let whole {
+                let canvas = LayerTransform(origin: .zero, size: document.size)
+                // The panel's preview is made anew at every change; the others are kept.
+                guard let placed = session.cameraRawPreview(for: layer.id) === whole
+                        ? placement.place(transient: whole, transform: canvas) : placement.place(whole, transform: canvas) else { return nil }
+                changed = placed
+            } else if folders, adjustment.kind != .cameraRaw, Self.keptExactly.contains(adjustment.kind),
+                      let exact = exactAdjustments[layer.id], exact.key == exactLatest[layer.id],
                let placed = placement.place(exact.image, transform: LayerTransform(origin: .zero, size: document.size)) {
                 changed = placed
             } else {
@@ -4086,7 +4134,8 @@ extension CanvasView {
                     source = placement.renderer.keep(below.cropped(to: page)) ?? below
                 }
                 guard let live = GPUAdjustment.apply(adjustment, to: source, scale: placement.scale, mapping: placement.mapping,
-                                                     hdr: hasHDR, document: session.document?.size)
+                                                     hdr: hasHDR, document: session.document?.size,
+                                                     brightness: cameraRawBrightness[layer.id])
                 else { return nil }
                 changed = live
             }
@@ -4170,15 +4219,40 @@ extension CanvasView {
         // An adjustment layer as it's drawn: its settings, its own mask, opacity and blend mode.
         func adjustmentPrint(_ layer: ImageLayer, _ adjustment: LayerAdjustment) -> String {
             if liveMaskEdit(for: layer.id) != nil || session.warpStroke?.layer.id == layer.id { return transient() }
+            if adjustment.kind == .cameraRaw, session.adjustmentEditingID == layer.id { return transient() }
             let mask = layer.mask.map { "\(ObjectIdentifier($0.asset.image)) \($0.isEnabled)" } ?? "unmasked"
             // Shaped by a transform of its group, the mask is made for that draft and those corners.
             let moved = session.transformEdit?.group?.originals[layer.id] == nil ? "" : "\(session.transformEdit!.draft) \(session.transformEdit!.corners ?? []) "
             return "adjustment \(layer.id) \(adjustment) \(mask) \(session.adjustmentMaskTransform(for: layer)) \(moved)\(layer.effectiveOpacity(in: byID)) "
                 + "\(session.displayedBlendMode(for: layer))"
         }
+        // Asks for the exact picture of an adjustment too slow to work out every frame, once what's under it settles; for
+        // Camera Raw, also gives the whole picture there is to show now.
+        func keepExact(_ id: UUID, _ adjustment: LayerAdjustment) -> CGImage? {
+            guard Self.keptExactly.contains(adjustment.kind) else { return nil }
+            // What's under it and its settings, not the frame: panning and zooming keep the picture made. Its own mask,
+            // opacity and blend mode go on over it as they're painted and dragged, so none of them leaves it.
+            let below = prints.filter { !$0.hasPrefix("frame ") }
+            // In an HDR document too for Camera Raw, at 8 bits: its stand-in shows only some of its sliders.
+            if !hasHDR || adjustment.kind == .cameraRaw {
+                let key = below + ["exact \(id) \(adjustment) \(document.size)"]
+                exactLatest[id] = key
+                // While Camera Raw's panel is open, its own preview shows.
+                let panel = adjustment.kind == .cameraRaw && session.adjustmentEditingID == id
+                if !panel, !key.contains(where: { $0.hasPrefix("transient") }), exactAdjustments[id]?.key != key {
+                    makeExact(id, key: key, adjustment: adjustment)
+                }
+            }
+            return adjustment.kind == .cameraRaw ? cameraRawPicture(id, below: below, adjustment: adjustment) : nil
+        }
         note("frame \(placement.mapping) \(placement.scale) \(hasHDR) \(document.size)")
         var cached = Set<UUID>()
         defer { if cachesAdjustments { adjustmentCache = adjustmentCache.filter { cached.contains($0.key) } } }
+        // Camera Raw's pictures are as large as the canvas: a layer that's gone takes its with it.
+        cameraRawShown = cameraRawShown.filter { byID[$0.key] != nil }
+        cameraRawDrawn = cameraRawDrawn.filter { byID[$0.key] != nil }
+        exactAdjustments = exactAdjustments.filter { byID[$0.key] != nil }
+        exactLatest = exactLatest.filter { byID[$0.key] != nil }
         var result = place == .bottom ? drafts(over: CIImage.empty()) : CIImage.empty()
         for id in ids where !stacked.contains(id) {
             guard let layer = byID[id] else { continue }
@@ -4189,16 +4263,9 @@ extension CanvasView {
                 // Its folders' masks are part of what it's drawn through.
                 var folder = layer.parentID, depth = 0
                 while let current = folder, depth < 64 { _ = folderMask(current); folder = byID[current]?.parentID; depth += 1 }
-                if Self.keptExactly.contains(adjustment.kind), !hasHDR {
-                    // What's under it and its settings, not the frame: panning and zooming keep the picture made. Its own
-                    // mask, opacity and blend mode go on over it as they're painted and dragged, so none of them leaves it.
-                    let key = prints.filter { !$0.hasPrefix("frame ") } + ["exact \(id) \(adjustment) \(document.size)"]
-                    exactLatest[id] = key
-                    if !key.contains(where: { $0.hasPrefix("transient") }), exactAdjustments[id]?.key != key {
-                        makeExact(id, key: key, adjustment: adjustment)
-                    }
-                }
+                let whole = keepExact(id, adjustment)
                 note(adjustmentPrint(layer, adjustment))
+                if let whole { note("whole \(ObjectIdentifier(whole))") }
                 if Self.keptExactly.contains(adjustment.kind) {
                     note(exactAdjustments[id]?.key == exactLatest[id] ? "exact" : "live")
                 }
@@ -4208,7 +4275,7 @@ extension CanvasView {
                     cached.insert(id)
                     continue
                 }
-                guard let changed = adjusted(result, by: layer, adjustment: adjustment, folders: true) else { return nil }
+                guard let changed = adjusted(result, by: layer, adjustment: adjustment, folders: true, whole: whole) else { return nil }
                 if cachesAdjustments, steady, let kept = placement.renderer.keep(changed) {
                     adjustmentCache[id] = (prints, kept)
                     cached.insert(id)
@@ -4230,8 +4297,11 @@ extension CanvasView {
                 for childID in children {
                     guard let child = byID[childID] else { continue }
                     if let adjustment = child.adjustment?.placed(by: session.displayedTransform(for: child)) {
+                        // Only Camera Raw keeps a picture for a clipped layer: the others work on the group as it is.
+                        let whole = adjustment.kind == .cameraRaw ? keepExact(childID, adjustment) : nil
                         note(adjustmentPrint(child, adjustment))
-                        guard let changed = adjusted(group, by: child, adjustment: adjustment, folders: false) else { return nil }
+                        if let whole { note("whole \(ObjectIdentifier(whole))") }
+                        guard let changed = adjusted(group, by: child, adjustment: adjustment, folders: false, whole: whole) else { return nil }
                         group = changed
                     } else if let image = own(child) {
                         note("layer \(childID) \(session.displayedBlendMode(for: child))")

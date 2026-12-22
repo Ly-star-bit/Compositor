@@ -748,7 +748,9 @@ final class FilterEdit {
     var previewError: String?
     var preparing = false
     /// Add Noise's grain, fixed while the panel is open so changing Amount doesn't reshuffle it.
-    let seed = UInt32.random(in: .min ... .max)
+    var seed = UInt32.random(in: .min ... .max)
+    /// Camera Raw setting an adjustment layer keeps no Geometry, and so previews none.
+    var keepsGeometry = true
     /// Lighting Effects: which of its lamps the panel shows and the canvas drags.
     var relightLamp = 0
     /// Face-Aware Liquify: the faces found as the panel opened, in the layer's pixels, which the preview and OK both
@@ -979,7 +981,8 @@ final class FilterEdit {
                                                         showsEffects: showsCameraRawEffects, showsCurve: showsCameraRawCurve,
                                                         showsMixer: showsCameraRawMixer, showsGrading: showsCameraRawGrading,
                                                         showsDetail: showsCameraRawDetail, showsOptics: showsCameraRawOptics,
-                                                        showsGeometry: showsCameraRawGeometry, showsCalibration: showsCameraRawCalibration)
+                                                        showsGeometry: showsCameraRawGeometry && keepsGeometry,
+                                                        showsCalibration: showsCameraRawCalibration)
         }
         return value
     }
@@ -1301,7 +1304,8 @@ extension EditorSession {
             do { try edit.growForBlur() }
             catch { brushError = error.localizedDescription }
         }
-        if previewAdjustmentEditing(preview: preview) { return }
+        // A Camera Raw layer's panel goes on to make its own preview, which the canvas shows in the layer's place.
+        if previewAdjustmentEditing(preview: preview), edit.kind != .cameraRaw { return }
         if edit.kind == .contentAwareFill && !preview {
             // Keep the full-resolution fill ready for OK even with Preview off.
             brushRevision += 1

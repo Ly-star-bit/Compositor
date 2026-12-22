@@ -562,10 +562,10 @@ nonisolated enum GPUAdjustment {
     /// as `LayerAdjustment.applySixteenBit` does for a merge or export.
     /// `document`: the document's size, which Vignette frames and Lens Effects measures itself by; without it, `image`'s.
     static func apply(_ adjustment: LayerAdjustment, to image: CIImage, scale: CGFloat, mapping: CGAffineTransform,
-                      hdr: Bool = false, document: CGSize? = nil) -> CIImage? {
+                      hdr: Bool = false, document: CGSize? = nil, brightness: CameraRawTables.Brightness? = nil) -> CIImage? {
         if hdr, adjustment.kind == .exposure { return exposure(adjustment.exposure, to: image) }
-        if hdr, [.levels, .hsv, .curves, .blackWhite, .colorBalance, .gradientMap, .colorLookup, .invert, .vignette, .tonalContrast]
-            .contains(adjustment.kind) {
+        if hdr, [.levels, .hsv, .curves, .blackWhite, .colorBalance, .gradientMap, .colorLookup, .invert, .vignette, .tonalContrast,
+                 .cameraRaw].contains(adjustment.kind) {
             // Worked on in straight colors at full coverage, so the blend filters' compositing leaves them alone; the
             // coverage goes back at the end.
             let extent = image.extent
@@ -575,13 +575,20 @@ nonisolated enum GPUAdjustment {
                 "inputMinComponents": CIVector(x: 1, y: 1, z: 1, w: 1), "inputMaxComponents": CIVector(x: 65504, y: 65504, z: 65504, w: 1)])
             let within = straight.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: straight,
                                                                                    kCIInputImageKey: brightest])
-            guard let changed = apply(adjustment, to: within, scale: scale, mapping: mapping, document: document) else { return nil }
+            guard let changed = apply(adjustment, to: within, scale: scale, mapping: mapping, document: document, brightness: brightness)
+            else { return nil }
             return changed.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: brightest])
                 .applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: CIImage.empty(),
                                                                      kCIInputMaskImageKey: image])
                 .cropped(to: extent)
         }
         switch adjustment.kind {
+        case .cameraRaw:
+            // Until the whole picture is made: its color sliders alone.
+            var colors = adjustment
+            colors.cameraRaw = adjustment.cameraRaw.colorOnly
+            guard !colors.cameraRaw.settings.isIdentity, let cube = cube(for: colors, brightness: brightness) else { return image }
+            return image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": dimension, "inputCubeData": cube])
         case .levels:
             guard !adjustment.levels.isIdentity else { return image }
             // Enough entries that stepping between them stays well under one 8-bit level.
@@ -738,12 +745,15 @@ nonisolated enum GPUAdjustment {
     /// Points per axis of the lookups for adjustments that change each color on its own, as Hue/Saturation's.
     static let dimension = 33
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var cubes: [(adjustment: LayerAdjustment, data: Data)] = []
+    nonisolated(unsafe) private static var cubes: [(adjustment: LayerAdjustment, read: [Double]?, data: Data)] = []
 
     /// A lookup for an adjustment that changes each color on its own, made by running the adjustment itself over every
     /// point of the lattice — so the GPU canvas shows what export makes, with nothing worked out twice.
-    static func cube(for adjustment: LayerAdjustment) -> Data? {
-        if let known = lock.withLock({ cubes.first { $0.adjustment == adjustment }?.data }) { return known }
+    /// `brightness`: what a Camera Raw layer's tone sliders read from the whole picture, when it's known: a lookup's
+    /// lattice has its own, which isn't the picture's.
+    static func cube(for adjustment: LayerAdjustment, brightness: CameraRawTables.Brightness? = nil) -> Data? {
+        let read = brightness.map { [$0.brightest, $0.logBrightest] }
+        if let known = lock.withLock({ cubes.first { $0.adjustment == adjustment && $0.read == read }?.data }) { return known }
         let n = dimension, width = n * n
         guard let lattice = try? BrushRaster.context(width: width, height: n, mask: false), let pixels = lattice.data else { return nil }
         let bytes = pixels.assumingMemoryBound(to: UInt8.self)
@@ -753,7 +763,9 @@ nonisolated enum GPUAdjustment {
             let i = b * lattice.bytesPerRow + (g * n + r) * 4
             bytes[i] = level(r); bytes[i + 1] = level(g); bytes[i + 2] = level(b); bytes[i + 3] = 255
         } } }
-        guard let source = lattice.makeImage(), let adjusted = try? adjustment.apply(source),
+        guard let source = lattice.makeImage(),
+              let adjusted = try? adjustment.kind == .cameraRaw
+                ? adjustment.cameraRaw.settings.apply(source, brightness: brightness) : adjustment.apply(source),
               let out = try? BrushRaster.copy(adjusted), let result = out.data else { return nil }
         let values = result.assumingMemoryBound(to: UInt8.self)
         var floats = [Float](repeating: 1, count: n * n * n * 4)
@@ -763,8 +775,8 @@ nonisolated enum GPUAdjustment {
         } } }
         let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
         lock.withLock {
-            cubes.removeAll { $0.adjustment == adjustment }
-            cubes.insert((adjustment, data), at: 0)
+            cubes.removeAll { $0.adjustment == adjustment && $0.read == read }
+            cubes.insert((adjustment, read, data), at: 0)
             if cubes.count > 16 { cubes.removeLast() }
         }
         return data

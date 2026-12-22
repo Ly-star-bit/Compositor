@@ -649,6 +649,8 @@ final class EditorSession {
     var colorPicker: ColorPickerState?
     var brushError: String?
     var brushRevision = 0
+    /// The whole picture behind the last part of it drawn under a Camera Raw layer; see `wholeComposite`.
+    @ObservationIgnored var lastWholeComposite: WholeComposite?
     /// Not observed by the UI, so controls don't dim for the length of every stroke;
     /// a stroke keeps the settings it started with, so edits made mid-stroke are harmless.
     @ObservationIgnored var brushStroke: BrushStroke? { didSet { resumeFileRequests() } }

@@ -1725,7 +1725,7 @@
 "This is not a valid Compositor project, or its metadata is damaged." = "这不是有效的 Compositor 项目，或其元数据已损坏。";
 "This layer supplies a live mask" = "此图层提供实时蒙版";
 "This project exceeds the supported canvas, layer, file-size, or %lld-megapixel document limit." = "此项目超出了支持的画布、图层、文件大小或 %lld 百万像素的文档上限。";
-"This project uses format version %lld. This app supports versions 1–%lld and 27." = "此项目使用格式版本 %lld。本 App 支持版本 1–%lld 和 27。";
+"This project uses format version %lld. This app supports versions 1–%lld." = "此项目使用格式版本 %lld。本 App 支持版本 1–%lld。";
 "Three-Way" = "三向";
 "Three-Way shows shadows, midtones, and highlights. The other choices show one wheel." = "“三向”显示阴影、中间调和高光。其他选项显示单个色轮。";
 "Threshold" = "阈值";
@@ -2744,3 +2744,7 @@
 "Select just the liquify layer, shown, with something selected if there’s a selection." = "请只选中液化图层并让它可见；如果有选区，选区里要有内容。";
 "A clipped liquify layer can’t be brushed. Release its clipping mask first." = "剪切蒙版中的液化图层不能用画笔。请先释放剪切蒙版。";
 "Brushing a liquify layer needs the graphics processor, which isn’t available." = "在液化图层上用画笔需要图形处理器，当前不可用。";
+"New Camera Raw Adjustment" = "新建 Camera Raw 调整";
+"Edit Camera Raw Adjustment" = "编辑 Camera Raw 调整";
+"Camera Raw" = "Camera Raw";
+"Camera Raw Adjustment Layer" = "Camera Raw 调整图层";

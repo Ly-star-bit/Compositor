@@ -12,6 +12,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
     case sharpen = "Sharpen", reduceNoise = "Reduce Noise"
     case colorLookup = "Color Lookup"
     case liquify = "Liquify"
+    case cameraRaw = "Camera Raw"
     var title: String { rawValue.localized }
     /// Each pixel comes out of its own color alone, wherever it is: worked out on part of a picture, that part comes
     /// out as it would in the whole. The blurs, sharpening and the rest read their neighbors, and Grain and Add Noise
@@ -52,6 +53,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         case .reduceNoise: return "circle.dotted.and.circle"
         case .colorLookup: return "camera.filters"
         case .liquify: return "person.and.background.dotted"
+        case .cameraRaw: return "camera.circle"
         }
     }
     /// The filter panel that edits this kind; Levels and Hue/Saturation have panels of their own.
@@ -77,6 +79,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         case .sharpen: return .sharpen
         case .reduceNoise: return .reduceNoise
         case .colorLookup: return .colorLookup
+        case .cameraRaw: return .cameraRaw
         // Hue/Saturation and Levels have panels of their own; Invert has nothing to set. A liquify layer opens whichever
         // of Face-Aware and Body Liquify it holds, and is otherwise painted on.
         case .hsv, .levels, .invert, .liquify: return nil
@@ -106,6 +109,12 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     var colorLookSettings: ColorLookSettings?
     // Optional so projects from before liquify layers (version 26) decode and save unchanged.
     var liquifySettings: LiquifyLayerSettings?
+    // Optional so projects from before Camera Raw layers (version 28) decode and save unchanged.
+    var cameraRawSettings: CameraRawLayerSettings?
+    var cameraRaw: CameraRawLayerSettings {
+        get { cameraRawSettings ?? CameraRawLayerSettings() }
+        set { cameraRawSettings = newValue }
+    }
     // Optional so projects created before blur adjustments continue to decode unchanged.
     var blurRadius: Double?
     var motionAngle: Double?
@@ -186,6 +195,8 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         case .reduceNoise: return 24
         // A light anywhere can streak or scatter across the whole picture: a change redraws everything.
         case .lensEffects: return 1_000_000
+        // Its vignette, tone and lens sliders read the whole picture.
+        case .cameraRaw: return 1_000_000
         // As far as anything has moved, and the pixel next to it.
         case .liquify:
             guard let settings = liquifySettings, let field = settings.drawn else { return 0 }
@@ -214,6 +225,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         if !colorLook.isValid || (colorLookSettings != nil && kind != .colorLookup) { return "colorLookSettings" }
         // Only a liquify layer has a field.
         if liquifySettings.map({ !$0.isValid || kind != .liquify }) ?? false { return "liquifySettings" }
+        if cameraRawSettings.map({ !$0.isValid || kind != .cameraRaw }) ?? false { return "cameraRawSettings" }
         if !(gaussianRadius.isFinite && (0.1...250).contains(gaussianRadius)) { return "blurRadius" }
         if !(resolvedMotionAngle.isFinite && (-90...90).contains(resolvedMotionAngle)) { return "motionAngle" }
         if !(resolvedMotionDistance.isFinite && (1...2000).contains(resolvedMotionDistance)) { return "motionDistance" }
@@ -241,7 +253,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     /// (`AdjustmentKind.isPerPixel`), so its rounding is the whole picture's there.
     func applySixteenBit(_ image: CGImage, region: CGRect? = nil, scale: CGFloat = 1, document: CGSize? = nil,
                          origin: (x: Int, y: Int) = (0, 0)) throws -> CGImage {
-        if [.gaussianBlur, .motionBlur, .progressiveBlur, .bloomGlow, .lensEffects, .sharpen, .tonalContrast, .reduceNoise, .liquify].contains(kind) {
+        if [.gaussianBlur, .motionBlur, .progressiveBlur, .bloomGlow, .lensEffects, .sharpen, .tonalContrast, .reduceNoise, .liquify, .cameraRaw].contains(kind) {
             return try apply(image, region: region, scale: scale, sixteenBit: true, document: document)
         }
         if kind == .exposure, DeepLayer.isHDR(image) { return try DeepLayer.exposure(image, exposure) }
@@ -327,6 +339,8 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
             return try PixelFilter.run(job)
         case .liquify:
             return try liquify(image, region: region, document: document)
+        case .cameraRaw:
+            return try cameraRaw.apply(image, scale: scale, sixteenBit: sixteenBit)
         case .invert:
             return try PixelInvert.run(PixelInvert.Job(image: image, isMask: false,
                                                        pixelToDocument: .identity, selection: nil))
@@ -347,6 +361,7 @@ extension EditorSession {
         if kind == .grain { adjustment.grain.seed = .random(in: .min ... .max) }
         if kind == .addNoise { adjustment.resolvedNoiseSeed = .random(in: .min ... .max) }
         if kind == .liquify { adjustment.liquifySettings = LiquifyLayerSettings(canvas: document.size) }
+        if kind == .cameraRaw { adjustment.cameraRaw = CameraRawLayerSettings(seed: .random(in: .min ... .max)) }
         // Progressive Blur's line and RGB Split's center start on the canvas, as the filters' do on a layer.
         let canvas = CGRect(origin: .zero, size: document.size)
         if kind == .progressiveBlur {
