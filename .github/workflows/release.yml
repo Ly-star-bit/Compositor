@@ -70,6 +70,13 @@ jobs:
           app=DerivedData/Build/Products/Release/Compositor.app
           codesign --verify --deep --strict --verbose=2 "$app"
           test -f "$app/Contents/Resources/zh-Hans.lproj/Localizable.strings"
+          # The film engine is GPL: its license and the attributions have to travel in the app, beside its data.
+          test -f "$app/Contents/Resources/SpektraEngine-GPL-3.0.txt"
+          test -f "$app/Contents/Resources/ThirdPartyNotices.txt"
+          test -f "$app/Contents/Resources/SpektraEngine-NOTICE.md"
+          test -f "$app/Contents/Resources/metal-cpp-LICENSE.txt"
+          test -f "$app/Contents/Resources/Credits.rtf"
+          test -f "$app/Contents/Resources/SpektraData.bundle/SPEKTRAFILM_LICENSE.txt"
           version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")
           echo "Compositor $version, tag $TAG"
           mkdir -p dist stage
@@ -105,8 +112,12 @@ jobs:
 
           ## 这个版本有什么
 
-          这一版合并了上游 Compositor 2.0、2.1 和 2.1.1，并加上本分支的光照效果与变换修复：
+          这一版合并了上游 Compositor 2.0、2.1 和 2.1.1，并加上本分支的胶片模拟、光照效果与变换修复：
 
+          - 滤镜 › 胶片模拟（Film Simulation）：单独的窗口，对当前图层或相机 RAW 文件做胶片成像，按各种胶片和相纸实测的曲线与染料计算“冲出底片再印成照片”的结果，而不是套颜色查找表。121 种胶片（彩色负片、反转片、电影负片、黑白，来自 Kodak、Fujifilm、Ilford、CineStill），9 种相纸和电影拷贝片；反转片直接扫描。
+          - 胶片模拟里可调：曝光和黑白摄影用的滤色镜；印放（印相曝光、黄/品红滤色、预闪、反差蒙版）；颗粒、光晕、成色剂和画幅大小；柔光镜、镜头模糊与像差、漏光、日期戳；也可以不经相纸，按“数字中间片”的方式由底片直接出图。可画出胶片的齿孔和片边字样（画面会裁成该画幅的比例）。RAW 按线性光读入，保留全部宽容度。
+          - 胶片模拟的结果作为新图层放回文档，一步撤销：沿用原图层的不透明度、混合模式和蒙版，有选区时只在选区内生效。
+          - 颜色查找（Color Lookup）的内置风格现在是 23 个、四类（肤色、电影、相机、黑白）：原“胶片”类的四个（暖调胶片、港风复古、褪色胶片、日系清新）由胶片模拟取代，不再列出；用过它们的旧项目照常打开，画面不变。
           - 滤镜 › 光照效果（Lighting Effects）：在照片上放置点光源重新打光，最多三盏灯，每盏可单独调位置、高度、衰减、强度、阴影和 RGB 颜色；在画布上点灯标记即可选中并拖动，选中的灯有高亮；提供「自然」「暖光」「仅主体」「雕塑人像」预设，开启时自动落在主体左上方。
           - 光照效果的真实感选项：投影、皮肤光泽与透光、眼神光、环境光补色、去除原光，以及可选下载的 MoGe-2 精细形状模型（约 190 MB，首次开启时下载）；可只照主体并用「边缘」扩张或收缩主体遮罩。
           - 光照效果修复：多盏灯的阴影不再叠成死黑；换图后灯位不再沿用上一张的坐标；取色时点击画布不再误移灯；镜像图层的灯位方向正确；三盏灯预览更快。
@@ -118,6 +129,12 @@ jobs:
           - 直方图面板按目标尺寸测量整幅画面；历史记录按字节预算保留；盖印、合并和导出只在蒙版覆盖的区域计算（24MP 完整人像修图后盖印约 5 秒降到 0.4 秒，结果逐像素一致）。
           - 修复蒙版范围计算，缩小显示时合成结果逐像素不变；修复项目里有多个带图层文件夹时「从头重建」或「移除」导致的闪退。
           - 简体中文界面：跟随系统语言，或在“设置 › 通用 › 语言”中切换；上游 2.1.1 的新界面和新增文字已补上中文。
+
+          ## 许可
+
+          胶片模拟引擎是 GPL 授权的，内置它的版本整个应用按 **GPL-3.0-or-later** 发布，不附带任何担保；Compositor 自身的代码仍是 MIT。本版本的源码：https://github.com/${{ github.repository }}/tree/${{ env.TAG }}
+
+          引擎派生自 Andrea Volpato 的 spektrafilm，取自 SpektraLab 项目（本项目与两者均无隶属关系）；spektrafilm 的胶片数据按 CC BY-SA 4.0 授权。完整的许可和署名在应用包的 `Contents/Resources/ThirdPartyNotices.txt`。
 
           NOTES
 

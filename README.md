@@ -93,13 +93,21 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 ### Adjustments and filters
 - Camera Raw filter: light, color, curves, color mixer, color grading, detail, optics and geometry, in a panel beside the canvas; each section resets to its defaults from its header
 - Levels (with Auto), Curves, Hue/Saturation, Exposure, Gradient Map, Grain, Black & White, Color Balance and Invert
-- Color Lookup, as an adjustment layer or from the Image menu: twenty-seven looks graded in a perceptual color space, in five families (skin tone, film, cinema, camera styles, black and white), each shown on the picture it would change, with a strength and a skin protection that keeps faces their own color under the look's cast; or any .cube table from Photoshop, Lightroom or DaVinci Resolve, kept in the project. The Portrait Retouch panel's Looks page puts one look on the person and another on the background, each a Color Lookup layer behind its own mask, found by Vision and pulled onto the hair
+- Color Lookup, as an adjustment layer or from the Image menu: twenty-three looks graded in a perceptual color space, in four families (skin tone, cinema, camera styles, black and white), each shown on the picture it would change, with a strength and a skin protection that keeps faces their own color under the look's cast; or any .cube table from Photoshop, Lightroom or DaVinci Resolve, kept in the project. The film family of earlier versions is no longer offered, Film Simulation having taken its place; a project that uses one of those looks still opens and looks as it did. The Portrait Retouch panel's Looks page puts one look on the person and another on the background, each a Color Lookup layer behind its own mask, found by Vision and pulled onto the hair
 - Curves shows the layer's histogram behind the curve, between input and output ramps; Levels dims the tones its black and white points clip; Camera Raw's histogram shows where red, green and blue overlap in their mixes, as Lightroom's does
 - Gaussian Blur and Motion Blur that spread past a layer's edges
 - Sharpen, Reduce Noise, Add Noise, Vignette, Bloom / Glow, Dither, Scanlines, Pixelate, RGB Split, Lens Effects (anamorphic flare, starburst, mist, prism and bokeh in round, hexagon, oval or cat's-eye shapes), Tonal Contrast, Volumetric Light (fog that thickens with distance around the subject, lit by a light you place, with the photo's own lights glowing into it and optional beams), Rim Light (up to three colored lights behind the subject, with glow that wraps it into the light), Lighting Effects (a lamp placed anywhere in the picture and dragged on the canvas, standing in front of it and falling off with distance, its shape taken from the photo's depth and rounded at the subject's edges and faces: what faces it brightens, what turns away darkens, live as the light and the sliders move; shadows cast by what stands out, a sheen and a warm edge on skin, catch lights in open eyes, shade given back in the colors round the subject, and the photo's own broad light evened out first; Detailed Shape takes the shape from MoGe-2's normals, a model of about 190 MB downloaded the first time it's turned on), Lens Correction and Remove Background
 - Live previews, limited to the selection when there is one
 - Undo and redo inside a filter's or Hue/Saturation's panel, for its settings, apart from the document's history
 - Last Filter (⌃⌘F) runs the last filter again with the same settings
+
+### Film simulation
+- Film Simulation (Filter menu) opens its own window, on the active layer or on a camera RAW file, and works the picture out as a photograph on film: developed to a negative on a chosen stock, then printed on a chosen paper, from each material's measured curves and dyes rather than a color table. The preview follows the settings, and holding a button shows the original
+- 121 film stocks, color negative, slide, motion picture and black and white, from Kodak, Fujifilm, Ilford and CineStill, and nine print papers and print films; slides are scanned, not printed
+- Exposure and lens color filters; the printing (print exposure, yellow and magenta filtration, preflash, a contrast mask); grain, halation and couplers; film size; a diffusion filter, lens blur and aberrations, light leaks and a date imprint; or, in place of the paper print, the negative read as a digital intermediate
+- A RAW file is read as linear light, so its whole latitude reaches the film
+- The film's own edge, sprocket holes and lettering, can be drawn round the frame, which crops the picture to the shape of the gauge's frame
+- The result goes into the document as a new layer, one undo step: over the layer it was made from, with that layer's opacity, blend mode and mask, and only inside the selection when there is one
 
 ### Canvas and files
 - Multiple projects in tabs
@@ -158,7 +166,9 @@ It needs, all kept outside this repository:
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Compositor's own code is MIT — see [LICENSE](LICENSE). The film simulation engine is under the GNU GPL, so a build of this repository that includes it is distributed as a whole under [GPL-3.0-or-later](LICENSE-GPL-3.0.txt). The downloads under Installation are upstream's and don't include it. [NOTICE.md](NOTICE.md) says what is under which license.
+
+Film simulation's engine is derived from [spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea Volpato, and is the engine of the [SpektraLab](https://github.com/JamesQiu2005/SpektraLab) project, of which this is an unofficial use. spektrafilm's film profiles are licensed CC BY-SA 4.0. Film names are their owners' trademarks. See [docs/film-simulation.md](docs/film-simulation.md).
 
 Volumetric Light's depth model, DepthMini, is distilled from [Depth Anything V2 Small](https://github.com/DepthAnything/Depth-Anything-V2)
 (Apache-2.0) and starts from torchvision's ImageNet-trained MobileNetV3 weights (BSD-3-Clause). It isn't in the app:

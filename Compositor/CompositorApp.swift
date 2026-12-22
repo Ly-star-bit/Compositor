@@ -415,6 +415,9 @@ struct CompositorApp: App {
                     }
                         // ⌃⌘F, as in Photoshop; ⌘F is the command palette.
                         .configuredKeyboardShortcut("f", modifiers: [.command, .control]).disabled(!session.canRepeatLastFilter)
+                    Divider()
+                    // Opens with no document too: a RAW file can be opened in the window itself.
+                    Button("Film Simulation…") { FilmLab.show(session) }
                     ForEach(filterGroups, id: \.self) { group in
                         Divider()
                         ForEach(group, id: \.self) { kind in

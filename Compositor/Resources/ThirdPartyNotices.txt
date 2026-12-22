@@ -1,0 +1,335 @@
+Compositor: licenses and notices for what is in this app
+
+
+====================================================================================================
+How this app is licensed
+====================================================================================================
+
+This build includes a film simulation engine under the GNU General Public License. The app as a whole is therefore
+distributed under the GNU General Public License, version 3 or (at your option) any later version (GPL-3.0-or-later).
+It comes with ABSOLUTELY NO WARRANTY, to the extent the law permits.
+
+The text of the license is in SpektraEngine-GPL-3.0.txt, in this app's Contents/Resources folder, where this file is.
+The source code of releases is at https://github.com/Ly-star-bit/Compositor, under the release's tag. A build made by
+someone else must be accompanied by the source it was made from, by whoever distributes it.
+
+Compositor's own source files remain under the MIT License, below. The parts under other licenses are listed after it.
+
+
+====================================================================================================
+Compositor: MIT License
+====================================================================================================
+
+MIT License
+
+Copyright (c) 2026 Wonder Assembly LLC
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+====================================================================================================
+Film simulation engine: GPL-3.0-or-later
+====================================================================================================
+
+A C++ and Metal implementation derived from spektrafilm by Andrea Volpato (GPL-3.0-or-later),
+https://github.com/andreavolpato/spektrafilm
+
+It is the engine of the SpektraLab project by Hanze Qiu, https://github.com/JamesQiu2005/SpektraLab
+(GPL-3.0-or-later), taken at commit 9eb06d8cedc3edeeb27d9cb3e47f73b101aa342b.
+
+Modified for Compositor, December 2026:
+  - the Metal kernels are compiled from source when the engine starts, instead of from a library built beforehand;
+  - core/curves.cpp is named core/spk_curves.cpp;
+  - crashes in the text printed on the film edge (pipeline/overscan.cpp) are fixed: a string cut inside a character, as
+    Chinese text was, and a data line ending in a space;
+  - a result too large for a GPU texture (the film edge adds to the picture's size) is an error instead of a crash
+    (gpu/metal_gpu.cpp);
+  - the kernel sources are named .metalsrc and travel with the engine's data; their contents are unchanged;
+  - only what the macOS build needs was taken: the Vulkan and Windows code, the desktop host and its file reading and
+    writing were left out, as were the parts of metal-cpp the engine does not use.
+
+SpektraEngine-NOTICE.md, beside this file, is the upstream project's own notice, kept as it was. It also describes
+the upstream application and helper programs (spklib, LibRaw), which are not part of Compositor.
+
+Compositor is an unofficial user of this engine. It is not affiliated with or endorsed by the SpektraLab or
+spektrafilm projects.
+
+
+====================================================================================================
+Film data (SpektraData.bundle)
+====================================================================================================
+
+1. spektrafilm's film profiles: 20 profiles of films in SpektraData.bundle/profiles, unmodified.
+
+       spektrafilm by Andrea Volpato
+       https://github.com/andreavolpato/spektrafilm
+       Licensed CC BY-SA 4.0
+
+2. Changed or made from spektrafilm's: its 8 profiles of print papers and print films, to each of which the SpektraLab
+   project added a tone map table (data/edr_tone_map); the 8 print preview LUTs (inside spektralab_constants.bin,
+   indexed by print_luts.json); and the 2 minilab print tables (SpektraData.bundle/minilab).
+
+       Derived from spektrafilm by Andrea Volpato
+       https://github.com/andreavolpato/spektrafilm
+       Licensed CC BY-SA 4.0
+       Modified by the SpektraLab project (https://github.com/JamesQiu2005/SpektraLab).
+
+   SpektraData.bundle/CHANGELOG.txt lists the changes to the profiles.
+   The license for 1 and 2, with its author's preamble and its disclaimer of warranties, is in
+   SpektraEngine-SPEKTRAFILM_LICENSE.txt and SpektraData.bundle/SPEKTRAFILM_LICENSE.txt.
+
+   spektrafilm states that its profiles were made by processing measurement data from manufacturers' data sheets and
+   scientific papers, and that the original data are the property of their respective holders.
+
+3. neutral_print_filters.json: spektrafilm's, unmodified (GPL-3.0-or-later).
+
+4. The other 102 files in SpektraData.bundle/profiles, and neutral_print_filters_colour.json: made by the SpektraLab
+   project, not by spektrafilm. 97 of the profiles were digitized from data sheets and data guides published by Kodak,
+   Fujifilm and Ilford (HARMAN), the color films among them with the help of spektrafilm's profile tools; the other 5
+   only rename or adjust another profile. PRODUCT_PROFILES_NOTICE.md in the bundle says what each was built from.
+   The upstream repository is licensed GPL-3.0-or-later and states no separate license for this data. No permission
+   from the manufacturers is stated anywhere in it, and none was established here: the data sheets remain their
+   publishers'.
+
+5. Two small tables of the SpektraLab project's (GPL-3.0-or-later): SpektraData.bundle/film_grain.json, each film's own
+   grain amount, taken from the "grain" values of the app's StockCatalog.json; and the filter grades of the multigrade
+   paper (in Compositor/Film/FilmCatalog.swift), from engine/resources_product/paper_grades.json.
+
+6. The spectral upsampling table (hanatos/spectra_lut in spektralab_constants.bin): identical to
+   irradiance_xy_tc.npy in spektrafilm (GPL-3.0-or-later). spektrafilm computes it from coefficients provided by
+   Johannes Hanika (hanatos), https://github.com/hanatos. No license statement for the table or the coefficients
+   themselves was found. Hanika's vkdt project is under the BSD 2-Clause License, whose notice is reproduced here in
+   case it applies:
+
+copyright 2019 johannes hanika
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+6. The colorimetric tables in spektralab_constants.bin (CIE observer and illuminant data, color space and adaptation
+   matrices, the Mallett and Yuksel basis): according to the engine's source (core/colour.hpp), taken from
+   colour-science,
+   https://github.com/colour-science/colour (BSD 3-Clause):
+
+Copyright 2013 Colour Developers
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote
+products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+7. The heat filter and lens transmission curves in spektralab_constants.bin (Schott KG3 and a Canon EF 24mm f/2.8 IS):
+   taken from spektrafilm, which notes that it found them at
+   https://www.newport.com/f/heat-absorbing-glass-filters and
+   https://www.lensrentals.com/blog/2018/03/a-geek-of-many-colors-adventures-in-spectrometry/
+   Neither source's terms were established.
+
+8. cam16/*.cam16 (gamut boundary tables computed by the engine's own tool) and DIView-Cineon-to-ProPhoto.cube
+   (generated by the SpektraLab application's own code): the SpektraLab project's, under its GPL-3.0-or-later.
+
+
+====================================================================================================
+metal-cpp: Apache License 2.0
+====================================================================================================
+
+Apple's C++ interface to Metal, compiled into the engine. The license text is in metal-cpp-LICENSE.txt.
+
+
+====================================================================================================
+libwebp: BSD 3-Clause
+====================================================================================================
+
+Copyright (c) 2010, Google Inc. The license and the patent grant are in libwebp-COPYING.txt and libwebp-PATENTS.txt.
+
+
+====================================================================================================
+Sparkle 2.10.0
+====================================================================================================
+
+https://github.com/sparkle-project/Sparkle
+
+Copyright (c) 2006-2013 Andy Matuschak.
+Copyright (c) 2009-2013 Elgato Systems GmbH.
+Copyright (c) 2011-2014 Kornel Lesiński.
+Copyright (c) 2015-2017 Mayur Pawashe.
+Copyright (c) 2014 C.W. Betts.
+Copyright (c) 2014 Petroules Corporation.
+Copyright (c) 2014 Big Nerd Ranch.
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+=================
+EXTERNAL LICENSES
+=================
+
+bspatch.c and bsdiff.c, from bsdiff 4.3 <http://www.daemonology.net/bsdiff/>:
+
+Copyright 2003-2005 Colin Percival
+All rights reserved
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted providing that the following conditions 
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+--
+
+sais.c and sais.h, from sais-lite (2010/08/07) <https://sites.google.com/site/yuta256/sais>:
+
+The sais-lite copyright is as follows:
+
+Copyright (c) 2008-2010 Yuta Mori All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+--
+
+Portable C implementation of Ed25519, from https://github.com/orlp/ed25519
+
+Copyright (c) 2015 Orson Peters <orsonpeters@gmail.com>
+
+This software is provided 'as-is', without any express or implied warranty. In no event will the
+authors be held liable for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial
+applications, and to alter it and redistribute it freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim that you wrote the
+   original software. If you use this software in a product, an acknowledgment in the product
+   documentation would be appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be misrepresented as
+   being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+
+--
+
+SUSignatureVerifier.m:
+
+Copyright (c) 2011 Mark Hamlin.
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted providing that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+====================================================================================================
+Trademarks
+====================================================================================================
+
+Kodak, Fujifilm, Ilford, CineStill, Canon, Schott and the names of films and papers are their owners' trademarks. A
+name says which published data a profile was built from. Compositor is not affiliated with or endorsed by any of them.

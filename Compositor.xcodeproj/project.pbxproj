@@ -60,6 +60,38 @@
 		C0DE5EB000000000000000A1 /* Exceptions for "Compositor" folder in "Compositor" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			additionalCompilerFlagsByRelativePath = {
+				"ThirdParty/SpektraEngine/src/core/blob.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/cam16.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/colour.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/diffusion_psf.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/digital_intermediate.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/hanatos.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/hdr_curves.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/json.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/latitude_fit.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/minilab.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/negative_hue.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/numeric.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/params.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/print_lut.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/printing.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/profile.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/scan_hdr.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/setup_cache.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/spectral.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/core/spk_curves.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/gpu/metal_gpu.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/gpu/metal_impl.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/blur.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/contrast_mask.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/disk_checkpoint.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/edge_raster.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/engine.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/lens.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/overscan.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/pipeline.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/scene_latitude.cpp" = "-O2 -w -fno-cxx-modules";
+				"ThirdParty/SpektraEngine/src/pipeline/scene_layers.cpp" = "-O2 -w -fno-cxx-modules";
 				"ThirdParty/libwebp/sharpyuv/webp_sharpyuv.c" = "-Os -w";
 				"ThirdParty/libwebp/sharpyuv/webp_sharpyuv_cpu.c" = "-Os -w";
 				"ThirdParty/libwebp/sharpyuv/webp_sharpyuv_csp.c" = "-Os -w";
@@ -588,7 +620,26 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				HEADER_SEARCH_PATHS = "$(SRCROOT)/Compositor/ThirdParty/libwebp";
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/Compositor/ThirdParty/libwebp",
+					"$(SRCROOT)/Compositor/ThirdParty/SpektraEngine/include",
+					"$(SRCROOT)/Compositor/ThirdParty/SpektraEngine/src",
+					"$(SRCROOT)/Compositor/ThirdParty/SpektraEngine/src/core",
+					"$(SRCROOT)/Compositor/ThirdParty/SpektraEngine/metal-cpp",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					Foundation,
+					"-framework",
+					Metal,
+					"-framework",
+					CoreGraphics,
+					"-framework",
+					CoreText,
+					"-framework",
+					Accelerate,
+				);
 				SWIFT_OBJC_BRIDGING_HEADER = "Compositor/Compositor-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
@@ -628,7 +679,26 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				HEADER_SEARCH_PATHS = "$(SRCROOT)/Compositor/ThirdParty/libwebp";
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/Compositor/ThirdParty/libwebp",
+					"$(SRCROOT)/Compositor/ThirdParty/SpektraEngine/include",
+					"$(SRCROOT)/Compositor/ThirdParty/SpektraEngine/src",
+					"$(SRCROOT)/Compositor/ThirdParty/SpektraEngine/src/core",
+					"$(SRCROOT)/Compositor/ThirdParty/SpektraEngine/metal-cpp",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					Foundation,
+					"-framework",
+					Metal,
+					"-framework",
+					CoreGraphics,
+					"-framework",
+					CoreText,
+					"-framework",
+					Accelerate,
+				);
 				SWIFT_OBJC_BRIDGING_HEADER = "Compositor/Compositor-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;

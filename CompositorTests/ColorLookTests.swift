@@ -229,6 +229,16 @@ import Testing
         #expect(ColorLookLibrary.entries(in: folder).map(\.name) == ["Soft-Warm"])
     }
 
+    @Test func theFilmLooksAreNoLongerOfferedButStillKnown() {
+        let offered = ColorLook.offered(keeping: ColorLook.defaultID)
+        #expect(!offered.contains { $0.category == .film })
+        #expect(offered.count == ColorLook.recipes.count - 4)
+        // A project that uses one keeps it, and the browser shows it while it is the look chosen.
+        #expect(ColorLook.recipe("Warm Film") != nil)
+        #expect(ColorLook.offered(keeping: "Warm Film").filter { $0.category == .film }.map(\.id) == ["Warm Film"])
+        #expect(!ColorLook.recipe(ColorLook.defaultID)!.isRetired)
+    }
+
     // MARK: In the editor
 
     /// The GPU canvas shows what export makes: the same table, through Core Image and through `cube_apply`.

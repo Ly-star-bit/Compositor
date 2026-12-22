@@ -96,9 +96,9 @@ struct ColorLookBrowser: View {
             // The families side by side where they fit (in Chinese they do); otherwise a menu, rather than pushing the
             // panel wider.
             ViewThatFits(in: .horizontal) {
-                CompositorSegmentedPicker("Look", selection: $category, options: ColorLookCategory.allCases) { Text($0.title) }
+                CompositorSegmentedPicker("Look", selection: $category, options: categories) { Text($0.title) }
                 Picker("Look", selection: $category) {
-                    ForEach(ColorLookCategory.allCases, id: \.self) { Text($0.title).tag($0) }
+                    ForEach(categories, id: \.self) { Text($0.title).tag($0) }
                 }
                 .labelsHidden().fixedSize()
             }
@@ -134,7 +134,7 @@ struct ColorLookBrowser: View {
                         }
                     }
                 } else {
-                    ForEach(ColorLook.recipes.filter { $0.category == category }, id: \.id) { recipe in
+                    ForEach(ColorLook.offered(keeping: settings.look).filter { $0.category == category }, id: \.id) { recipe in
                         tile(key: recipe.id, title: recipe.id.localized, selected: !settings.isImported && settings.look == recipe.id) {
                             pick(recipe)
                         }
@@ -149,6 +149,12 @@ struct ColorLookBrowser: View {
             }
         }
         .task(id: isActive ? source.map { ObjectIdentifier($0) } : nil) { if isActive { await makeThumbnails() } }
+    }
+
+    /// The families with a look to offer, and the imported files'.
+    private var categories: [ColorLookCategory] {
+        let offered = ColorLook.offered(keeping: settings.look)
+        return ColorLookCategory.allCases.filter { family in family == .imported || offered.contains { $0.category == family } }
     }
 
     nonisolated private static func key(_ entry: ColorLookLibrary.Entry) -> String { "file:" + entry.url.path }

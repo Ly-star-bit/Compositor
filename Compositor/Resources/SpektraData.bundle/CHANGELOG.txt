@@ -1,0 +1,22 @@
+Changes to spektrafilm's profiles and LUTs, as its license asks (SPEKTRAFILM_LICENSE.txt, beside this file).
+
+    Derived from spektrafilm by Andrea Volpato
+    https://github.com/andreavolpato/spektrafilm
+    Licensed CC BY-SA 4.0
+    Modified by the SpektraLab project (https://github.com/JamesQiu2005/SpektraLab).
+
+By the SpektraLab project, as taken at its commit 9eb06d8cedc3edeeb27d9cb3e47f73b101aa342b:
+
+- A tone map table, data/edr_tone_map, was added to these 8 profiles; the rest of each is as spektrafilm's:
+    profiles/fujifilm_crystal_archive_typeii.json
+    profiles/kodak_2383.json
+    profiles/kodak_2393.json
+    profiles/kodak_ektacolor_edge.json
+    profiles/kodak_endura_premier.json
+    profiles/kodak_portra_endura.json
+    profiles/kodak_supra_endura.json
+    profiles/kodak_ultra_endura.json
+- Print preview LUTs were made from the profiles (print_lut/ in spektralab_constants.bin, indexed by print_luts.json).
+- Minilab print tables were made from the Portra 400 and Portra Endura profiles (minilab/).
+
+Compositor changed none of these files.

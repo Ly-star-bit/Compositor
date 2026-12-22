@@ -11,3 +11,4 @@
 #import "Rendering/RetouchPixels.h"
 #import "ThirdParty/libwebp/src/webp/encode.h"
 #import "Rendering/WarpFieldPixels.h"
+#import "ThirdParty/SpektraEngine/include/spektralab/spk_engine.h"

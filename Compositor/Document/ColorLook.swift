@@ -85,6 +85,9 @@ nonisolated enum ColorLook {
         /// Its id, also its English name, localized for display.
         let id: String
         let category: ColorLookCategory
+        /// No longer offered, Film Simulation having taken over the film looks. The recipe stays, so a project that uses
+        /// one opens and looks as it did.
+        var isRetired: Bool { category == .film }
         /// White balance, −1 to 1: cooler to warmer, greener to more magenta.
         var temperature = 0.0, tint = 0.0
         /// The tone curve, on lightness: midtones lighter or darker, an S-curve's strength, the darks and lights lifted or
@@ -284,6 +287,9 @@ nonisolated enum ColorLook {
     ]
 
     static func recipe(_ id: String) -> Recipe? { recipes.first { $0.id == id } }
+
+    /// The looks to choose from: the retired ones left out, but for `current`, so a look already chosen is still shown.
+    static func offered(keeping current: String) -> [Recipe] { recipes.filter { !$0.isRetired || $0.id == current } }
 
     // MARK: Color
 
