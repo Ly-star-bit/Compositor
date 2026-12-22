@@ -907,7 +907,7 @@ struct DeepLayerTests {
         defer { try? FileManager.default.removeItem(at: project) }
         try await ProjectStore.shared.save(try #require(session.projectSnapshot()), to: project)
         let manifest = project.appendingPathComponent("manifest.json")
-        let text = try String(contentsOf: manifest, encoding: .utf8).replacingOccurrences(of: "\"version\" : \(ProjectManifest.beforeColorLookup)", with: "\"version\" : 11")
+        let text = try String(contentsOf: manifest, encoding: .utf8).replacingOccurrences(of: "\"version\" : \(ProjectManifest.beforeVersion25)", with: "\"version\" : 11")
         try text.write(to: manifest, atomically: true, encoding: .utf8)
         await #expect(throws: (any Error).self) { try await ProjectStore.shared.load(from: project) }
     }

@@ -3,12 +3,13 @@ import SwiftUI
 
 struct CompositorSettingsView: View {
     private enum Page: String, CaseIterable {
-        case general = "General", shortcuts = "Shortcuts", ai = "AI", updates = "Updates"
+        case general = "General", shortcuts = "Shortcuts", filters = "Filters", ai = "AI", updates = "Updates"
 
         var symbol: String {
             switch self {
             case .general: "gearshape"
             case .shortcuts: "keyboard"
+            case .filters: "camera.filters"
             case .ai: "sparkles"
             case .updates: "arrow.down.circle"
             }
@@ -55,6 +56,8 @@ struct CompositorSettingsView: View {
                     .accessibilityHidden(page != .general)
                 KeyboardShortcutsSettings(settings: .shared).opacity(page == .shortcuts ? 1 : 0)
                     .disabled(page != .shortcuts).allowsHitTesting(page == .shortcuts).accessibilityHidden(page != .shortcuts)
+                FilterSettingsPage(settings: .shared).opacity(page == .filters ? 1 : 0)
+                    .disabled(page != .filters).allowsHitTesting(page == .filters).accessibilityHidden(page != .filters)
                 AIProvidersSettings().opacity(page == .ai ? 1 : 0).allowsHitTesting(page == .ai)
                     .accessibilityHidden(page != .ai)
                 UpdateSettings(updater: updater).opacity(page == .updates ? 1 : 0).allowsHitTesting(page == .updates)
@@ -68,6 +71,17 @@ struct CompositorSettingsView: View {
         // The toolbar's glass blurred the header drawn under it.
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .background(SettingsWindowMarker())
+    }
+}
+
+struct SettingsPageTitle: View {
+    let title: LocalizedStringKey
+
+    var body: some View {
+        Text(title)
+            .font(.title2.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -99,7 +113,7 @@ private struct GeneralSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("General").font(.title2.weight(.semibold))
+                SettingsPageTitle(title: "General")
                 SettingsCard {
                     HStack {
                         Text("Appearance").font(SettingsText.title)
@@ -174,6 +188,72 @@ private struct GeneralSettings: View {
     }
 }
 
+private struct FilterSettingsPage: View {
+    let settings: FilterMenuSettings
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 11) {
+                SettingsPageTitle(title: "Filters").overlay(alignment: .trailing) {
+                    Button("Show All") { settings.showAll() }
+                        .disabled(settings.hidden.isEmpty)
+                }
+                let shortcut = ShortcutSettings.shared.menu("f", modifiers: [.command])
+                Text("Hidden filters are still available in Search Commands\(shortcut.isNone ? "" : " (\(shortcut.label))").")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 14) {
+                    column("Filter & Adjustment Layer", filters: FilterMenuSettings.layerFilters)
+                    column("Filter Only", filters: FilterMenuSettings.otherFilters)
+                }
+                .padding(.top, 6)
+            }
+            .padding(24)
+        }
+    }
+
+    private func column(_ title: LocalizedStringKey, filters: [FilterKind]) -> some View {
+        SettingsCard(spacing: 0, insets: EdgeInsets(top: 15, leading: 8, bottom: 10, trailing: 8)) {
+            Text(title).font(SettingsText.title).padding(.horizontal, 7)
+                .accessibilityAddTraits(.isHeader)
+            Divider().padding(.horizontal, 7).padding(.top, 11).padding(.bottom, 6)
+            ForEach(filters, id: \.self) { kind in
+                FilterVisibilityRow(name: kind.title, isVisible: Binding(get: { !settings.hidden.contains(kind) }, set: {
+                    settings.setVisible($0, for: kind)
+                }))
+            }
+        }
+    }
+}
+
+private struct FilterVisibilityRow: View {
+    let name: String
+    @Binding var isVisible: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        Button { isVisible.toggle() } label: {
+            HStack(spacing: 9) {
+                Image(systemName: isVisible ? "eye" : "eye.slash")
+                    .font(.system(size: 12))
+                    .frame(width: 16, height: 16)
+                    .foregroundStyle(hovering ? .primary : .secondary)
+                Text(name).font(SettingsText.name)
+                    .foregroundStyle(.primary)
+            }
+            .opacity(isVisible ? 1 : 0.35)
+            .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .background(hovering ? CompositorAppearance.ink.opacity(0.07) : .clear, in: .rect(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityRepresentation {
+            Toggle("Show \(name) in menus", isOn: $isVisible)
+        }
+    }
+}
+
 private struct UpdateSettings: View {
     let updater: SPUUpdater
     @Environment(\.openURL) private var openURL
@@ -190,7 +270,7 @@ private struct UpdateSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Updates").font(.title2.weight(.semibold))
+                SettingsPageTitle(title: "Updates")
 
                 SettingsCard {
                     Text("Software Update").font(.headline)
@@ -332,13 +412,15 @@ private enum SettingsText {
 }
 
 private struct SettingsCard<Content: View>: View {
+    var spacing: CGFloat = 12
+    var insets = EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: spacing) {
             content
         }
-        .padding(16)
+        .padding(insets)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(CompositorAppearance.ink.opacity(0.04),
                     in: RoundedRectangle(cornerRadius: 12))

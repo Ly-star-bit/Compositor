@@ -137,7 +137,7 @@ struct LayerAppearanceTests {
         try await ProjectStore.shared.save(snapshot, to: url)
         let loaded = try await ProjectStore.shared.load(from: url)
         // Without a Color Lookup layer, the version before it, which older builds read.
-        #expect(loaded.manifest.version == ProjectManifest.beforeColorLookup)
+        #expect(loaded.manifest.version == ProjectManifest.beforeVersion25)
         let resized = try await ImageResizer.shared.resize(loaded, to: ImageSizeOptions(width: 8, height: 8, resolution: 72))
         let canvas = try await CanvasResizer.shared.resize(resized, to: CanvasSizeOptions(width: 12, height: 12))
         let record = try #require(canvas.manifest.layers.first { $0.id == id })

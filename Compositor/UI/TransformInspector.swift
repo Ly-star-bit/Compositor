@@ -50,20 +50,20 @@ struct TransformInspector: View {
                 // X and Y are the reference point's place on the document, as Photoshop's options bar shows them.
                 field("X", value: pivotPoint.x) { value, number in value.origin.x += number - value.point(pivot).x }.fixedSize()
                 field("Y", value: pivotPoint.y) { value, number in value.origin.y += number - value.point(pivot).y }.fixedSize()
-                TransformValueField(label: "W", suffix: "%", fieldWidth: Self.scaleField, value: percent(value.size.width, of: pixelSize.width), range: 0.1...30_000, finish: finish, returned: releaseFocus) { resize(toPercent: $0, width: true) }.fixedSize()
-                TransformValueField(label: "H", suffix: "%", fieldWidth: Self.scaleField, value: percent(value.size.height, of: pixelSize.height), range: 0.1...30_000, finish: finish, returned: releaseFocus) { resize(toPercent: $0, width: false) }.fixedSize()
+                TransformValueField(layerID: session.activeLayerID, label: "W", suffix: "%", fieldWidth: Self.scaleField, value: percent(value.size.width, of: pixelSize.width), range: 0.1...30_000, finish: finish, returned: releaseFocus) { resize(toPercent: $0, width: true) }.fixedSize()
+                TransformValueField(layerID: session.activeLayerID, label: "H", suffix: "%", fieldWidth: Self.scaleField, value: percent(value.size.height, of: pixelSize.height), range: 0.1...30_000, finish: finish, returned: releaseFocus) { resize(toPercent: $0, width: false) }.fixedSize()
                 // Shift flips the lock while dragging a handle, and the button shows it flipped.
                 Toggle(isOn: Binding(get: { session.locksTransformRatio != held.contains(.shift) },
                                      set: { session.locksTransformRatio = $0 != held.contains(.shift) })) { Image(systemName: "link") }
                     .toggleStyle(.button).help("Lock aspect ratio. Hold Shift while dragging a handle to turn it the other way.")
-                TransformValueField(label: "Scale", suffix: "%", fieldWidth: Self.scaleField, value: value.scalePercent(pixelSize: pixelSize), range: 0.1...30_000, finish: finish, returned: releaseFocus) { number in
+                TransformValueField(layerID: session.activeLayerID, label: "Scale", suffix: "%", fieldWidth: Self.scaleField, value: value.scalePercent(pixelSize: pixelSize), range: 0.1...30_000, finish: finish, returned: releaseFocus) { number in
                     change("Scale") { value in
                         guard number > 0 else { return }
                         let factor = number / max(0.0001, value.scalePercent(pixelSize: pixelSize))
                         value = value.scaled(width: factor, height: factor, about: pivot)
                     }
                 }.fixedSize().help("Scale width and height together, about the reference point")
-                TransformValueField(label: "°", fieldWidth: Self.shortField, value: value.rotation, range: -360...360, finish: finish, returned: releaseFocus) { number in
+                TransformValueField(layerID: session.activeLayerID, label: "°", fieldWidth: Self.shortField, value: value.rotation, range: -360...360, finish: finish, returned: releaseFocus) { number in
                     // About the reference point, as a drag on the box turns it.
                     change("°") { value in value = value.rotated(by: number.truncatingRemainder(dividingBy: 360) - value.rotation, about: pivot) }
                 }.fixedSize()
@@ -74,9 +74,9 @@ struct TransformInspector: View {
                 Divider().frame(height: 16)
                 // One word for both fields, as the bar is crowded: H leans the box sideways, V up and down.
                 Text("Skew").font(.caption).foregroundStyle(.secondary)
-                TransformValueField(label: "H", suffix: "°", fieldWidth: Self.shortField, value: session.transformEdit?.skew.x ?? 0, range: -89...89, finish: finish, returned: releaseFocus) { skew(horizontal: $0) }.fixedSize()
+                TransformValueField(layerID: session.activeLayerID, label: "H", suffix: "°", fieldWidth: Self.shortField, value: session.transformEdit?.skew.x ?? 0, range: -89...89, finish: finish, returned: releaseFocus) { skew(horizontal: $0) }.fixedSize()
                     .help("Skew the box sideways by an angle, as Command-Shift dragging a side handle does")
-                TransformValueField(label: "V", suffix: "°", fieldWidth: Self.shortField, value: session.transformEdit?.skew.y ?? 0, range: -89...89, finish: finish, returned: releaseFocus) { skew(vertical: $0) }.fixedSize()
+                TransformValueField(layerID: session.activeLayerID, label: "V", suffix: "°", fieldWidth: Self.shortField, value: session.transformEdit?.skew.y ?? 0, range: -89...89, finish: finish, returned: releaseFocus) { skew(vertical: $0) }.fixedSize()
                     .help("Skew the box up and down by an angle, as Command-Shift dragging a side handle does")
                 ReferencePointLocator(session: session)
             }.disabled(!session.canTransform && session.transformEdit == nil)
@@ -84,6 +84,7 @@ struct TransformInspector: View {
             Button { showingMore.toggle() } label: { Image(systemName: "ellipsis.circle") }
                 .help("Sampling and flips")
                 .accessibilityLabel("More transform options")
+                .onChange(of: session.activeLayerID) { showingMore = false }
                 .popover(isPresented: $showingMore, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
                         Picker("Sampling", selection: Binding(get: { value.sampling }, set: { sampling in
@@ -153,7 +154,7 @@ struct TransformInspector: View {
 
     private func field(_ label: String, value: CGFloat, range: ClosedRange<CGFloat> = -30_000...30_000,
                        set: @escaping (inout LayerTransform, CGFloat) -> Void) -> some View {
-        TransformValueField(label: label, fieldWidth: Self.longField, value: value, range: range, finish: finish, returned: releaseFocus) { number in change(label) { set(&$0, number) } }
+        TransformValueField(layerID: session.activeLayerID, label: label, fieldWidth: Self.longField, value: value, range: range, finish: finish, returned: releaseFocus) { number in change(label) { set(&$0, number) } }
     }
     /// A value typed, stepped or dragged shows on the canvas as it changes, and is applied without Cancel or Apply —
     /// a transform never resamples the layer's pixels, so there is nothing to confirm — as one undo step once the
@@ -247,6 +248,9 @@ private struct ReferencePointLocator: View {
 }
 
 struct TransformValueField: View {
+    /// Whose value it is. The field outlives a change of layer (making the bar's controls again took most of the time
+    /// selecting one did), so what's being typed for one layer is dropped when another is selected.
+    var layerID: UUID? = nil
     let label: String
     var suffix: String? = nil
     /// The text box's own width, when it's narrower than the space it's given: Scale and rotation take four digits.
@@ -274,6 +278,7 @@ struct TransformValueField: View {
                 .accessibilityIdentifier("transform\(label)")
                 .onAppear { sync() }
                 .onChange(of: value) { if !focused { sync() } }
+                .onChange(of: layerID) { focused = false; sync() }
                 .onChange(of: focused) { if !focused { finish(); sync() } }
                 // Return applies the value and leaves the field, whichever of it and the bar's Apply takes the key.
                 .onSubmit { focused = false; returned() }
@@ -307,6 +312,7 @@ private struct AlignButton: View {
     var body: some View {
         Button("Align") { showing.toggle() }
             .disabled(!session.canAlignLayers)
+            .onChange(of: session.activeLayerID) { showing = false }
             .help("Line layers up with each other, the selection, or the canvas when one is selected")
             .popover(isPresented: $showing, arrowEdge: .bottom) {
                 // Horizontal on the top row, vertical below: align three ways, then distribute two.

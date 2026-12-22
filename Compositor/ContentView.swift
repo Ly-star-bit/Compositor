@@ -16,8 +16,6 @@ struct ContentView: View {
     @State private var filterPanel = FloatingPanelController(name: "filterPanel", sharing: "editPanel")
     @State private var effectsPanel = FloatingPanelController(name: "effectsPanel", sharing: "editPanel")
     @State private var isDropTargeted = false
-    /// The status bar's note that the history dropped steps for memory, shown for a few seconds after it happened.
-    @State private var showingHistoryNotice = false
     /// The window's width, so the tab strip can use the toolbar's free space.
     @State private var windowWidth: CGFloat = 1180
     /// A layer dragged from this canvas's own tab has nowhere to go, so the canvas doesn't light up for it.
@@ -29,7 +27,7 @@ struct ContentView: View {
     @ViewBuilder private var toolHeaders: some View {
         Group {
             if session.tool == .move {
-                TransformInspector(session: session).id(session.activeLayerID)
+                TransformInspector(session: session)
                 Divider()
             }
             if session.tool.isBrushTool {
@@ -88,7 +86,7 @@ struct ContentView: View {
                     Divider()
                 }
                 VStack(spacing: 0) {
-                    if session.showsRulers, session.document != nil, !session.canvasOnly {
+                    if session.showsRulers, session.hasDocument, !session.canvasOnly {
                         HStack(spacing: 0) {
                             CanvasRulerCorner()
                             CanvasRulerView(session: session, axis: .horizontal)
@@ -96,14 +94,14 @@ struct ContentView: View {
                         }
                     }
                     HStack(spacing: 0) {
-                        if session.showsRulers, session.document != nil, !session.canvasOnly {
+                        if session.showsRulers, session.hasDocument, !session.canvasOnly {
                             CanvasRulerView(session: session, axis: .vertical)
                                 .frame(width: CanvasRuler.thickness)
                         }
                         ZStack {
                             EditorCanvas(session: session)
-                            if session.document == nil { welcome }
-                            if session.maskAloneLayer != nil || ((session.proofsColors || session.showsGamutWarning) && session.document != nil) {
+                            if !session.hasDocument { welcome }
+                            if session.maskAloneLayer != nil || ((session.proofsColors || session.showsGamutWarning) && session.hasDocument) {
                                 // At the foot of the canvas, clear of the transform box's rotation handle.
                                 VStack(spacing: 8) {
                                     if session.proofsColors { ProofBadge(session: session).fixedSize() }
@@ -113,43 +111,11 @@ struct ContentView: View {
                                 .padding(.bottom, 14)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             }
-                            if showsNavigator, !session.canvasOnly, session.viewport.zoom >= NavigatorMinimap.zoomShown {
-                                NavigatorMinimap(session: session)
-                                    .padding(12)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                            }
+                            if showsNavigator, !session.canvasOnly { NavigatorCorner(session: session) }
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("editor")) } action: { canvasFrame = $0 }
                     }
-                    if !session.canvasOnly, let layer = session.activeLayer, let movie = layer.movie {
-                        Divider()
-                        MovieTimeline(session: session, layer: layer, link: movie).id(layer.id)
-                    }
-                    if !session.canvasOnly,
-                       let gifLayerID = session.gifTimelineLayerID,
-                       session.activeLayerID == gifLayerID,
-                       session.document?.layers.contains(where: { $0.id == gifLayerID }) == true,
-                       !session.gifTimelineFrames.isEmpty {
-                        Divider()
-                        GIFTimeline(frames: session.gifTimelineFrames,
-                                    selectedFrameIndex: session.gifTimelineSelectedFrameIndex,
-                                    isPlaying: session.gifTimelineIsPlaying,
-                                    canPlay: session.gifTimelineCanPlay,
-                                    timing: session.gifTimelineTiming,
-                                    canEditFrames: session.gifTimelineCanEditFrames,
-                                    canEditTiming: session.gifTimelineCanEditTiming,
-                                    onSelectFrame: { index in
-                                        guard session.activeLayerID == gifLayerID else { return }
-                                        await session.selectGIFTimelineFrame(index)
-                                    },
-                                    onTogglePlayback: { session.toggleGIFPlayback(for: gifLayerID) },
-                                    onStopPlayback: { session.stopGIFPlayback(for: gifLayerID) },
-                                    onChangeTiming: { session.setGIFFrameTiming($0, for: gifLayerID) },
-                                    onDuplicateFrame: { await session.duplicateGIFFrame(at: $0, for: gifLayerID) },
-                                    onDeleteFrame: { await session.deleteGIFFrames(at: [$0], for: gifLayerID) })
-                            .id(gifLayerID)
-                            .releasesFocusOnCommit(session)
-                    }
+                    if !session.canvasOnly { EditorTimelines(session: session) }
                 }
                 if !session.canvasOnly {
                     PanelResizeEdge(width: $layersPanelWidth, range: LayersPanel.widths)
@@ -161,7 +127,7 @@ struct ContentView: View {
             if !session.canvasOnly {
                 Divider()
                 // Keeps its own height however short the window gets; the tools scroll instead.
-                statusBar.fixedSize(horizontal: false, vertical: true)
+                EditorStatusBar(session: session).fixedSize(horizontal: false, vertical: true)
                     .modifier(WidthReader(width: $windowWidth))
             }
         }
@@ -181,18 +147,12 @@ struct ContentView: View {
         .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier, ProjectWorkspace.layerType],
                 delegate: EditorDropDelegate(session: session, targeted: $isDropTargeted) { providers, location in
             guard session.levels == nil, !session.isProjectBusy, !session.showsNewDocument, !session.showsImporter, session.renamingLayerID == nil else { return false }
-            let point: CGPoint?
-            if let document = session.document, canvasFrame.contains(location) {
-                point = session.viewport.documentPoint(
-                    from: CGPoint(x: location.x - canvasFrame.minX, y: location.y - canvasFrame.minY),
-                    documentSize: document.size)
-            } else { point = nil }
             if let workspace = applicationDelegate?.workspace {
                 let destination = workspace.current.id
                 guard workspace.canSwitch, workspace.canReceiveDrag(into: destination) else { return false }
-                Task { await workspace.receiveProviders(providers, into: destination, at: point) }
+                Task { await workspace.receiveProviders(providers, into: destination) }
             } else {
-                Task { await ImageFileDrop.importProviders(providers, into: session, at: point) }
+                Task { await ImageFileDrop.importProviders(providers, into: session, at: nil) }
             }
             return true
         })
@@ -254,7 +214,7 @@ struct ContentView: View {
                     .help("Zoom out (⌘−)").accessibilityLabel("Zoom out")
                 }
                 .buttonStyle(EditorToolbarPillStyle())
-                .disabled(session.document == nil)
+                .disabled(!session.hasDocument)
             }
             .sharedBackgroundVisibility(.hidden)
         }
@@ -289,14 +249,7 @@ struct ContentView: View {
                 effectsPanel.show(title: selection.kind.rawValue.localized, content: EffectsSheet(session: session, kind: selection.kind))
             } else { effectsPanel.close() }
         }
-        .onChange(of: session.document?.layers) { _, layers in
-            if let editing = session.effectsEditing,
-               layers?.first(where: { $0.id == editing.layerID })?.effects?.contains(editing.kind) != true {
-                if let picker = session.colorPicker, case .effect = picker.target { session.closeColorPicker(commit: false) }
-                session.effectsEditing = nil
-                session.effectsEditingOriginal = nil
-            }
-        }
+        .background { EffectsEditingWatcher(session: session) }
         .onChange(of: session.selectionAmountOperation) { _, operation in
             if let operation {
                 selectionAmountPanel.onClose = { session.selectionAmountOperation = nil }
@@ -314,8 +267,8 @@ struct ContentView: View {
                                  placement: placement)
             }
         }
-        .onChange(of: session.document == nil) { _, empty in
-            if !empty { session.canvasFocusRequest += 1 }
+        .onChange(of: session.hasDocument) { _, open in
+            if open { session.canvasFocusRequest += 1 }
         }
         // The histogram panel is a view to leave on, so it comes back with the editor when it was left open.
         .onAppear { if let workspace = applicationDelegate?.workspace { HistogramPanels.restore(workspace) } }
@@ -339,14 +292,6 @@ struct ContentView: View {
         .alert("Couldn’t crop", isPresented: Binding(get: { session.cropError != nil },
             set: { if !$0 { session.cropError = nil } })) {
             } message: { Text(session.cropError ?? "") }
-        // Steps the history dropped for memory: said in the status bar for a few seconds, rather than not at all.
-        .task(id: session.history.trimmedForMemory) {
-            guard session.history.trimmedForMemory > 0 else { showingHistoryNotice = false; return }
-            showingHistoryNotice = true
-            try? await Task.sleep(for: .seconds(8))
-            guard !Task.isCancelled else { return }
-            showingHistoryNotice = false
-        }
     }
     private func requestNewCanvas() {
         if let applicationDelegate { Task { await applicationDelegate.projects.newCanvas() } }
@@ -356,7 +301,81 @@ struct ContentView: View {
         NewCanvasSheet(session: session,
             onOpen: { Task { await applicationDelegate?.projects.open() } })
     }
-    private var statusBar: some View {
+}
+
+/// Closes the effects panel once the layer or effect it edits is gone. Only looks at the layers while one is being edited.
+private struct EffectsEditingWatcher: View {
+    let session: EditorSession
+    var body: some View {
+        if session.effectsEditing != nil {
+            Color.clear
+                .onChange(of: session.document?.layers) { _, layers in
+                    if let editing = session.effectsEditing,
+                       layers?.first(where: { $0.id == editing.layerID })?.effects?.contains(editing.kind) != true {
+                        if let picker = session.colorPicker, case .effect = picker.target { session.closeColorPicker(commit: false) }
+                        session.effectsEditing = nil
+                        session.effectsEditingOriginal = nil
+                    }
+                }
+        }
+    }
+}
+
+/// The movie or GIF timeline of the layer selected. Apart, so an edit to a layer updates only this and not the window.
+private struct EditorTimelines: View {
+    let session: EditorSession
+    var body: some View {
+        if let layer = session.activeLayer, let movie = layer.movie {
+            Divider()
+            MovieTimeline(session: session, layer: layer, link: movie).id(layer.id)
+        }
+        if let gifLayerID = session.gifTimelineLayerID,
+           session.activeLayerID == gifLayerID,
+           session.document?.layers.contains(where: { $0.id == gifLayerID }) == true,
+           !session.gifTimelineFrames.isEmpty {
+            Divider()
+            GIFTimeline(frames: session.gifTimelineFrames,
+                        selectedFrameIndex: session.gifTimelineSelectedFrameIndex,
+                        isPlaying: session.gifTimelineIsPlaying,
+                        canPlay: session.gifTimelineCanPlay,
+                        timing: session.gifTimelineTiming,
+                        canEditFrames: session.gifTimelineCanEditFrames,
+                        canEditTiming: session.gifTimelineCanEditTiming,
+                        onSelectFrame: { index in
+                            guard session.activeLayerID == gifLayerID else { return }
+                            await session.selectGIFTimelineFrame(index)
+                        },
+                        onTogglePlayback: { session.toggleGIFPlayback(for: gifLayerID) },
+                        onStopPlayback: { session.stopGIFPlayback(for: gifLayerID) },
+                        onChangeTiming: { session.setGIFFrameTiming($0, for: gifLayerID) },
+                        onDuplicateFrame: { await session.duplicateGIFFrame(at: $0, for: gifLayerID) },
+                        onDeleteFrame: { await session.deleteGIFFrames(at: [$0], for: gifLayerID) })
+                .id(gifLayerID)
+                .releasesFocusOnCommit(session)
+        }
+    }
+}
+
+/// The navigator, once the canvas is zoomed in far enough: apart, as the status bar is, so only it follows the zoom.
+private struct NavigatorCorner: View {
+    let session: EditorSession
+    var body: some View {
+        if session.viewport.zoom >= NavigatorMinimap.zoomShown {
+            NavigatorMinimap(session: session)
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+    }
+}
+
+/// The bar under the canvas. A view of its own: the zoom and the sizes it shows change with every step of a gesture, and
+/// only it should be updated for them, not the whole window.
+private struct EditorStatusBar: View {
+    let session: EditorSession
+    /// The note that the history dropped steps for memory, shown for a few seconds after it happened.
+    @State private var showingHistoryNotice = false
+
+    var body: some View {
         HStack(spacing: 16) {
             if let document = session.document {
                 Text(session.viewport.zoom, format: .percent.precision(.fractionLength(0...1)))
@@ -393,6 +412,14 @@ struct ContentView: View {
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
         .padding(.horizontal, 18).frame(height: 30)
         .accessibilityElement(children: .contain)
+        // Steps the history dropped for memory: said here for a few seconds, rather than not at all.
+        .task(id: session.history.trimmedForMemory) {
+            guard session.history.trimmedForMemory > 0 else { showingHistoryNotice = false; return }
+            showingHistoryNotice = true
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            showingHistoryNotice = false
+        }
     }
     /// The status bar's keys and gestures for the tool in use.
     private var toolHint: String {

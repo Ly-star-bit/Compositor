@@ -12,7 +12,7 @@ struct LayersPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             LayersHeader(session: session)
             Divider()
-            LayerAppearanceControls(session: session, layerID: session.activeLayerID).id(session.activeLayerID)
+            LayerAppearanceControls(session: session, layerID: session.activeLayerID)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.layerControlsFrame = $0 }
                 // A layer drag that left the list and comes back over the controls is the list's again.
                 // It reaches a few points down, over the divider and the list's top edge: in the gap between the two, the
@@ -88,15 +88,18 @@ struct LayersFooter: View {
             LayerMaskMenu(session: session)
             // Two menus, as the menu bar has: the Image menu's adjustments, then the Filter menu's filters.
             FooterMenu(systemName: "circle.lefthalf.filled", items: AdjustmentKind.imageAdjustments.map { kind in
-                (kind.rawValue.localized, { session.addAdjustment(kind) })
+                (kind.rawValue.localized, { @MainActor in session.addAdjustment(kind) })
             })
                 .help("New adjustment layer").accessibilityLabel("New adjustment layer")
                 .disabled(!session.layersLookEditable)
-            FooterMenu(items: AdjustmentKind.filters.map { kind in
-                (kind.rawValue.localized, { session.addAdjustment(kind) })
-            }) { CheckerCircleIcon() }
-                .help("New filter layer").accessibilityLabel("New filter layer")
-                .disabled(!session.layersLookEditable)
+            let filters = FilterMenuSettings.shared.visibleAdjustments
+            if !filters.isEmpty {
+                FooterMenu(items: filters.map { kind in
+                    (kind.rawValue.localized, { @MainActor in session.addAdjustment(kind) })
+                }) { CheckerCircleIcon() }
+                    .help("New filter layer").accessibilityLabel("New filter layer")
+                    .disabled(!session.layersLookEditable)
+            }
             FooterMenu(systemName: "sparkles", items: LayerEffectKind.allCases.map { kind in
                 (kind.title + "…", { session.addEffect(kind) })
             })

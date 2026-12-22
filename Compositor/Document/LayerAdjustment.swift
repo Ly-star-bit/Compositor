@@ -237,6 +237,29 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         return try DeepLayer.run(image, origin: origin) { try apply($0, region: region, scale: scale, document: document) }
     }
 
+    /// Has a blur carry the canvas's edge pixels on past it, as the filter does for a layer reaching that far: there's
+    /// nothing clear beyond the canvas to blur in, so a picture filling it keeps solid edges. `region` is the part of the
+    /// document the job's image shows; where that stops short of the canvas's edge, the image is left as it is.
+    private static func carryEdges(of job: inout FilterJob, region: CGRect?, document: CGSize?) {
+        guard let document else { return }
+        let width = CGFloat(job.image.width), height = CGFloat(job.image.height)
+        let region = region ?? CGRect(origin: .zero, size: document)
+        guard region.width > 0, region.height > 0 else { return }
+        let x = width / region.width, y = height / region.height
+        // Whole pixels, and only ones the canvas covers in full: a half-covered one carried on would thin the whole edge.
+        let left = max(0, (-region.minX * x - 0.01).rounded(.up)), top = max(0, (-region.minY * y - 0.01).rounded(.up))
+        let right = min(width, ((document.width - region.minX) * x + 0.01).rounded(.down))
+        let bottom = min(height, ((document.height - region.minY) * y + 0.01).rounded(.down))
+        guard right > left, bottom > top else { return }
+        // Within a pixel, so a side the region only just reaches still counts.
+        if region.minX * x <= 0.5 { job.canvasSides.insert(.left) }
+        if region.minY * y <= 0.5 { job.canvasSides.insert(.top) }
+        if (region.maxX - document.width) * x >= -0.5 { job.canvasSides.insert(.right) }
+        if (region.maxY - document.height) * y >= -0.5 { job.canvasSides.insert(.bottom) }
+        let part = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        if part.size != CGSize(width: width, height: height) { job.canvasPart = part }
+    }
+
     /// `sixteenBit`: the blurs render at the image's own depth (`FilterJob.sixteenBit`). `document`: the document's size,
     /// which Lens Effects measures itself by when `image` is only part of it.
     func apply(_ image: CGImage, region: CGRect? = nil, scale: CGFloat = 1, sixteenBit: Bool = false,
@@ -276,6 +299,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
                                 noiseOrigin: region.map { CGPoint(x: $0.minX * CGFloat(image.width) / max(1, $0.width),
                                                                   y: $0.minY * CGFloat(image.height) / max(1, $0.height)) } ?? .zero)
             job.sixteenBit = sixteenBit && filterKind != .addNoise
+            Self.carryEdges(of: &job, region: region, document: document)
             return try PixelFilter.run(job)
         case .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise:
             // The positions are the document's: `region` places this image in it.
@@ -287,6 +311,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
             job.sixteenBit = sixteenBit && kind != .rgbSplit && kind != .vignette && kind != .tonalContrast && kind != .reduceNoise
             // The document's longer side in this image's pixels.
             job.lensSide = document.map { max($0.width, $0.height) * CGFloat(image.width) / max(1, region.width) }
+            Self.carryEdges(of: &job, region: region, document: document)
             return try PixelFilter.run(job)
         case .invert:
             return try PixelInvert.run(PixelInvert.Job(image: image, isMask: false,
@@ -347,6 +372,8 @@ nonisolated struct FilterLayerSettings: Codable, Equatable, Sendable {
     var progressiveInverted = false
     var bloomAmount: Double = 40
     var bloomRadius: Double = 24
+    /// Projects before version 25 let every brightness contribute.
+    var bloomThreshold: Double?
     var rgbSplitDistance: Double = 10
     var rgbSplitBlur: Double = 0
     var rgbSplitAngle: Double = 0
@@ -370,6 +397,7 @@ nonisolated struct FilterLayerSettings: Codable, Equatable, Sendable {
         progressiveStart = settings.progressiveStart; progressiveEnd = settings.progressiveEnd
         progressiveRadial = settings.progressiveRadial; progressiveInverted = settings.progressiveInverted
         bloomAmount = settings.bloomAmount; bloomRadius = settings.bloomRadius
+        bloomThreshold = settings.bloomThreshold == 0 ? nil : settings.bloomThreshold
         rgbSplitDistance = settings.rgbSplitDistance; rgbSplitBlur = settings.rgbSplitBlur; rgbSplitAngle = settings.rgbSplitAngle
         rgbSplitRadial = settings.rgbSplitRadial; rgbSplitCenter = settings.rgbSplitCenter; rgbSplitReach = settings.rgbSplitReach
     }
@@ -381,6 +409,7 @@ nonisolated struct FilterLayerSettings: Codable, Equatable, Sendable {
         settings.progressiveStart = progressiveStart; settings.progressiveEnd = progressiveEnd
         settings.progressiveRadial = progressiveRadial; settings.progressiveInverted = progressiveInverted
         settings.bloomAmount = bloomAmount; settings.bloomRadius = bloomRadius
+        settings.bloomThreshold = bloomThreshold ?? 0
         settings.rgbSplitDistance = rgbSplitDistance; settings.rgbSplitBlur = rgbSplitBlur; settings.rgbSplitAngle = rgbSplitAngle
         settings.rgbSplitRadial = rgbSplitRadial; settings.rgbSplitCenter = rgbSplitCenter; settings.rgbSplitReach = rgbSplitReach
         if let vignette { settings = vignette.applied(to: settings) }
@@ -395,6 +424,7 @@ nonisolated struct FilterLayerSettings: Codable, Equatable, Sendable {
     var invalidField: String? {
         let points = [progressiveStart, progressiveEnd, rgbSplitCenter].compactMap { $0 }
         var shared = self
+        if shared.bloomThreshold == 0 { shared.bloomThreshold = nil }
         shared.vignette = nil; shared.tonal = nil; shared.lens = nil; shared.sharpen = nil; shared.reduceNoise = nil
         if shared != Self(shared.applied(to: FilterSettings())) || !points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) { return "filter" }
         if let vignette, vignette != VignetteLayerSettings(vignette.applied(to: FilterSettings())) { return "vignette" }

@@ -29,7 +29,12 @@ final class DocumentHistory {
     /// Steps dropped to stay within the byte budget, since the document's history began.
     private(set) var trimmedForMemory = 0
 
-    init(entryLimit: Int = 100, retainedByteLimit: Int = 256 * 1024 * 1024, retainedEntryFloor: Int = 1) {
+    /// An eighth of the Mac's memory: 2 GB of 16. One Blur or Smudge stroke on a 20-megapixel RAW keeps some 230 MB, as
+    /// much as every step together was once allowed, so there was never more than one to undo.
+    static let defaultByteLimit = max(512 * 1024 * 1024, Int(ProcessInfo.processInfo.physicalMemory / 8))
+
+    init(entryLimit: Int = 100, retainedByteLimit: Int = DocumentHistory.defaultByteLimit,
+         retainedEntryFloor: Int = 1) {
         self.entryLimit = max(0, entryLimit)
         self.retainedByteLimit = max(0, retainedByteLimit)
         self.retainedEntryFloor = max(0, retainedEntryFloor)

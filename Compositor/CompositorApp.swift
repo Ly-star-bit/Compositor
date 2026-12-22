@@ -10,7 +10,7 @@ struct CompositorApp: App {
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
         Button(kind.title + "…") { session.beginFilter(kind) }
-            .disabled(!(kind == .vignette ? session.canVignette : session.canAdjustColors) || session.hueSaturation != nil)
+            .disabled(!session.canBeginFilter(kind))
     }
     /// Filter › Liquify: the Liquify tool in each of its modes, and the commands that act on what it has done.
     private var liquifyMenu: some View {
@@ -23,9 +23,11 @@ struct CompositorApp: App {
             Button("Thaw All") { session.thawLiquify() }.disabled(!session.canThawLiquify)
             Toggle("Show Mesh", isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) }))
         }
-            .disabled(session.document == nil)
+            .disabled(!session.hasDocument)
     }
     var body: some Scene {
+        let filterGroups = FilterMenuSettings.shared.visibleGroups
+        let filterLayers = FilterMenuSettings.shared.visibleAdjustments
         Window("Compositor", id: "editor") {
             ProjectWorkspaceView(applicationDelegate: applicationDelegate).roundedControls()
         }
@@ -137,19 +139,19 @@ struct CompositorApp: App {
                 }
                 CommandGroup(replacing: .saveItem) {
                     Button("Save") { Task { await applicationDelegate.projects.save() } }
-                        .configuredKeyboardShortcut("s").disabled(session.document == nil || !applicationDelegate.projects.canStart)
+                        .configuredKeyboardShortcut("s").disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Button("Save As…") { Task { await applicationDelegate.projects.save(asNew: true) } }
                         .configuredKeyboardShortcut("s", modifiers: [.command, .shift])
-                        .disabled(session.document == nil || !applicationDelegate.projects.canStart)
+                        .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Divider()
                     Button("Export PNG…") { Task { await applicationDelegate.projects.exportPNG() } }
                         .configuredKeyboardShortcut("e", modifiers: [.command, .shift])
-                        .disabled(session.document == nil || !applicationDelegate.projects.canStart)
+                        .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     // Still images or GIF timelines, sized and previewed; ⌥⇧⌘S, Photoshop's long-standing Save for Web, beside
                     // Save and Save As. Its newer Export As key, ⌥⇧⌘W, works too (see the app delegate).
                     Button("Export As…") { Task { await applicationDelegate.projects.exportAs() } }
                         .configuredKeyboardShortcut("s", modifiers: [.command, .option, .shift])
-                        .disabled(session.document == nil || !applicationDelegate.projects.canStart)
+                        .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Divider()
                     Button("Close Project") {
                         if let window = NSApp.keyWindow,
@@ -183,20 +185,20 @@ struct CompositorApp: App {
                         // With a dialog's preview open (Export As), these zoom that preview rather than the canvas.
                         Button("Fit Canvas") {
                             if let preview = session.previewZoom { preview(.fit) } else { session.fit() }
-                        }.configuredKeyboardShortcut("0").disabled(session.document == nil)
+                        }.configuredKeyboardShortcut("0").disabled(!session.hasDocument)
                         Button("Actual Pixels") {
                             if let preview = session.previewZoom { preview(.actual) } else { session.zoom(to: 1) }
-                        }.configuredKeyboardShortcut("1").disabled(session.document == nil)
+                        }.configuredKeyboardShortcut("1").disabled(!session.hasDocument)
                         Button("Zoom In") {
                             guard !(NSApp.keyWindow?.firstResponder is NSText) else { return }
                             if let preview = session.previewZoom { preview(.zoomIn) } else { session.zoomKeyboard(by: 1) }
                         }
-                            .configuredKeyboardShortcut("=").disabled(session.document == nil)
+                            .configuredKeyboardShortcut("=").disabled(!session.hasDocument)
                         Button("Zoom Out") {
                             guard !(NSApp.keyWindow?.firstResponder is NSText) else { return }
                             if let preview = session.previewZoom { preview(.zoomOut) } else { session.zoomKeyboard(by: -1) }
                         }
-                            .configuredKeyboardShortcut("-").disabled(session.document == nil)
+                            .configuredKeyboardShortcut("-").disabled(!session.hasDocument)
                         Toggle("Navigator (300% and above)", isOn: $showsNavigator)
                         Toggle("Pixel Grid (800% and above)", isOn: Binding(get: { session.showsPixelGrid },
                                                                               set: { session.showsPixelGrid = $0 }))
@@ -208,10 +210,10 @@ struct CompositorApp: App {
                         if session.tool == .move {
                             Toggle("Show Transform Controls", isOn: Binding(get: { session.showsTransformControls },
                                                                               set: { session.showsTransformControls = $0 }))
-                                .configuredKeyboardShortcut("h").disabled(session.document == nil)
+                                .configuredKeyboardShortcut("h").disabled(!session.hasDocument)
                         } else {
                             Toggle("Show Extras", isOn: Binding(get: { session.showsExtras }, set: { session.showsExtras = $0 }))
-                                .configuredKeyboardShortcut("h").disabled(session.document == nil)
+                                .configuredKeyboardShortcut("h").disabled(!session.hasDocument)
                         }
                         Divider()
                         // Print: the canvas as the chosen CMYK profile will print it, tucked in a submenu as few need it. No
@@ -219,15 +221,16 @@ struct CompositorApp: App {
                         Menu("CMYK") {
                             Toggle("Proof Colors", isOn: Binding(get: { session.proofsColors }, set: { session.proofsColors = $0 }))
                                 .assignableShortcut("CMYK Proof Colors")
-                                .disabled(session.document == nil)
+                                .disabled(!session.hasDocument)
                             Toggle("Gamut Warning", isOn: Binding(get: { session.showsGamutWarning },
                                                                   set: { session.showsGamutWarning = $0 }))
                                 .assignableShortcut("CMYK Gamut Warning")
-                                .disabled(session.document == nil)
+                                .disabled(!session.hasDocument)
                             Divider()
                             Menu("Profile") {
-                                let current = session.proofProfile ?? CMYK.chosen
-                                ForEach(CMYK.installed()) { profile in
+                                let profiles = CMYK.installed()
+                                let current = session.proofProfile ?? CMYK.chosen(from: profiles)
+                                ForEach(profiles) { profile in
                                     Toggle(profile.name, isOn: Binding(get: { current?.name == profile.name },
                                                                        set: { if $0 { session.proofProfile = profile } }))
                                 }
@@ -239,33 +242,33 @@ struct CompositorApp: App {
                             Divider()
                             Menu("Show") {
                                 Toggle("Grid", isOn: Binding(get: { session.showsGrid }, set: { session.showsGrid = $0 }))
-                                    .configuredKeyboardShortcut("'").disabled(session.document == nil)
+                                    .configuredKeyboardShortcut("'").disabled(!session.hasDocument)
                                 Toggle("Guides", isOn: Binding(get: { session.showsGuides }, set: { session.showsGuides = $0 }))
-                                    .configuredKeyboardShortcut(";").disabled(session.document == nil)
+                                    .configuredKeyboardShortcut(";").disabled(!session.hasDocument)
                                 Toggle("Distances", isOn: Binding(get: { session.showsDistances }, set: { session.showsDistances = $0 }))
-                                    .disabled(session.document == nil)
+                                    .disabled(!session.hasDocument)
                             }
                             Button("Grid Settings…") { applicationDelegate.projects.gridSettings() }
-                                .disabled(session.document == nil)
+                                .disabled(!session.hasDocument)
                             Toggle("Rulers", isOn: Binding(get: { session.showsRulers }, set: { session.showsRulers = $0 }))
-                                .configuredKeyboardShortcut("r").disabled(session.document == nil)
+                                .configuredKeyboardShortcut("r").disabled(!session.hasDocument)
                             Divider()
                             Toggle("Snap", isOn: Binding(get: { session.snapEnabled }, set: { session.snapEnabled = $0 }))
-                                .configuredKeyboardShortcut(";", modifiers: [.command, .shift]).disabled(session.document == nil)
+                                .configuredKeyboardShortcut(";", modifiers: [.command, .shift]).disabled(!session.hasDocument)
                             Menu("Snap To") {
                                 Toggle("Guides", isOn: Binding(get: { session.snapToGuides }, set: { session.snapToGuides = $0 }))
-                                    .disabled(session.document == nil)
+                                    .disabled(!session.hasDocument)
                                 Toggle("Grid", isOn: Binding(get: { session.snapToGrid }, set: { session.snapToGrid = $0 }))
-                                    .disabled(session.document == nil)
+                                    .disabled(!session.hasDocument)
                                 Toggle("Layers", isOn: Binding(get: { session.snapToLayers }, set: { session.snapToLayers = $0 }))
-                                    .disabled(session.document == nil)
+                                    .disabled(!session.hasDocument)
                                 Toggle("Document Bounds", isOn: Binding(get: { session.snapToDocumentBounds },
                                                                         set: { session.snapToDocumentBounds = $0 }))
-                                    .disabled(session.document == nil)
+                                    .disabled(!session.hasDocument)
                             }
                             Divider()
                             Toggle("Lock Guides", isOn: Binding(get: { session.locksGuides }, set: { session.locksGuides = $0 }))
-                                .configuredKeyboardShortcut(";", modifiers: [.command, .option]).disabled(session.document == nil)
+                                .configuredKeyboardShortcut(";", modifiers: [.command, .option]).disabled(!session.hasDocument)
                             Button("Clear Guides") { session.clearGuides() }
                                 .disabled(!session.canClearGuides)
                         }
@@ -338,7 +341,7 @@ struct CompositorApp: App {
                     // and select the canvas only when nothing there wanted it.
                     Button("All") {
                         if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) { return }
-                        guard session.document != nil else { return }
+                        guard session.hasDocument else { return }
                         session.selectAll()
                     }
                         // Never disabled: on macOS this menu item is what binds Cmd-A to selectAll:, so
@@ -388,12 +391,12 @@ struct CompositorApp: App {
                     Divider()
                     Button("Canvas Size…") { Task { await applicationDelegate.projects.canvasSize() } }
                         .configuredKeyboardShortcut("c", modifiers: [.command, .option])
-                        .disabled(session.document == nil || !applicationDelegate.projects.canStart)
+                        .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Button("Image Size…") { Task { await applicationDelegate.projects.imageSize() } }
                         .configuredKeyboardShortcut("i", modifiers: [.command, .option])
-                        .disabled(session.document == nil || !applicationDelegate.projects.canStart)
+                        .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Button("Trim…") { Task { await applicationDelegate.projects.trim() } }
-                        .disabled(session.document == nil || !applicationDelegate.projects.canStart)
+                        .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
                     Group {
                         Divider()
                         Button("Rotate Canvas 90° Clockwise") { session.rotateCanvas(clockwise: true) }
@@ -412,16 +415,18 @@ struct CompositorApp: App {
                     }
                         // ⌃⌘F, as in Photoshop; ⌘F is the command palette.
                         .configuredKeyboardShortcut("f", modifiers: [.command, .control]).disabled(!session.canRepeatLastFilter)
-                    Divider()
-                    // Those that can also be adjustment layers, in that menu's order, then the rest.
-                    let layered = AdjustmentKind.filters.compactMap(\.filterKind)
-                    let others = FilterKind.allCases.filter { $0 != .contentAwareFill && !$0.isImageAdjustment && !layered.contains($0) }
-                    ForEach(layered, id: \.self) { filterMenuItem($0) }
-                    Divider()
-                    ForEach(others, id: \.self) { kind in
-                        filterMenuItem(kind)
-                        // Liquify beside Face-Aware Liquify, where Photoshop's Filter menu keeps it.
-                        if kind == .faceLiquify { liquifyMenu }
+                    ForEach(filterGroups, id: \.self) { group in
+                        Divider()
+                        ForEach(group, id: \.self) { kind in
+                            filterMenuItem(kind)
+                            // Liquify beside Face-Aware Liquify, where Photoshop's Filter menu keeps it.
+                            if kind == .faceLiquify { liquifyMenu }
+                        }
+                    }
+                    // A tool, not a filter that can be hidden: it stays when Face-Aware Liquify is.
+                    if FilterMenuSettings.shared.hidden.contains(.faceLiquify) {
+                        Divider()
+                        liquifyMenu
                     }
                     Divider()
                     Button("Background Blur") { Task { await session.buildBackgroundBlur(amount: 40) } }
@@ -434,11 +439,13 @@ struct CompositorApp: App {
                         ForEach(AdjustmentKind.imageAdjustments, id: \.self) { kind in
                             Button(kind.title + (kind.isEditable ? "…" : "")) { session.addAdjustment(kind) }
                         }
-                        Divider()
-                        ForEach(AdjustmentKind.filters, id: \.self) { kind in
-                            Button(kind.title + "…") { session.addAdjustment(kind) }
+                        if !filterLayers.isEmpty {
+                            Divider()
+                            ForEach(filterLayers, id: \.self) { kind in
+                                Button(kind.title + "…") { session.addAdjustment(kind) }
+                            }
                         }
-                    }.disabled(!session.canEditLayers || session.document == nil)
+                    }.disabled(!session.canEditLayers || !session.hasDocument)
                     Button("Edit Adjustment…") {
                         session.adjustmentEditingID = session.activeLayerID
                     }.disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)

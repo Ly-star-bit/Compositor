@@ -984,15 +984,23 @@ final class CanvasView: NSView {
 
     private func syncGeometry() {
         // Defer observable mutations until after SwiftUI's layout pass.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let scale = self.convertToBacking(CGSize(width: 1, height: 1)).width
-            guard self.session.viewport.viewSize != self.bounds.size ||
-                    self.session.viewport.backingScale != scale else { return }
-            self.session.viewport.resize(to: self.bounds.size, backingScale: scale,
-                                         documentSize: self.session.document?.size)
-            self.needsDisplay = true
-        }
+        DispatchQueue.main.async { [weak self] in self?.takeGeometry() }
+    }
+
+    /// Gives the viewport the view's size and scale, should they have changed.
+    private func takeGeometry() {
+        let scale = convertToBacking(CGSize(width: 1, height: 1)).width
+        guard session.viewport.viewSize != bounds.size || session.viewport.backingScale != scale else { return }
+        session.viewport.resize(to: bounds.size, backingScale: scale, documentSize: session.document?.size)
+        needsDisplay = true
+    }
+
+    /// Layout is over and nothing is drawn yet: the last chance for the frame to be at the view's own size. Left to
+    /// `syncGeometry`, which comes after it, a project just opened was drawn once around the top left corner, as if in a
+    /// view of no size, and a resized window once where the canvas had been.
+    override func viewWillDraw() {
+        if window != nil, !bounds.isEmpty, session.viewport.viewSize != bounds.size { takeGeometry() }
+        super.viewWillDraw()
     }
 
     private var surroundGray: CGFloat = 0.105
@@ -3433,7 +3441,7 @@ extension CanvasView {
     func drawOnGPU(_ dirtyRect: NSRect) -> Bool {
         // Only on screen: a snapshot of the view (a test's, or a print) is drawn with Core Graphics.
         guard allowsGPU, !snapshotting, !Self.gpuDisabled, window != nil, NSGraphicsContext.current?.isDrawingToScreen == true,
-              let renderer = GPUCanvasRenderer.shared, let document = session.document else {
+              let document = session.document, let renderer = GPUCanvasRenderer.shared else {
             return hideGPUView(dirtyRect)
         }
         let view = gpuView ?? makeGPUView()
@@ -3650,8 +3658,11 @@ extension CanvasView {
         }
         // What the picture so far was made from, a line per part: an adjustment's cached result is good while these
         // match. A part drawn from something in progress — a stroke, a drag, a preview, a draft — gets a line of its
-        // own each frame, which matches nothing.
+        // own each frame, which matches nothing. Nothing reads them without an adjustment, and describing every layer took
+        // longer than placing it, so then there are none.
         var prints: [String] = []
+        let printing = document.layers.contains { $0.adjustment != nil }
+        func note(_ line: @autoclosure () -> String) { if printing { prints.append(line()) } }
         func transient() -> String { "transient \(UUID())" }
         // Folder masks, placed once each.
         var folderMasks: [UUID: CIImage?] = [:]
@@ -3664,7 +3675,7 @@ extension CanvasView {
             }
             folderMasks[id] = placed
             if let folder = byID[id], let mask = folder.mask, mask.isEnabled {
-                prints.append(liveMaskEdit(for: id) != nil ? transient()
+                note(liveMaskEdit(for: id) != nil ? transient()
                     : "folder \(id) \(ObjectIdentifier(mask.asset.image)) \(session.displayedTransform(for: folder))")
             }
             return placed
@@ -3850,7 +3861,7 @@ extension CanvasView {
         func own(_ layer: ImageLayer) -> CIImage? {
             ownPrint = nil
             let image = ownImage(layer)
-            prints.append(ownPrint ?? transient())
+            note(ownPrint ?? transient())
             return image
         }
         func ownImage(_ layer: ImageLayer) -> CIImage? {
@@ -3962,7 +3973,7 @@ extension CanvasView {
                     }) {
                 let grown = effects.placement ?? LayerEffectsRenderer.placed(transform, image: effects.image, inset: effects.inset)
                 guard let image = placement.place(effects.image, transform: grown) else { unsupported = true; return nil }
-                ownPrint = "effects \(layer.id) \(ObjectIdentifier(effects.image)) \(grown) \(opacity)"
+                if printing { ownPrint = "effects \(layer.id) \(ObjectIdentifier(effects.image)) \(grown) \(opacity)" }
                 return GPUBlend.faded(image, opacity)
             }
             let placed: CIImage?
@@ -3990,7 +4001,7 @@ extension CanvasView {
             let previewing = session.shapeTransformPreview(for: layer, transform: transform) != nil
                 || session.hueSaturation?.previewImage(for: layer.id) != nil || session.levels?.previewImage(for: layer.id) != nil
                 || session.filterEdit?.previewImage(for: layer.id) != nil || session.maskDistortPreview(for: layer) != nil
-            if !previewing, let asset = displayedAsset {
+            if printing, !previewing, let asset = displayedAsset {
                 let maskPrint = displayedMask.map {
                     "\(ObjectIdentifier($0.asset.image)) \($0.asset.raster.map { ObjectIdentifier($0) }.debugDescription) \($0.isEnabled) "
                         + "\(session.displayedMaskPlacement(for: layer).debugDescription) \(session.transformEdit != nil)"
@@ -4083,12 +4094,12 @@ extension CanvasView {
             var result = image
             if let shape = shapeDraftImage(placement: placement) {
                 result = shape.composited(over: result)
-                prints.append(transient())
+                note(transient())
             }
             if session.textDraft?.layerID == nil, let text = draftText, let placed = placement.place(text.image, transform: text.transform) {
                 result = placed.composited(over: result)
                 drewNewText = true
-                prints.append(transient())
+                note(transient())
             }
             return result
         }
@@ -4102,14 +4113,14 @@ extension CanvasView {
             return "adjustment \(layer.id) \(adjustment) \(mask) \(layer.transform) \(layer.effectiveOpacity(in: byID)) "
                 + "\(session.displayedBlendMode(for: layer))"
         }
-        prints.append("frame \(placement.mapping) \(placement.scale) \(hasHDR) \(document.size)")
+        note("frame \(placement.mapping) \(placement.scale) \(hasHDR) \(document.size)")
         var cached = Set<UUID>()
         defer { if cachesAdjustments { adjustmentCache = adjustmentCache.filter { cached.contains($0.key) } } }
         var result = place == .bottom ? drafts(over: CIImage.empty()) : CIImage.empty()
         for id in ids where !stacked.contains(id) {
             guard let layer = byID[id] else { continue }
             let mode = session.displayedBlendMode(for: layer)
-            prints.append("layer \(id) \(mode)")
+            note("layer \(id) \(mode)")
             if let adjustment = layer.adjustment {
                 guard layer.maskSourceID == nil else { continue }
                 // Its folders' masks are part of what it's drawn through.
@@ -4124,9 +4135,9 @@ extension CanvasView {
                         makeExact(id, key: key, adjustment: adjustment)
                     }
                 }
-                prints.append(adjustmentPrint(layer, adjustment))
+                note(adjustmentPrint(layer, adjustment))
                 if Self.keptExactly.contains(adjustment.kind) {
-                    prints.append(exactAdjustments[id]?.key == exactLatest[id] ? "exact" : "live")
+                    note(exactAdjustments[id]?.key == exactLatest[id] ? "exact" : "live")
                 }
                 let steady = !prints.contains { $0.hasPrefix("transient") }
                 if cachesAdjustments, steady, let entry = adjustmentCache[id], entry.key == prints {
@@ -4156,11 +4167,11 @@ extension CanvasView {
                 for childID in children {
                     guard let child = byID[childID] else { continue }
                     if let adjustment = child.adjustment {
-                        prints.append(adjustmentPrint(child, adjustment))
+                        note(adjustmentPrint(child, adjustment))
                         guard let changed = adjusted(group, by: child, adjustment: adjustment, folders: false) else { return nil }
                         group = changed
                     } else if let image = own(child) {
-                        prints.append("layer \(childID) \(session.displayedBlendMode(for: child))")
+                        note("layer \(childID) \(session.displayedBlendMode(for: child))")
                         group = GPUBlend.blend(image, over: group, mode: session.displayedBlendMode(for: child))
                     } else if unsupported { return nil }
                     // Over the top of the stack, the new layer won't be clipped: it goes over the stack, below.

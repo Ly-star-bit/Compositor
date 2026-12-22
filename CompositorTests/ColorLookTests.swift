@@ -262,6 +262,39 @@ import Testing
         #expect(worst <= 1, "\(worst) levels apart")
     }
 
+    /// Two things came with version 25, Color Lookup and Bloom / Glow's threshold: a project saves as 25 with either or
+    /// both, and as 24 with neither, a Bloom / Glow layer left at no threshold among them.
+    @Test(arguments: [(nil, false, 24), (0, false, 24), (68, false, 25), (nil, true, 25), (68, true, 25)] as [(Double?, Bool, Int)])
+    func eitherOfVersion25sAdditionsTakesIt(_ threshold: Double?, _ hasLook: Bool, _ version: Int) async throws {
+        let session = EditorSession()
+        session.createDocument(width: 40, height: 30)
+        session.insert(ImportedImage(image: try pattern(40, 30), thumbnail: try pattern(40, 30), name: "Photo"))
+        func add(_ adjustment: LayerAdjustment) throws {
+            session.addAdjustment(adjustment.kind, opensEditor: false)
+            let index = try #require(session.document?.layers.firstIndex { $0.id == session.activeLayerID })
+            session.document?.layers[index].adjustment = adjustment
+        }
+        if let threshold {
+            var settings = FilterSettings()
+            settings.bloomThreshold = threshold
+            var bloom = LayerAdjustment(kind: .bloomGlow)
+            bloom.filterLayer = FilterLayerSettings(settings)
+            try add(bloom)
+        }
+        if hasLook {
+            var adjustment = LayerAdjustment(kind: .colorLookup)
+            adjustment.colorLook = look("Creamy Skin")
+            try add(adjustment)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Versions-\(UUID()).comp")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await ProjectStore.shared.save(try #require(session.projectSnapshot()), to: url)
+        let manifest = try await ProjectStore.shared.load(from: url).manifest
+        #expect(manifest.version == version)
+        #expect(manifest.layers.compactMap { $0.adjustment?.filterLayerSettings?.bloomThreshold } == (threshold == 68 ? [68] : []))
+        #expect(manifest.layers.contains { $0.adjustment?.kind == .colorLookup } == hasLook)
+    }
+
     /// A Color Lookup layer saves at version 25, an imported table as a .cube file of its own that reads back the same;
     /// a project without one stays at 24, and a version-24 project can't hold one.
     @Test func projectsKeepImportedTables() async throws {
@@ -271,7 +304,7 @@ import Testing
         let plain = FileManager.default.temporaryDirectory.appendingPathComponent("Plain-\(UUID()).comp")
         defer { try? FileManager.default.removeItem(at: plain) }
         try await ProjectStore.shared.save(try #require(session.projectSnapshot()), to: plain)
-        #expect(try await ProjectStore.shared.load(from: plain).manifest.version == ProjectManifest.beforeColorLookup)
+        #expect(try await ProjectStore.shared.load(from: plain).manifest.version == ProjectManifest.beforeVersion25)
 
         session.addAdjustment(.colorLookup, opensEditor: false)
         let id = try #require(session.activeLayerID)
