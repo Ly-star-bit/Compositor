@@ -5,6 +5,14 @@ import Testing
 /// Stamp Visible (⌥⇧⌘E): the picture as it shows, as a new layer above what made it, everything else kept.
 @MainActor
 struct StampVisibleTests {
+    /// The photo's pixels held back (`HeldImage`), so a stamp is still being made for as long as a test looks.
+    private func hold(_ session: EditorSession) throws -> HeldImage {
+        let layer = try #require(session.document?.layers.first), asset = try #require(layer.asset)
+        let held = try HeldImage(try BrushRaster.copy(asset.image))
+        session.document?.layers[0].asset = ImportedImage(image: held.image, thumbnail: asset.thumbnail, name: asset.name)
+        return held
+    }
+
     private func solid(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, name: String) throws -> ImportedImage {
         let context = try BrushRaster.context(width: 100, height: 60, mask: false)
         context.setFillColor(CGColor(srgbRed: red, green: green, blue: blue, alpha: 1))
@@ -122,13 +130,13 @@ struct StampVisibleTests {
     /// second press adds no second stamp.
     @Test func theWindowAnswersWhileStamping() async throws {
         let (session, _) = try photoSession()
-        let count = session.history.undoCount, layers = try #require(session.document?.layers.count)
+        let count = session.history.undoCount, layers = try #require(session.document?.layers.count), held = try hold(session)
         let stamping = Task { await session.stampVisible() }
-        var turns = 0
-        while !session.isProjectBusy, turns < 1000 { await Task.yield(); turns += 1 }
-        #expect(session.isProjectBusy && !session.canStampVisible && !session.canEditLayers && !session.canUndo)
+        while !session.isProjectBusy { await Task.yield() }
+        #expect(!session.canStampVisible && !session.canEditLayers && !session.canUndo)
         #expect(session.document?.layers.count == layers, "nothing is added until the picture is ready")
         await session.stampVisible()
+        held.letGo()
         await stamping.value
         #expect(!session.isProjectBusy && session.canEditLayers && session.brushError == nil)
         #expect(session.document?.layers.count == layers + 1 && session.history.undoCount == count + 1)
@@ -137,12 +145,11 @@ struct StampVisibleTests {
     /// Layers that changed under it all the same are left as they are now, and it says so.
     @Test func layersChangedMeanwhileAreLeftAlone() async throws {
         let (session, photo) = try photoSession()
-        let count = session.history.undoCount
+        let count = session.history.undoCount, held = try hold(session)
         let stamping = Task { await session.stampVisible() }
-        var turns = 0
-        while !session.isProjectBusy, turns < 1000 { await Task.yield(); turns += 1 }
-        #expect(session.isProjectBusy)
+        while !session.isProjectBusy { await Task.yield() }
         session.document?.layers[0].opacity = 0.5
+        held.letGo()
         await stamping.value
         #expect(session.document?.layers.map(\.id) == [photo] && session.document?.layers.first?.opacity == 0.5)
         #expect(session.history.undoCount == count && !session.isProjectBusy && session.brushError != nil)

@@ -70,6 +70,10 @@ nonisolated final class LiveMaskRenderer {
         guard let original = part ?? context.makeImage() else { return }
         let region = adjustmentRegion?(bounds) ?? bounds, scale = adjustmentScale
         let deep = sixteenBit && original.bitsPerComponent == 16
+        // Where the pixels worked on lie in the document, when `bounds` is only some of its rows: 16-bit pixels are rounded
+        // by a pattern that stays with it.
+        origin.x += Int((bounds.minX * resolution).rounded())
+        origin.y += Int((bounds.minY * resolution).rounded())
         guard var adjusted = try? deep ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument,
                                                                   origin: origin)
                                        : settings.apply(original, region: region, scale: scale, document: adjustmentDocument) else { return }

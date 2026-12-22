@@ -163,8 +163,8 @@ extension EditorSession {
 
 
 extension EditorSession {
-    /// `sixteenBit`: into a 16-bit context (a merge with a 16-bit layer), adjustments and clipping stacks keep 16 bits;
-    /// with `hdr` (a merge with an HDR layer), they keep light brighter than white too. `previews` draws what a color
+    /// `sixteenBit`: into a 16-bit context, adjustments and clipping stacks keep 16 bits; with `hdr`, they keep light
+    /// brighter than white too. `previews` draws what a color
     /// adjustment or filter is previewing in place of a layer's own pixels, as the canvas does; anything that writes
     /// pixels out wants the committed picture and leaves it off.
     func drawLiveComposite(_ document: CanvasDocument, in context: CGContext, onSurface: Bool = false, sixteenBit: Bool = false,

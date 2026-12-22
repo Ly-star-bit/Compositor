@@ -26,13 +26,28 @@ extension EditorSession {
         return ([below.id, active.id], [below.id, active.id], below.name, active.parentID, active.id, "Merge Down")
     }
 
-    var canMergeLayers: Bool { mergePlan() != nil }
+    /// Also while one is being composited, for the next to wait for it.
+    var canMergeLayers: Bool { merging != nil || mergePlan() != nil }
     var mergeTitle: String { (mergePlan()?.action ?? "Merge Down").localized }
 
     /// ⌘E: the layers composited as the canvas shows them — blend modes, opacity, masks, clipping and adjustments
     /// baked in — into one pixel layer, trimmed to what is there, in their place, as one undo step.
-    func mergeLayers() {
+    /// Composited off the main thread. ⌘E again meanwhile, as when merging down several layers one after another, waits
+    /// for the one before instead of being lost.
+    func mergeLayers() async {
+        let before = merging
+        let task = Task {
+            await before?.value
+            await mergeSelection()
+        }
+        merging = task
+        await task.value
+        if merging == task { merging = nil }
+    }
+
+    private func mergeSelection() async {
         commitTransform()
+        finishOpacityEdit()
         guard let plan = mergePlan(), let document else { return }
         let layers = document.layers
         let kept = Set(plan.ids)
@@ -43,8 +58,11 @@ extension EditorSession {
             if let source = copy.maskSourceID, !kept.contains(source) { copy.maskSourceID = nil }
             return copy
         }
-        guard let (asset, placed) = composited(subset, of: document, name: plan.name,
-                                               sixteenBit: subset.contains { $0.asset?.deep != nil }) else { NSSound.beep(); return }
+        // At 16 bits with a 16-bit layer among them, and with an HDR one keeping light brighter than white too.
+        guard let snapshot = shownSnapshot(of: subset),
+              let (asset, placed) = await composited(snapshot, of: document, name: plan.name,
+                                                     sixteenBit: subset.contains { $0.asset?.deep != nil },
+                                                     hdr: subset.contains { $0.asset?.isHDR == true }) else { return }
         var merged = ImageLayer(asset: asset, origin: placed.origin)
         merged.transform = placed
         merged.name = plan.name
@@ -56,25 +74,36 @@ extension EditorSession {
         let insertion = slot - layers[..<slot].filter { plan.removed.contains($0.id) }.count
         next.insert(merged, at: min(max(0, insertion), next.count))
         guard (try? LayerHierarchy.validate(next.map(\.hierarchyRecord))) != nil else { NSSound.beep(); return }
-        finishOpacityEdit()
         beginEdit(plan.action)
         self.document?.layers = next
         activeLayerID = merged.id
         endEdit()
     }
 
-    /// `subset` composited as the canvas shows it and trimmed to what is there: a pixel layer's asset and where it goes.
-    /// `sixteenBit` (a 16-bit layer among them) draws it at 16 bits from each 16-bit layer's own pixels, and the asset
-    /// is a 16-bit layer's (`DeepLayer`).
-    private func composited(_ subset: [ImageLayer], of document: CanvasDocument, name: String,
-                            sixteenBit: Bool) -> (ImportedImage, LayerTransform)? {
-        let canvas = LayerTransform(origin: .zero, size: CGSize(width: document.width, height: document.height))
-        if sixteenBit { return try? mergedSixteenBit(subset, document: document, canvas: canvas, name: name) }
-        let flat = CanvasDocument(id: document.id, width: document.width, height: document.height,
-                                  layers: subset, resolution: document.resolution)
-        guard let context = try? BrushRaster.context(width: document.width, height: document.height, mask: false) else { return nil }
-        drawLiveComposite(flat, in: context)
-        return context.makeImage().flatMap { try? Self.trimmedAsset($0, canvas: canvas, name: name, sixteenBit: false) }
+    /// `snapshot`, of `document`'s layers, composited off the main thread and trimmed to what is there: a pixel layer's
+    /// asset and where it goes. `sixteenBit` draws it at 16 bits from each 16-bit layer's own pixels, and the asset is a
+    /// 16-bit layer's (`DeepLayer`). Nil, `brushError` saying why, when it can't be made or the layers changed meanwhile.
+    private func composited(_ snapshot: ProjectSnapshot, of document: CanvasDocument, name: String, sixteenBit: Bool,
+                            hdr: Bool) async -> (ImportedImage, LayerTransform)? {
+        let canvas = LayerTransform(origin: .zero, size: document.size)
+        isProjectBusy = true
+        let made: Result<(ImportedImage, LayerTransform), Error> = await Task.detached(priority: .userInitiated) {
+            Result { try Self.trimmedAsset(try SnapshotCompositor.composite(snapshot, sixteenBit: sixteenBit, hdr: hdr),
+                                           canvas: canvas, name: name, sixteenBit: sixteenBit) }
+        }.value
+        isProjectBusy = false
+        switch made {
+        case .failure(let error):
+            brushError = error.localizedDescription
+            return nil
+        case .success(let value):
+            // The project may have moved on in the meantime.
+            guard let current = self.document, current.id == document.id, current.layers == document.layers else {
+                brushError = String(localized: "The layers changed in the meantime. Try again.")
+                return nil
+            }
+            return value
+        }
     }
 
     /// `full`, the layers composited over the whole `canvas`, trimmed to what is there: a pixel layer's asset and where
@@ -104,8 +133,8 @@ extension EditorSession {
     /// it is a stack of retouching. It goes above the active layer, as Photoshop's does, and above anything showing
     /// higher up, outside any folder: under a layer that went into it, that layer would count twice. Its name begins with
     /// a mark of its own, by which the portrait retouch knows it for a photo of its own (`retouch(_:isOf:in:)`).
-    /// Composited off the main thread, as an export is: a retouch's layers over a large photo take seconds, which the
-    /// window would hang for.
+    /// Composited off the main thread, as an export is: a retouch's layers over a large photo can take long enough for the
+    /// window to hang.
     func stampVisible() async {
         commitTransform()
         endCompare()
@@ -113,27 +142,8 @@ extension EditorSession {
         let layers = document.layers, visible = document.effectiveVisibleIDs, active = activeLayerID
         let sixteenBit = layers.contains { $0.asset?.deep != nil && visible.contains($0.id) }
         let hdr = layers.contains { $0.asset?.isHDR == true }
-        let canvas = LayerTransform(origin: .zero, size: document.size), name = PortraitRetouchNames.stamp
-        isProjectBusy = true
-        let made: Result<(ImportedImage, LayerTransform), Error> = await Task.detached(priority: .userInitiated) {
-            do {
-                let rendered = try await ImageExporter.shared.render(snapshot, sixteenBit: sixteenBit, hdr: hdr).image
-                // In the layout layers are painted in, which an 8-bit export isn't quite: a stroke copies it byte for byte.
-                guard let full = sixteenBit ? rendered : try BrushRaster.copy(rendered).makeImage() else { throw ExportError.render }
-                return .success(try Self.trimmedAsset(full, canvas: canvas, name: name, sixteenBit: sixteenBit))
-            } catch { return .failure(error) }
-        }.value
-        isProjectBusy = false
-        let asset: ImportedImage, placed: LayerTransform
-        switch made {
-        case .failure(let error): brushError = error.localizedDescription; return
-        case .success(let value): (asset, placed) = value
-        }
-        // The project may have moved on in the meantime.
-        guard let current = self.document, current.id == document.id, current.layers == layers else {
-            brushError = String(localized: "The layers changed while they were being stamped. Try again.")
-            return
-        }
+        guard let (asset, placed) = await composited(snapshot, of: document, name: PortraitRetouchNames.stamp,
+                                                     sixteenBit: sixteenBit, hdr: hdr) else { return }
         var stamp = ImageLayer(asset: asset, origin: placed.origin)
         stamp.transform = placed
         // The outermost layer or folder each layer lies in.
@@ -156,25 +166,5 @@ extension EditorSession {
         self.document?.layers = next
         activeLayerID = stamp.id
         endEdit()
-    }
-
-    /// The merged layers composited at 16 bits, 16-bit layers drawn from their whole 16-bit pixels, trimmed as an 8-bit
-    /// merge is: the merged layer's asset and its placement.
-    private func mergedSixteenBit(_ subset: [ImageLayer], document: CanvasDocument, canvas: LayerTransform,
-                                  name: String) throws -> (ImportedImage, LayerTransform) {
-        let deepLayers = try subset.map { layer -> ImageLayer in
-            guard let asset = layer.asset, let deep = try DeepLayer.flattened(asset) else { return layer }
-            var copy = layer
-            copy.asset = ImportedImage(image: deep, thumbnail: asset.thumbnail, name: asset.name)
-            return copy
-        }
-        let flat = CanvasDocument(id: document.id, width: document.width, height: document.height,
-                                  layers: deepLayers, resolution: document.resolution)
-        // With an HDR layer among them, the merge keeps light brighter than white too.
-        let hdr = subset.contains { $0.asset?.isHDR == true }
-        let context = try DeepLayer.context(width: document.width, height: document.height, hdr: hdr)
-        drawLiveComposite(flat, in: context, sixteenBit: true, hdr: hdr)
-        guard let full = context.makeImage() else { throw ExportError.render }
-        return try Self.trimmedAsset(full, canvas: canvas, name: name, sixteenBit: true)
     }
 }

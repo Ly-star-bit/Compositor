@@ -227,7 +227,7 @@ struct PerformanceAuditTests {
         }
         await time("thumbnail", reset: false) { _ = try? PixelAdjust.thumbnail(of: image) }
         await time("invert") { await session.invertPixels() }
-        await time("merge down") { session.mergeLayers() }
+        await time("merge down") { await session.mergeLayers() }
         session.wandSettings.tolerance = 40
         await time("magic wand") { await session.magicWand(at: CGPoint(x: 3000, y: 2000), mode: .replace) }
         await session.magicWand(at: CGPoint(x: 3000, y: 2000), mode: .replace)

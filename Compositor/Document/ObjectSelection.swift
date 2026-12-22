@@ -256,7 +256,7 @@ nonisolated enum ObjectSelection {
 }
 
 private nonisolated struct ObjectSelectionJob: @unchecked Sendable {
-    let image: CGImage
+    let sample: SelectionSample
     let point: CGPoint
     let edgeOffset: Int
     let smoothEdges: Bool
@@ -274,12 +274,12 @@ extension EditorSession {
         guard canEditSelection, !isProjectBusy, selectionMoveOrigin == nil, let document,
               point.x >= 0, point.y >= 0, point.x < document.size.width, point.y < document.size.height,
               let sample = selectionSample(document, sampleAllLayers: objectSelectionSettings.sampleAllLayers) else { return }
-        let job = ObjectSelectionJob(image: sample, point: point,
+        let job = ObjectSelectionJob(sample: sample, point: point,
                                      edgeOffset: min(10, max(-10, objectSelectionSettings.edgeOffset)),
                                      smoothEdges: selectionAntialiased)
         isProjectBusy = true
         let result = await Task.detached(priority: .userInitiated) { () -> ObjectSelectionResult in
-            do { return ObjectSelectionResult(path: try ObjectSelection.select(in: job.image, at: job.point, edgeOffset: job.edgeOffset, smoothEdges: job.smoothEdges), error: nil) }
+            do { return ObjectSelectionResult(path: try ObjectSelection.select(in: try job.sample.image(), at: job.point, edgeOffset: job.edgeOffset, smoothEdges: job.smoothEdges), error: nil) }
             catch { return ObjectSelectionResult(path: nil, error: error) }
         }.value
         isProjectBusy = false

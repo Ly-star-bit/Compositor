@@ -44,7 +44,8 @@ extension EditorSession {
     var canSelectColorRange: Bool { document != nil && colorRange == nil && canEditSelection }
 
     func beginColorRange() {
-        guard canSelectColorRange, let document, let image = selectionSample(document, sampleAllLayers: true) else { return }
+        guard canSelectColorRange, let document,
+              let image = try? selectionSample(document, sampleAllLayers: true)?.image() else { return }
         colorRange = ColorRangeEdit(image: image, original: selection)
     }
 

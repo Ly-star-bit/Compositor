@@ -486,7 +486,7 @@ struct CompositorApp: App {
                     Button("Move Layer Down") { session.moveActiveLayer(by: -1) }
                         .configuredKeyboardShortcut("[").disabled(!session.canMoveActiveLayer(by: -1))
                     Group {
-                        Button(session.mergeTitle) { session.mergeLayers() }
+                        Button(session.mergeTitle) { Task { await session.mergeLayers() } }
                             .configuredKeyboardShortcut("e").disabled(!session.canMergeLayers)
                         // Photoshop's ⌥⇧⌘E: everything showing as a new layer on top, the others kept.
                         Button("Stamp Visible") { Task { await session.stampVisible() } }

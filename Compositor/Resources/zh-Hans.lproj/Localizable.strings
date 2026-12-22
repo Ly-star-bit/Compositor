@@ -2206,7 +2206,7 @@
 "Skin Tone · fair and warm" = "肤色 · 白皙与冷暖";
 "The depth model wasn’t available, so the whole background is blurred alike." = "深度模型暂时不可用，所以整个背景虚化程度相同。";
 "The photo changed while the background was being blurred. Try again." = "虚化背景的过程中照片发生了变化。请再试一次。";
-"The layers changed while they were being stamped. Try again." = "盖印的过程中图层发生了变化。请再试一次。";
+"The layers changed in the meantime. Try again." = "处理过程中图层发生了变化。请再试一次。";
 "Update Auto Portrait" = "更新一键人像";
 "Update Makeup" = "更新妆容";
 "Both" = "双眼";

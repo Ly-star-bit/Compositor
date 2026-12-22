@@ -300,7 +300,7 @@ struct DeepLayerTests {
         session.beginBrush(at: CGPoint(x: 10, y: 4))
         session.continueBrush(at: CGPoint(x: 14, y: 4))
         await session.finishBrush()
-        session.mergeLayers()
+        await session.mergeLayers()
         #expect(session.document?.layers.count == 1)
         let deep = try #require(session.activeLayer?.asset?.deep, "the merged layer is 16-bit")
         #expect(Set(try row(deep)[64...]).count > 150, "and keeps the 16-bit layer's fine steps")
@@ -594,6 +594,28 @@ struct DeepLayerTests {
         #expect(try row(deep) == row(try DeepLayer.image(eight.image)), "the same pixels, now 16-bit")
     }
 
+    /// Converting a layer that has 8-bit pixels is a step of its own, though its 8-bit picture stays the same image: it
+    /// left no step and didn't count as a change, so Undo took back the edit before it and closing never asked to save.
+    @Test func convertingAnEightBitLayerCanBeUndone() async throws {
+        let (session, url) = try await importedSession()
+        defer { try? FileManager.default.removeItem(at: url) }
+        session.convertLayers(toSixteenBit: false)
+        let id = try #require(session.activeLayerID), eight = try #require(session.activeLayer?.asset?.image)
+        let steps = session.history.undoCount
+        session.history.markSaved()
+        session.convertLayers(toSixteenBit: true)
+        #expect(session.activeLayer?.asset?.image === eight, "the 8-bit picture is kept")
+        #expect(session.history.undoCount == steps + 1 && session.history.undoName == "Convert to 16-Bit")
+        #expect(session.isModified, "and the project has something to save")
+        session.undo()
+        #expect(session.activeLayerID == id && session.activeLayer?.asset?.deep == nil && session.history.undoCount == steps)
+        #expect(!session.isModified, "back to what was saved")
+        session.redo()
+        #expect(session.activeLayer?.asset?.deep != nil)
+        session.convertLayers(toSixteenBit: true)
+        #expect(session.history.undoCount == steps + 1, "a 16-bit layer has nothing to convert")
+    }
+
     // MARK: HDR
 
     /// An OpenEXR file as a render saves one: linear light, a gray ramp left to right with the right half rising past
@@ -748,7 +770,7 @@ struct DeepLayerTests {
         session.beginBrush(at: CGPoint(x: 20, y: 4))
         session.continueBrush(at: CGPoint(x: 24, y: 4))
         await session.finishBrush()
-        session.mergeLayers()
+        await session.mergeLayers()
         try kept("merging")
     }
 

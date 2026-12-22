@@ -118,13 +118,11 @@ extension EditorSession {
         guard let document else { return nil }
         let clip = try selection?.clip(canvas: document.size)
         if clip != nil, clip?.coverage == nil { return nil }
-        guard let region = selectionCopyRegion() else { return nil }
+        guard let region = selectionCopyRegion(), let shown = shownSnapshot() else { return nil }
         // Composited on its own first, then drawn through the selection: a transparency layer would do the same,
         // but Color Burn and Color Dodge need to read what they are blending with, which a group hides.
-        let composite = try BrushRaster.context(width: Int(region.width), height: Int(region.height), mask: false)
-        composite.translateBy(x: -region.minX, y: -region.minY)
-        drawLiveComposite(document, in: composite)
-        guard let merged = composite.makeImage() else { throw ExportError.render }
+        // Waited for, unlike a merge or a stamp: a Paste right after it, here or in another app, takes what it copied.
+        let merged = try SnapshotCompositor.composite(shown, region: region)
         let context = try BrushRaster.context(width: Int(region.width), height: Int(region.height), mask: false)
         context.translateBy(x: -region.minX, y: -region.minY)
         clip?.apply(to: context)

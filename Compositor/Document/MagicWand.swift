@@ -80,8 +80,21 @@ nonisolated enum MagicWand {
     }
 }
 
+/// What selection-from-image tools read, at document size: the active layer's own pixels, or every layer that shows, still
+/// to be composited. A tall stack over a large photo takes long enough for that to be left to the tool's own task.
+nonisolated enum SelectionSample: @unchecked Sendable {
+    case pixels(CGImage)
+    case layers(ProjectSnapshot)
+    func image() throws -> CGImage {
+        switch self {
+        case .pixels(let image): image
+        case .layers(let snapshot): try SnapshotCompositor.composite(snapshot)
+        }
+    }
+}
+
 private nonisolated struct WandJob: @unchecked Sendable {
-    let image: CGImage
+    let sample: SelectionSample
     let point: CGPoint
     let settings: WandSettings
 }
@@ -99,10 +112,10 @@ extension EditorSession {
         guard canEditSelection, !isProjectBusy, selectionMoveOrigin == nil, let document,
               point.x >= 0, point.y >= 0, point.x < document.size.width, point.y < document.size.height,
               let sample = selectionSample(document, sampleAllLayers: wandSettings.sampleAllLayers) else { return }
-        let job = WandJob(image: sample, point: point, settings: wandSettings)
+        let job = WandJob(sample: sample, point: point, settings: wandSettings)
         isProjectBusy = true
         let result = await Task.detached(priority: .userInitiated) { () -> WandResult in
-            do { return WandResult(path: try MagicWand.select(in: job.image, at: job.point, settings: job.settings), error: nil) }
+            do { return WandResult(path: try MagicWand.select(in: try job.sample.image(), at: job.point, settings: job.settings), error: nil) }
             catch { return WandResult(path: nil, error: error) }
         }.value
         isProjectBusy = false
@@ -125,14 +138,13 @@ extension EditorSession {
     /// What selection-from-image tools read, at document size: every visible layer as shown on the canvas,
     /// or just the active layer's own pixels (without its mask, as Cmd-click selection reads them).
     /// A folder or blank layer reads as transparent.
-    func selectionSample(_ document: CanvasDocument, sampleAllLayers: Bool) -> CGImage? {
+    func selectionSample(_ document: CanvasDocument, sampleAllLayers: Bool) -> SelectionSample? {
+        if sampleAllLayers { return shownSnapshot(of: document.layers).map(SelectionSample.layers) }
         guard let context = try? BrushRaster.context(width: document.width, height: document.height, mask: false) else { return nil }
-        if sampleAllLayers {
-            drawLiveComposite(document, in: context)
-        } else if let layer = activeLayer, !layer.isGroup, let image = layer.asset?.image {
+        if let layer = activeLayer, !layer.isGroup, let image = layer.asset?.image {
             let transform = displayedTransform(for: layer)
             LayerRenderer.draw(image, transform: transform, center: transform.center, in: context)
         }
-        return context.makeImage()
+        return context.makeImage().map(SelectionSample.pixels)
     }
 }

@@ -28,77 +28,17 @@ actor ImageExporter {
         let width = snapshot.manifest.width, height = snapshot.manifest.height
         guard (1...DocumentLimits.maxSide).contains(width), (1...DocumentLimits.maxSide).contains(height),
               width * height <= DocumentLimits.maxSurfacePixels else { throw ExportError.tooLarge }
-        return try autoreleasepool {
-            let hdr = hdr && sixteenBit
-            guard let space = hdr ? DeepLayer.hdrSpace : CGColorSpace(name: CGColorSpace.sRGB),
-                  let context = CGContext(data: nil, width: width, height: height,
-                                          bitsPerComponent: sixteenBit ? 16 : 8, bytesPerRow: width * (sixteenBit ? 8 : 4), space: space,
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                              | (sixteenBit ? CGBitmapInfo.byteOrder16Little.rawValue : 0)
-                                              | (hdr ? CGBitmapInfo.floatComponents.rawValue : 0)) else {
-                throw ExportError.render
-            }
-            context.clear(CGRect(x: 0, y: 0, width: width, height: height))
-            context.translateBy(x: 0, y: CGFloat(height))
-            context.scaleBy(x: 1, y: -1)
-            let records = Dictionary(uniqueKeysWithValues: snapshot.manifest.layers.map { ($0.id, $0) })
-            for layer in snapshot.manifest.layers {
-                guard layer.imageFile == nil || snapshot.images[layer.id] != nil,
-                      layer.maskFile == nil || snapshot.masks[layer.id] != nil else { throw ProjectError.missingImage }
-            }
-            try LiveMaskGraph.validate(snapshot.manifest.layers)
-            let live = LiveMaskRenderer(bounds: CGRect(x: 0, y: 0, width: width, height: height), source: { records[$0]?.maskSourceID }) { id, target in
-                guard let layer = records[id], let asset = snapshot.images[id] else { return }
-                let image = sixteenBit ? (try? DeepLayer.flattened(asset)) ?? asset.image : asset.image
-                let opacity = layer.effectiveOpacity(in: records)
-                let mask = snapshot.mask(for: layer).flatMap { $0.clipImage(placement: $0.placement, over: layer.transform, width: image.width, height: image.height) }
-                let effects = LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects)
-                func drawLayer(_ mode: LayerBlendMode, _ into: CGContext) {
-                    if let effects {
-                        let grown = LayerEffectsRenderer.placed(layer.transform, image: effects.image, inset: effects.inset)
-                        LayerRenderer.draw(effects.image, transform: grown, center: grown.center,
-                            opacity: opacity, blendMode: mode, mask: nil, in: into)
-                        return
-                    }
-                    LayerRenderer.draw(image, transform: layer.transform, center: layer.transform.center,
-                        opacity: opacity, blendMode: mode, mask: mask, in: into)
-                }
-                let mode = layer.blendMode ?? .normal
-                // Core Graphics blends these two wrong; see SeparableBlend.
-                if SeparableBlend.needsSurface(mode), SeparableBlend.draw(mode, in: target, body: { drawLayer(.normal, $0) }) { return }
-                drawLayer(mode, target)
-            }
-            live.sixteenBit = sixteenBit
-            live.hdr = hdr
-            live.adjustmentDocument = CGSize(width: width, height: height)
-            live.adjustment = { records[$0]?.adjustment }
-            live.adjustmentOpacity = { records[$0]?.effectiveOpacity(in: records) ?? 1 }
-            live.adjustmentClip = { id, ctx in
-                if let layer = records[id], let image = snapshot.mask(for: layer)?.enabledImage {
-                    FolderMaskClip(image: image, transform: layer.transform).apply(center: layer.transform.center, in: ctx)
-                }
-            }
-            live.adjustmentArea = { id in
-                guard let layer = records[id], let image = snapshot.mask(for: layer)?.enabledImage else { return nil }
-                return FolderMaskClip(image: image, transform: layer.transform).area(center: layer.transform.center)
-            }
-            live.prepareStacks(LayerHierarchy.visibleLayers(snapshot.manifest.layers).map(\.id), parent: { records[$0]?.parentID }, blend: { records[$0]?.blendMode ?? .normal })
-            FolderMaskClip.draw(LayerHierarchy.visibleLayers(snapshot.manifest.layers).map(\.id), parent: { records[$0]?.parentID }, clip: { id in
-                guard let folder = records[id], let image = snapshot.mask(for: folder)?.enabledImage else { return nil }
-                let clip = FolderMaskClip(image: image, transform: folder.transform)
-                return { clip.apply(center: folder.transform.center, in: $0) }
-            }, in: context) { live.drawComposite($0, in: context) }
-            guard let image = context.makeImage() else { throw ExportError.render }
-            return ExportRaster(image: image, resolution: snapshot.manifest.resolution ?? 72)
-        }
+        return ExportRaster(image: try SnapshotCompositor.composite(snapshot, sixteenBit: sixteenBit, hdr: hdr),
+                            resolution: snapshot.manifest.resolution ?? 72)
     }
 
     /// The Space-bar preview, saved in the project's QuickLook folder: the flattened image on white, a JPEG up to
     /// 1,024 px on the long side, about 100–200 KB. Nil for canvases too large to flatten on every save.
+    /// Editing goes on while a project is saved, so half the cores are left to it: with all of them taken, a stroke stuttered.
     func quickLookImages(_ snapshot: ProjectSnapshot) -> QuickLookImages? {
         guard snapshot.manifest.width * snapshot.manifest.height <= 50_000_000,
-              let raster = try? render(snapshot),
-              let preview = try? scaledJPEG(raster.image, longSide: 1024) else { return nil }
+              let image = try? SnapshotCompositor.composite(snapshot, cores: ProcessInfo.processInfo.activeProcessorCount / 2),
+              let preview = try? scaledJPEG(image, longSide: 1024) else { return nil }
         return QuickLookImages(preview: preview)
     }
 

@@ -337,7 +337,7 @@ struct NativeLayerList: NSViewRepresentable {
         }
 
         @objc func mergeLayersAction(_ sender: Any?) {
-            session.mergeLayers()
+            Task { await session.mergeLayers() }
         }
 
         @objc func convertToSixteenBitAction(_ sender: Any?) {

@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 struct ImageLayer: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.name == rhs.name && lhs.isVisible == rhs.isVisible && lhs.transform == rhs.transform
-            && lhs.asset?.image === rhs.asset?.image && lhs.parentID == rhs.parentID && lhs.isGroup == rhs.isGroup && lhs.opacity == rhs.opacity && lhs.blendMode == rhs.blendMode && lhs.mask == rhs.mask && lhs.maskSourceID == rhs.maskSourceID && lhs.adjustment == rhs.adjustment && lhs.shape == rhs.shape && lhs.text == rhs.text && lhs.effects == rhs.effects
+            // Converting to 16 bits keeps the 8-bit picture and only adds the deep pixels, so both are compared.
+            && lhs.asset?.image === rhs.asset?.image && lhs.asset?.deep === rhs.asset?.deep && lhs.parentID == rhs.parentID && lhs.isGroup == rhs.isGroup && lhs.opacity == rhs.opacity && lhs.blendMode == rhs.blendMode && lhs.mask == rhs.mask && lhs.maskSourceID == rhs.maskSourceID && lhs.adjustment == rhs.adjustment && lhs.shape == rhs.shape && lhs.text == rhs.text && lhs.effects == rhs.effects
             && lhs.gifAnimation == rhs.gifAnimation && lhs.movie == rhs.movie
     }
     let id: UUID
@@ -315,6 +316,8 @@ final class EditorSession {
             updateBusyIndicator()
         }
     }
+    /// The last ⌘E still being composited or waiting to be (see `mergeLayers`).
+    var merging: Task<Void, Never>?
     /// True once `isProjectBusy` has lasted longer than `busyIndicatorDelay`. Reading it also watches for a quicker
     /// operation ending, which `isProjectBusy`, not observed, can't tell the UI: a menu drawn during a Magic Wand click
     /// that selected what was already selected kept Deselect dimmed, with nothing after it to redraw the menu.

@@ -120,13 +120,10 @@ extension EditorSession {
     var canSelectSubject: Bool { canEditSelection && document != nil && !isProjectBusy }
 
     func selectSubject(mode: SelectionMode = .replace) async {
-        guard canSelectSubject, let document,
-              let context = try? BrushRaster.context(width: document.width, height: document.height, mask: false) else { return }
-        drawLiveComposite(document, in: context)
-        guard let shown = context.makeImage() else { return }
+        guard canSelectSubject, let document, let shown = selectionSample(document, sampleAllLayers: true) else { return }
         isProjectBusy = true
         let found = await Task.detached(priority: .userInitiated) { () -> Result<CGImage, Error> in
-            do { return .success(try SubjectRemoval.subjectMask(shown, under: nil, settings: FilterSettings())) }
+            do { return .success(try SubjectRemoval.subjectMask(try shown.image(), under: nil, settings: FilterSettings())) }
             catch { return .failure(error) }
         }.value
         isProjectBusy = false

@@ -65,7 +65,7 @@ struct BlurLayerEdgeTests {
             #expect(zip(filtered, exported).allSatisfy { abs(Int($0) - Int($1)) <= 2 }, "\(sixteenBit ? 16 : 8) bits")
         }
         session.selectLayers(Set(session.document?.layers.map(\.id) ?? []), primary: session.document?.layers.last?.id)
-        session.mergeLayers()
+        await session.mergeLayers()
         #expect(session.document?.layers.count == 1)
         let merged = try pixels(try #require(session.document?.layers.first?.asset?.image))
         #expect(merged.count == filtered.count && zip(filtered, merged).allSatisfy { abs(Int($0) - Int($1)) <= 2 })

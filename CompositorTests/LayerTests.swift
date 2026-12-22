@@ -514,7 +514,7 @@ struct LayerTests {
         #expect(session.activeLayer?.maskSourceID == nil)
     }
 
-    @Test func testContextMenuUsesExistingMergeTitleAndAction() throws {
+    @Test func testContextMenuUsesExistingMergeTitleAndAction() async throws {
         let session = sessionWithThreeLayers()
         let (table, coordinator, _) = makeLayerTable(session: session)
 
@@ -540,6 +540,9 @@ struct LayerTests {
         // Execute merge
         let beforeCount = session.document?.layers.count ?? 0
         coordinator.mergeLayersAction(nil)
+        var turns = 0
+        while session.merging == nil, turns < 1000 { await Task.yield(); turns += 1 }
+        await session.merging?.value
         #expect((session.document?.layers.count ?? 0) == beforeCount - 1)
     }
 
