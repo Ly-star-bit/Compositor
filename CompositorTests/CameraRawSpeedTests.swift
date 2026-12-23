@@ -1,0 +1,316 @@
+import AppKit
+import Testing
+@testable import Compositor
+
+/// What Camera Raw and Liquify keep and take up again rather than work out anew, and that it comes to the same bytes.
+@MainActor struct CameraRawSpeedTests {
+    typealias Made = CameraRawLayerRenderingTests
+
+    private func canvas(_ session: EditorSession) throws -> (CanvasView, NSWindow) {
+        let canvas = CanvasView(session: session), size = try #require(session.document?.size)
+        canvas.frame = CGRect(x: 0, y: 0, width: min(size.width, 800), height: min(size.height, 600))
+        let window = CanvasWindow(canvas)
+        session.viewport.resize(to: canvas.bounds.size, backingScale: 1, documentSize: size)
+        canvas.synchronizeDisplay()
+        return (canvas, window)
+    }
+
+    private func draw(_ canvas: CanvasView) throws { _ = try #require(canvas.gpuFrame(size: canvas.bounds.size)) }
+    private func shot(_ canvas: CanvasView) throws -> Data {
+        let renderer = try #require(GPUCanvasRenderer.shared), frame = try #require(canvas.gpuFrame(size: canvas.bounds.size))
+        return try Made.bytes(#require(renderer.context.createCGImage(frame, from: canvas.bounds, format: .RGBA8, colorSpace: renderer.space)))
+    }
+
+    private func settle(_ canvas: CanvasView) async throws {
+        try draw(canvas)
+        for _ in 0..<600 where !canvas.adjustmentsSettled { try await Task.sleep(for: .milliseconds(20)); try draw(canvas) }
+        #expect(canvas.adjustmentsSettled)
+    }
+
+    // MARK: The filter's previews
+
+    /// A large preview is in its texture when it's first shown, and the one before it is let go, as the last one is once
+    /// the panel closes.
+    @Test func aPreviewIsSentBeforeItShows() async throws {
+        let session = try Made.session(.eight, Made.picture(2000, 1300)), renderer = try #require(GPUCanvasRenderer.shared)
+        let (canvas, window) = try canvas(session)
+        defer { _ = window }
+        session.beginFilter(.cameraRaw)
+        let edit = try #require(session.filterEdit)
+        var shown: [CGImage] = []
+        for exposure in [0.5, 1, -0.5] {
+            var settings = edit.settings
+            settings.cameraRaw.exposure = exposure; settings.cameraRaw.clarity = 20
+            session.updateFilter(settings, preview: true)
+            for _ in 0..<2000 where edit.previewTask != nil || edit.pending != nil { try await Task.sleep(for: .milliseconds(5)) }
+            let image = try #require(edit.preparedPreview)
+            #expect(image.width * image.height > 2_500_000)
+            let sent = renderer.cachedLevels(of: image)
+            #expect(!sent.isEmpty, "sent before any frame drew it")
+            let frame = try shot(canvas)
+            #expect(renderer.cachedLevels(of: image) == sent, "drawn from the texture it was sent to")
+            renderer.release(image)
+            #expect(try shot(canvas) == frame, "as from one made for the frame")
+            for old in shown { #expect(renderer.cachedLevels(of: old).isEmpty, "the one before is let go") }
+            shown.append(image)
+            #expect(try Made.bytes(image) == Made.bytes(CameraRawScope.preview(edit.previewJob).image), "and what the filter makes")
+        }
+        session.cancelFilter()
+        #expect(shown.allSatisfy { renderer.cachedLevels(of: $0).isEmpty })
+    }
+
+    /// While a slider of a layer's panel is dragged the previews after the first give way to the canvas, until one comes late
+    /// for it, and no more after two such presses in a row. Typing a curve point's value is one press too, and a test can do that.
+    @Test func aDragsPreviewsGiveWayWhileTheyKeepUp() async throws {
+        let session = try Made.session(), id = try Made.addRaw(Made.grades[1].raw, to: session)
+        session.adjustmentEditingID = id
+        await session.beginAdjustmentEditing(id)
+        let edit = try #require(session.filterEdit)
+        var exposure = 0.0
+        func change() async throws {
+            var settings = edit.settings
+            exposure += 0.1
+            settings.cameraRaw.exposure = exposure
+            session.updateFilter(settings, preview: true)
+            for _ in 0..<2000 where edit.previewTask != nil || edit.pending != nil { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(try Made.bytes(#require(edit.preparedPreview)) == Made.bytes(CameraRawScope.preview(edit.previewJob).image))
+        }
+        /// Another press, its second preview in time or late.
+        func press(late: Bool) async throws {
+            edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
+            try await change()
+            #expect(edit.previewPace?.press == edit.curveEditor.typing && edit.previewPace?.isLate == false)
+            edit.previewPace?.first = late ? .zero : .seconds(1000)
+            try await change()
+            #expect(edit.previewPace?.isLate == late)
+            try await change()
+            #expect(edit.previewPace?.isLate == late)
+        }
+        try await change()
+        #expect(edit.previewPace == nil, "no press")
+        try await press(late: true)
+        #expect(edit.latePresses == 1)
+        try await press(late: false)
+        #expect(edit.latePresses == 1)
+        try await press(late: true)
+        #expect(edit.latePresses == 1, "not in a row")
+        try await press(late: true)
+        #expect(edit.latePresses == 2)
+        let last = edit.previewPace?.press
+        edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
+        try await change()
+        #expect(edit.previewPace?.press == last, "and none gives way again")
+        session.cancelFilter()
+    }
+
+    // MARK: Liquify over Camera Raw layers
+
+    /// A photo, two Camera Raw layers and a liquify layer over them.
+    private func layered(_ depth: Made.Depth = .eight) throws -> (session: EditorSession, lower: UUID, upper: UUID) {
+        let session = try Made.session(depth), lower = try Made.addRaw(Made.grades[2].raw, to: session), upper = try Made.addRaw(Made.grades[4].raw, to: session, seed: 8)
+        session.addAdjustment(.liquify, opensEditor: false)
+        session.selectTool(.blur)
+        session.blurMode = .liquify
+        session.brushSettings.diameter = 120
+        session.brushSettings.hardness = 0.3
+        session.brushSettings.opacity = 1
+        session.brushSettings.liquify = .push
+        return (session, lower, upper)
+    }
+
+    private func composite(_ session: EditorSession) throws -> CGImage {
+        let layers = try #require(session.document?.layers.filter { $0.adjustment?.kind != .liquify })
+        return try SnapshotCompositor.composite(#require(session.shownSnapshot(of: layers)))
+    }
+
+    private func press(_ session: EditorSession) throws -> LiquifySession {
+        session.beginBrush(at: CGPoint(x: 200, y: 150))
+        #expect(session.brushError == nil)
+        session.continueBrush(at: CGPoint(x: 240, y: 165))
+        return try #require(session.liquifySession)
+    }
+
+    /// At 16 bits and in HDR too it starts from what the export makes: graded again at 8 bits, an HDR photo came out as
+    /// much as 140 levels off.
+    @Test(arguments: Made.Depth.allCases) func aStrokeStartsFromWhatTheExportMakes(_ depth: Made.Depth) async throws {
+        guard MetalWarp.pipelines != nil else { return }
+        let (session, _, _) = try layered(depth), (canvas, window) = try canvas(session)
+        defer { _ = window }
+        try await settle(canvas)
+        let taken = try press(session).original
+        session.finishBrushImmediately()
+        let layers = try #require(session.document?.layers.filter { $0.adjustment?.kind != .liquify })
+        let export = try SnapshotCompositor.composite(#require(session.shownSnapshot(of: layers)), sixteenBit: depth != .eight, hdr: depth == .hdr)
+        let apart = try Made.apart(taken, #require(BrushRaster.copy(export).makeImage()))
+        #expect(apart.worst <= (depth == .eight ? 0 : 1), "\(apart)")
+    }
+
+    @Test func aStrokeTakesUpTheCanvasPictures() async throws {
+        guard MetalWarp.pipelines != nil else { return }
+        let (session, lower, upper) = try layered(), (canvas, window) = try canvas(session)
+        defer { _ = window }
+        func taken() throws -> (made: [UUID: (image: CGImage, frame: CGRect)], isExact: Bool) {
+            session.cameraRawPictures.nearest(try #require(session.shownSnapshot()).manifest.layers, in: try #require(session.document))
+        }
+        #expect(try taken().made.isEmpty)
+        try await settle(canvas)
+        #expect(try Set(taken().made.keys) == [lower, upper] && taken().isExact)
+        let graded = try Made.bytes(composite(session)), first = try press(session)
+        #expect(try Made.bytes(first.original) == graded, "what grading them again gives")
+        session.finishBrushImmediately()
+        #expect(try press(session) === first, "the next stroke goes on from it")
+        session.finishBrushImmediately()
+
+        // The upper one's settings changed, its picture not there yet: the stroke starts from the one it had, and leaves
+        // the layer as it would over the new one.
+        let field = try #require(session.activeLayer?.adjustment?.liquifySettings?.brush)
+        try Made.change(session, upper) { $0.adjustment?.cameraRaw.exposure = -1 }
+        try draw(canvas)
+        #expect(try Set(taken().made.keys) == [lower, upper] && !taken().isExact)
+        let (other, _, otherUpper) = try layered()
+        try Made.change(other, otherUpper) { $0.adjustment?.cameraRaw.exposure = -1 }
+        try Made.change(other) { $0.adjustment?.liquifySettings = session.activeLayer?.adjustment?.liquifySettings }
+        let hurried = try press(session), waited = try press(other)
+        #expect(hurried !== first)
+        #expect(try Made.bytes(hurried.original) == graded)
+        #expect(try Made.bytes(waited.original) != graded)
+        session.finishBrushImmediately(); other.finishBrushImmediately()
+        let left = try #require(session.activeLayer?.adjustment?.liquifySettings), right = try #require(other.activeLayer?.adjustment?.liquifySettings)
+        #expect(left.brush !== field)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(try encoder.encode(left) == encoder.encode(right), "only where things went is kept")
+        #expect(try Made.bytes(Made.composite(session, .eight)) == Made.bytes(Made.composite(other, .eight)))
+        #expect(try press(session) !== hurried, "it was for that stroke alone")
+        session.finishBrushImmediately()
+
+        // Something under them changed: nothing the canvas has will do.
+        try Made.change(session, #require(session.document?.layers.first?.id)) { $0.opacity = 0.5 }
+        try draw(canvas)
+        #expect(try taken().made.isEmpty)
+    }
+
+    // MARK: A picked lens
+
+    /// With a layer's panel open, moving another slider neither composites what's under it nor bends it again; another
+    /// amount of the lens does, and nothing is left once the panel closes.
+    @Test(arguments: [Made.Depth.sixteen, .hdr]) func aPickedLensIsTakenOutOnce(_ depth: Made.Depth) async throws {
+        var lens = CameraRawLensProfile(maker: "A", model: "B", name: "B", focal: 24, aperture: 4, distance: 0, crop: 1)
+        lens.distortion = [0, -0.02, 0.03, -0.05]; lens.red = [1.0002, 0, 0]; lens.blue = [0.9998, 0, 0]; lens.vignetting = [-0.4, 0.1, -0.02]
+        var raw = Made.grades[0].raw
+        raw.optics.enableLensProfile = true
+        raw.optics.lens = lens
+        let session = try Made.session(depth), id = try Made.addRaw(raw, to: session), pictures = session.cameraRawPictures
+        let (canvas, window) = try canvas(session)
+        defer { _ = window }
+        try await settle(canvas)
+        #expect(pictures.straightened == nil, "kept only while its panel is open")
+        session.adjustmentEditingID = id
+        await session.beginAdjustmentEditing(id)
+        var settings = try #require(session.filterEdit).settings
+        func change(_ body: (inout CameraRawSettings) -> Void) async throws -> (image: CGImage, frame: CGRect) {
+            body(&settings.cameraRaw)
+            session.updateFilter(settings, preview: true)
+            try await settle(canvas)
+            return try #require(pictures.standing(id))
+        }
+        /// The same, made with nothing kept.
+        func fresh() async throws -> Data {
+            let (other, window) = try self.canvas(try Made.session(depth))
+            defer { _ = window }
+            let id = try Made.addRaw(settings.cameraRaw.asLayer, to: other.session)
+            try await settle(other)
+            return try Made.bytes(#require(other.session.cameraRawPictures.standing(id)).image)
+        }
+        #expect(try await Made.bytes(change { $0.exposure = 0.5 }.image) == fresh())
+        let kept = try #require(pictures.straightened)
+        for (exposure, contrast) in [(-0.7, 40.0), (0.3, 0)] {
+            #expect(try await Made.bytes(change { $0.exposure = exposure; $0.contrast = contrast; $0.highlights = -contrast }.image) == fresh())
+            #expect(pictures.straightened?.lens === kept.lens && pictures.straightened?.input.image === kept.input.image)
+        }
+        #expect(try await Made.bytes(change { $0.optics.profileDistortion = 50 }.image) == fresh())
+        #expect(pictures.straightened != nil && pictures.straightened?.lens !== kept.lens)
+        _ = try await change { $0.optics.enableLensProfile = false }
+        #expect(pictures.straightened == nil)
+        _ = try await change { $0.optics.enableLensProfile = true }
+        #expect(pictures.straightened != nil)
+        // Closing the document lets go of everything there, this too.
+        weak var input = pictures.straightened?.input.image
+        #expect(input != nil)
+        pictures.clear()
+        #expect(pictures.straightened == nil && input == nil)
+        _ = try await change { $0.exposure = 0.6 }
+        #expect(pictures.straightened != nil)
+        await session.commitFilter()
+        #expect(pictures.straightened == nil)
+    }
+
+    // MARK: Rounding
+
+    private nonisolated static func decode(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+    private nonisolated static func encode(_ linear: Double) -> Double {
+        if linear <= 0 { return 0 }
+        if linear >= 1 { return 1 }
+        return linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1 / 2.4) - 0.055
+    }
+
+    /// What darkening leaves of the light at a point of the frame, as Camera Raw's vignette was fitted to Photoshop's; nil
+    /// where it doesn't reach.
+    private nonisolated static func gain(_ x: Int, _ y: Int, of color: [Double], in width: Int, _ height: Int,
+                                         _ v: (amount: Double, highlights: Double, midpoint: Double, roundness: Double, feather: Double)) -> Double? {
+        let nx = (Double(x) + 0.5) / Double(width) * 2 - 1, ny = (Double(y) + 0.5) / Double(height) * 2 - 1
+        let square = max(abs(nx), abs(ny)), circle = hypot(nx, ny) / 2.0.squareRoot()
+        let distance = circle + (square - circle) * (1 - min(100, 100 + v.roundness) / 100) * 0.5
+        let t = min(1, max(0, (distance - (v.midpoint + 5.9) / 100 * 0.85) / max(0.05, v.feather / 100))), mask = t * t * (3 - 2 * t)
+        guard mask > 0 else { return nil }
+        let bright = min(1, max(0, (0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2] - 0.45) / 0.55))
+        return exp(-5.8 * pow(-v.amount / 100, 1.43) * mask * (1 - 0.3 * bright) * (1 - v.highlights / 100 * bright))
+    }
+
+    /// The level looked up is the one the formula rounds to: at each level's own light and on either side of where it
+    /// begins, and anywhere else.
+    @Test func aLevelIsWhatTheFormulaRoundsTo() {
+        func formula(_ linear: Double) -> UInt8 { UInt8((Self.encode(linear) * 255).rounded()) }
+        var random = SystemRandomNumberGenerator(), values: [Double] = [-1, 0, 5e-324, 0.0031308, 1.0.nextDown, 1, 2, .nan]
+        for level in 0...255 { values.append(Self.decode(Double(level) / 255)) }
+        for level in 1...255 {
+            var below = 0.0, from = 1.0
+            while case let middle = below + (from - below) / 2, middle > below, middle < from { if formula(middle) >= level { from = middle } else { below = middle } }
+            values += [from - 16 * from.ulp, from + 16 * from.ulp, from * 0.9999, from * 1.0001]
+        }
+        for _ in 0..<1_000_000 { values.append(.random(in: 0...1, using: &random)) }
+        for _ in 0..<200_000 { values.append(exp(-.random(in: 0...30, using: &random))) }
+        let wrong = values.filter { camera_raw_encoded_level($0) != ($0.isNaN ? 0 : formula($0)) }
+        #expect(wrong.isEmpty, "\(wrong.count), the first \(wrong.prefix(4))")
+    }
+
+    /// The vignette darkens every 8-bit color, and 16-bit ones, to what its formula gives.
+    @Test(arguments: [false, true]) func theVignetteIsItsFormula(_ sixteenBit: Bool) {
+        let width = 256, height = 256, full = sixteenBit ? 65535.0 : 255
+        var random = SystemRandomNumberGenerator()
+        // Every level of each channel with each of another; or any color.
+        let colors: [UInt16] = (0..<width * height).flatMap { i -> [UInt16] in
+            let x = i % width, y = i / width
+            return sixteenBit ? (0..<3).map { _ in .random(in: 0...65535, using: &random) } + [65535] : [UInt16(x), UInt16(y), UInt16((x * 7 + y * 3) % 256), 255]
+        }
+        let vignettes: [(amount: Double, highlights: Double, midpoint: Double, roundness: Double, feather: Double)] = [
+            (-20, 0, 50, 0, 50), (-100, 0, 0, 0, 100), (-63, 80, 20, -40, 30), (-1, 30, 70, 60, 0)]
+        for v in vignettes {
+            var made = colors
+            if sixteenBit {
+                made.withUnsafeMutableBytes { adjust_camera_raw_effects_16($0.baseAddress!, width, height, width * 8, 0, 0, 0, 0, 0, 0, 0, 0,
+                                                                          v.amount, v.midpoint, v.roundness, v.feather, v.highlights, 0, 1) }
+            } else {
+                var bytes = colors.map { UInt8($0) }
+                adjust_camera_raw_effects(&bytes, width, height, width * 4, 0, 0, 0, 0, 0, 0, 0, 0, v.amount, v.midpoint, v.roundness, v.feather, v.highlights, 0, 1)
+                made = bytes.map(UInt16.init)
+            }
+            var unlike = 0
+            for i in 0..<width * height {
+                let color = (0..<3).map { Double(colors[i * 4 + $0]) / full }, gain = Self.gain(i % width, i / width, of: color, in: width, height, v)
+                for c in 0..<3 where UInt16(((gain.map { Self.encode(Self.decode(color[c]) * $0) } ?? color[c]) * full).rounded()) != made[i * 4 + c] { unlike += 1 }
+            }
+            #expect(unlike == 0, "\(v)")
+        }
+    }
+}

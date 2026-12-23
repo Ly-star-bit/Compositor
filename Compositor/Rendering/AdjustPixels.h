@@ -49,6 +49,8 @@ void camera_raw_table_curves(float *table, int grid, const float *toneLut, const
 void camera_raw_scope(const uint8_t *rgba, size_t width, size_t height, size_t stride, int step, double *bins, double *scope,
                       int side);
 // One stage on one sRGB color (0…1), in place.
+/// The 8-bit sRGB level `linear` light rounds to, as Camera Raw's shadows and vignette write it.
+uint8_t camera_raw_encoded_level(double linear);
 void camera_raw_stage_color(const CameraRawStage *stage, int size, double *rgb);
 // What Camera Raw's adaptive sliders read from an image, as sRGB levels (0…1), opaque pixels counting by their
 // alpha: the mean of each pixel's brightest channel in linear light (Contrast), the mean linear luminance (Shadows),
@@ -81,13 +83,13 @@ void adjust_camera_raw_clip_overlay(uint8_t *rgba, size_t width, size_t height, 
 // entries. `mixer` is 24 floats: hue, saturation, luminance for eight families, −1…1. Each point color is
 // 9 floats (hue, saturation, luminance, three shifts −1…1, three range half-widths). `grade` is four wheels
 // of hue turns, saturation 0…1, and luminance −1…1. `visualize` darkens pixels outside that point color.
-// `mixerTable` and `gradeTable` (null for none) are the Color Mixer's and Color Grading's composed tables, `grid`³
-// colors, run after the curve and before the grading formula.
+// `before`, `mixerTable` and `gradeTable` (null for none) are composed tables of `grid`³ colors: the basic grade's, run
+// before the curve, so nothing is rounded between them, and the Color Mixer's and Color Grading's, after it.
 void adjust_camera_raw_curve_color(uint8_t *rgba, size_t width, size_t height, size_t stride,
                                    const float *toneLut, const float *redLut, const float *greenLut, const float *blueLut,
                                    double refineSaturation, const float *mixer, int pointCount, const float *points,
                                    const float *grade, double blending, double balance, int visualize,
-                                   const float *mixerTable, const float *gradeTable, int grid);
+                                   const float *before, const float *mixerTable, const float *gradeTable, int grid);
 void adjust_camera_raw_effects(uint8_t *rgba, size_t width, size_t height, size_t stride,
                                double texture, double clarity, double dehaze,
                                double glow, int glowStyle, double glowRange, double glowSpread, double glowWarmth,
@@ -155,7 +157,7 @@ void adjust_camera_raw_curve_color_16(uint8_t *rgba, size_t width, size_t height
                                       const float *toneLut, const float *redLut, const float *greenLut, const float *blueLut,
                                       double refineSaturation, const float *mixer, int pointCount, const float *points,
                                       const float *grade, double blending, double balance, int visualize,
-                                      const float *mixerTable, const float *gradeTable, int grid);
+                                      const float *before, const float *mixerTable, const float *gradeTable, int grid);
 void adjust_camera_raw_detail_16(uint8_t *rgba, size_t width, size_t height, size_t stride,
                                  double sharpenAmount, double sharpenRadius, double sharpenDetail, double sharpenMasking,
                                  double noiseLuminance, double noiseLuminanceDetail, double noiseLuminanceContrast,

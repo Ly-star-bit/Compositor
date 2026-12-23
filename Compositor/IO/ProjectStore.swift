@@ -172,13 +172,19 @@ nonisolated struct ProjectSnapshot: @unchecked Sendable {
 
 nonisolated enum ProjectError: LocalizedError {
     case invalid, version(Int), missingImage, tooLarge, encode
+    /// A layer, by its name, has a value that can't be used: which, as the way to it in the layer's record.
+    case invalidValue(layer: String, field: String)
+    /// Its Liquify layers' grids have this many cells between them.
+    case liquifyTooLarge(Int)
     var errorDescription: String? {
         switch self {
         case .invalid: String(localized: "This is not a valid Compositor project, or its metadata is damaged.")
+        case .invalidValue(let layer, let field): String(localized: "This is not a valid Compositor project: its layer “\(String(layer.prefix(80)))” has a value that can’t be used, “\(field)”.")
         case .version(let version): String(localized: "This project uses format version \(version). This app supports versions 1–\(ProjectManifest.current).")
         case .missingImage: String(localized: "An image inside the project is missing or damaged. The current document has not been replaced.")
         case .tooLarge: String(localized: "This project exceeds the supported canvas, layer, file-size, or \(DocumentLimits.documentBudgetMegapixels)-megapixel document limit.")
         case .encode: String(localized: "An image could not be saved. The previous project has not been replaced.")
+        case .liquifyTooLarge(let cells): String(localized: "This project’s Liquify layers take up \(cells * 8 / 1_000_000) MB, and a project’s can take up \(DocumentLimits.liquifyCellBudget * 8 / 1_000_000) MB.")
         }
     }
 }
@@ -408,7 +414,7 @@ actor ProjectStore {
         guard header.format == "com.compositor.project" else { throw ProjectError.invalid }
         guard ProjectManifest.supported.contains(header.version) else { throw ProjectError.version(header.version) }
         do { manifest = try JSONDecoder().decode(ProjectManifest.self, from: metadata) }
-        catch { throw ProjectError.invalid }
+        catch { throw Self.refusal(error, of: metadata) }
         try validate(manifest)
         var images: [UUID: ImportedImage] = [:]
         var masks: [UUID: ImportedImage] = [:]
@@ -472,15 +478,17 @@ actor ProjectStore {
             do { manifest.layers[index].adjustment?.colorLookSettings?.table = try ColorLook.readCube(Data(contentsOf: tableURL)).table }
             catch { throw ProjectError.missingImage }
         }
-        // Liquify layers' brush moves.
+        // Liquify layers' brush moves, and what each layer draws, made from them.
         for index in manifest.layers.indices {
-            guard var settings = manifest.layers[index].adjustment?.liquifySettings, let file = settings.fieldFile else { continue }
-            let fieldURL = url.appendingPathComponent("images").appendingPathComponent(file)
-            try checkFile(fieldURL, inside: url, maximumBytes: 64 * 1024 * 1024)
-            let brush: LiquifyField
-            do { brush = try LiquifyField.read(Data(contentsOf: fieldURL)) }
-            catch { throw ProjectError.missingImage }
-            guard brush.columns == settings.columns, brush.rows == settings.rows else { throw ProjectError.invalid }
+            guard var settings = manifest.layers[index].adjustment?.liquifySettings else { continue }
+            var brush: LiquifyField?
+            if let file = settings.fieldFile {
+                let fieldURL = url.appendingPathComponent("images").appendingPathComponent(file)
+                try checkFile(fieldURL, inside: url, maximumBytes: 64 * 1024 * 1024)
+                do { brush = try LiquifyField.read(Data(contentsOf: fieldURL)) }
+                catch { throw ProjectError.missingImage }
+                guard brush?.columns == settings.columns, brush?.rows == settings.rows else { throw ProjectError.invalid }
+            }
             settings.setBrush(brush)
             manifest.layers[index].adjustment?.liquifySettings = settings
         }
@@ -534,6 +542,15 @@ actor ProjectStore {
         // once here, into the layout an imported image or a new layer has.
         guard let standard = try BrushRaster.copy(image).makeImage() else { throw ProjectError.missingImage }
         return ImportedImage(image: standard, thumbnail: thumbnail, name: file.name)
+    }
+
+    /// Why a manifest couldn't be read: the layer and its value, when it's one of those.
+    private static func refusal(_ error: Error, of metadata: Data) -> ProjectError {
+        guard let error = error as? DecodingError, case let path = EditorAutomation.decodingPath(of: error), path.count > 2,
+              path[0].stringValue == "layers", let index = path[1].intValue,
+              let layers = (try? JSONSerialization.jsonObject(with: metadata) as? [String: Any])?["layers"] as? [Any], layers.indices.contains(index),
+              let name = (layers[index] as? [String: Any])?["name"] as? String else { return .invalid }
+        return .invalidValue(layer: name, field: path.dropFirst(2).map(\.stringValue).joined(separator: "."))
     }
 
     private func validate(_ manifest: ProjectManifest) throws {
@@ -613,7 +630,8 @@ actor ProjectStore {
                       layer.imageFile != nil, layer.isGroup != true, layer.adjustment == nil else { throw ProjectError.invalid }
             }
             if let adjustment = layer.adjustment {
-                guard manifest.version >= 7, layer.isGroup != true, layer.imageFile == nil, adjustment.isValid else { throw ProjectError.invalid }
+                guard manifest.version >= 7, layer.isGroup != true, layer.imageFile == nil else { throw ProjectError.invalid }
+                if let path = EditorAutomation.invalidPath(in: adjustment) { throw ProjectError.invalidValue(layer: layer.name, field: "adjustment." + path) }
                 if adjustment.kind == .gaussianBlur || adjustment.kind == .motionBlur || adjustment.kind == .addNoise {
                     guard manifest.version >= 9 else { throw ProjectError.invalid }
                 }
@@ -669,6 +687,9 @@ actor ProjectStore {
                   (manifest.version >= 3 || (opacity == 1 && blend == .normal)),
                   (layer.isGroup != true || (blend == .normal && (manifest.version >= 8 || opacity == 1))) else { throw ProjectError.invalid }
         }
+        // All of the Liquify layers' grids together, before any is made.
+        let cells = manifest.layers.reduce(0) { $0 + ($1.adjustment?.liquifySettings?.cells ?? 0) }
+        guard cells <= DocumentLimits.liquifyCellBudget else { throw ProjectError.liquifyTooLarge(cells) }
         try LayerHierarchy.validate(manifest.layers)
         try LiveMaskGraph.validate(manifest.layers)
         if manifest.version < 5, manifest.layers.contains(where: { $0.maskSourceID != nil }) { throw ProjectError.invalid }

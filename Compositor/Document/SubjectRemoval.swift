@@ -11,15 +11,16 @@ nonisolated enum SubjectRemoval {
     private static let cache = MaskCache()
     private final class MaskCache: @unchecked Sendable {
         private let lock = NSLock()
-        private var key: ObjectIdentifier?
+        /// The image the mask is for. Let go with it, so another image at the same address isn't taken for it.
+        private weak var key: CGImage?
         private var value: CGImage?
         func mask(for image: CGImage, make: () throws -> CGImage) throws -> CGImage {
             lock.lock()
-            let hit = key == ObjectIdentifier(image) ? value : nil
+            let hit = key === image ? value : nil
             lock.unlock()
             if let hit { return hit }
             let made = try make()
-            lock.lock(); key = ObjectIdentifier(image); value = made; lock.unlock()
+            lock.lock(); key = image; value = made; lock.unlock()
             return made
         }
     }

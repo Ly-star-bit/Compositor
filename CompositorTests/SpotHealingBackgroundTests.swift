@@ -77,6 +77,7 @@ struct SpotHealingBackgroundTests {
 
     /// How much darker the canvas's picture is round `spot` than the document: the mark of a stroke.
     private func mark(_ canvas: CanvasView, at spot: CGPoint) throws -> Int {
+        #expect((canvas.window as? CanvasWindow)?.isFollowed == true, "the canvas took another screen's scale")
         let renderer = try #require(GPUCanvasRenderer.shared), shot = try #require(canvas.gpuFrame(size: canvas.bounds.size))
         let upright = shot.transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: canvas.bounds.height))
         let frame = try bytes(try #require(renderer.context.createCGImage(upright, from: canvas.bounds, format: .RGBA8, colorSpace: renderer.space)))
@@ -87,8 +88,7 @@ struct SpotHealingBackgroundTests {
     private func canvas(_ session: EditorSession) -> (CanvasView, NSWindow) {
         let canvas = CanvasView(session: session)
         canvas.frame = CGRect(x: 0, y: 0, width: Self.width, height: Self.height)
-        let window = NSWindow(contentRect: canvas.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = canvas
+        let window = CanvasWindow(canvas)
         session.viewport.resize(to: canvas.bounds.size, backingScale: 1, documentSize: session.document?.size)
         session.zoom(to: 1)
         canvas.synchronizeDisplay()

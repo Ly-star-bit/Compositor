@@ -1,6 +1,13 @@
 import CoreImage
 import Metal
 
+/// The images that what the canvas keeps is described by, by where they are in memory, kept with the description: none can
+/// go and leave its place, and so its name, to another. They add nothing to compare.
+nonisolated struct KeptImages: Equatable, @unchecked Sendable {
+    var images: [AnyObject] = []
+    static func == (a: Self, b: Self) -> Bool { true }
+}
+
 /// The pictures the canvas shows for its Camera Raw layers. Each is what the export makes of the layer: everything under
 /// it composited at the document's own size and depth, graded by the filter, off the main thread. One is made again only
 /// when what's under its layer or its settings change; panning, zooming, and the layer's own mask, opacity and blend mode
@@ -11,6 +18,7 @@ import Metal
     /// What a picture was made from: what lies under the layer, as the canvas describes it, and the settings.
     nonisolated struct Key: Equatable {
         let under: [String]
+        let images: KeptImages
         let settings: CameraRawSettings
         let seed: UInt32
         let depth: Depth
@@ -18,7 +26,7 @@ import Metal
         /// Whether a 16-bit picture is kept at 16 bits, for an adjustment over it to work on.
         let isRecolored: Bool
     }
-    private struct Picture {
+    fileprivate struct Picture {
         let number: Int
         let key: Key
         /// Only standing in until the one for `key` is there.
@@ -33,10 +41,10 @@ import Metal
         /// What was under it on the last frame that showed it, as that frame placed it.
         var under: Under?
     }
-    private struct Under {
+    fileprivate struct Under {
         let number: Int
         let image: CIImage
-        let mapping: CGAffineTransform
+        let placement: GPUPlacement
     }
 
     private var pictures: [UUID: Picture] = [:]
@@ -66,6 +74,17 @@ import Metal
     /// What the layer whose panel is open showed before, for Cancel.
     private var held: (id: UUID, picture: Picture)?
     private func stands(_ id: UUID, for key: Key) -> Bool { pictures[id].map { $0.key == key && !$0.isStandIn } ?? false }
+    /// What lies under the layer whose panel is open, and that with a picked lens's faults taken out: moving another
+    /// slider asks for neither again.
+    private(set) var straightened: Straightened?
+    struct Straightened: Sendable {
+        let key: Key
+        let input: (image: CGImage, frame: CGRect)
+        let lens = CameraRawLensCache()
+        nonisolated func serves(_ other: Key) -> Bool {
+            key.under == other.under && key.depth == other.depth && key.size == other.size && key.settings.optics.lensCorrection == other.settings.optics.lensCorrection
+        }
+    }
     /// What each layer should show, from the last frame that drew it.
     private var latest: [UUID: Key] = [:]
     /// What was under each layer on the last frame with nothing in progress there.
@@ -101,6 +120,13 @@ import Metal
     func standing(under id: UUID, in document: CanvasDocument, sixteenBit: Bool) -> [UUID: (image: CGImage, frame: CGRect)] {
         document == drawn ? standing(but: id, sixteenBit: sixteenBit) : [:]
     }
+    /// What there is of `layers` for a stroke over them, which can't wait: those pictures, and where a layer's settings have
+    /// changed and theirs isn't there yet, the one it shows meanwhile, nothing under it having changed (then not `isExact`).
+    func nearest(_ layers: [ProjectLayerRecord], in document: CanvasDocument) -> (made: [UUID: (image: CGImage, frame: CGRect)], isExact: Bool) {
+        guard document == drawn else { return ([:], true) }
+        let near = layers.map(\.id).filter { id in latest[id].map { $0.under == pictures[id]?.key.under && $0.depth == pictures[id]?.key.depth } == true }
+        return (pictures.filter { near.contains($0.key) }.mapValues { ($0.image, $0.frame) }, near.allSatisfy { stands($0, for: latest[$0]!) })
+    }
     /// How many pictures have been made, for checking what makes the canvas work.
     private(set) var made = 0
 
@@ -113,27 +139,29 @@ import Metal
     }
 
     /// What `layer` shows over `below`, opaque where `base` says it's clipped (its stack is), and a line saying which
-    /// picture that is. `prints`: what `below` was made from (see `gpuLayers`).
-    func shown(_ layer: ImageLayer, _ adjustment: LayerAdjustment, over below: CIImage, prints: ArraySlice<String>, clippedTo base: ImageLayer?,
+    /// picture that is. `prints`: what `below` was made from (see `gpuLayers`), and the `images` they name.
+    func shown(_ layer: ImageLayer, _ adjustment: LayerAdjustment, over below: CIImage, prints: ArraySlice<String>, images: KeptImages, clippedTo base: ImageLayer?,
                isRecolored: Bool, placement: GPUPlacement, session: EditorSession) -> (image: CIImage, print: String)? {
         guard let document = session.document else { return nil }
         let id = layer.id, settings = adjustment.cameraRaw
+        // Its picture would be as long as the document: too long for the GPU, the frame is the Core Graphics canvas's from
+        // the start, or it would go back there once the picture is made.
+        if base == nil, !settings.isIdentity, max(document.size.width, document.size.height) > 16_384 { return nil }
         level = DownsampleCache.level(for: placement.scale)
         // An opaque stack goes on forever.
         let below = base == nil ? below : below.cropped(to: CGRect(origin: .zero, size: document.size).applying(placement.mapping))
         // Neither the frame nor which picture stands in below changes what is worked out.
         let under = prints.filter { !$0.hasPrefix("frame ") && !$0.hasPrefix("shown ") && $0 != "exact" && $0 != "live" }
-        let depth: Depth = document.layers.contains { $0.asset?.isHDR == true } ? .hdr
-            : document.layers.contains { $0.asset?.deep != nil } ? .sixteen : .eight
-        let key = Key(under: under, settings: settings, seed: adjustment.resolvedNoiseSeed, depth: depth, size: document.size,
+        let depth = Self.depth(of: document)
+        let key = Key(under: under, images: images, settings: settings, seed: adjustment.resolvedNoiseSeed, depth: depth, size: document.size,
                       isRecolored: isRecolored && depth == .sixteen)
         latest[id] = key
         let isSteady = !under.contains { $0.hasPrefix("transient") }
         if isSteady {
             let known = steady[id]
-            if known?.prints != under || known?.under.mapping != placement.mapping {
+            if known?.prints != under || known?.under.placement.mapping != placement.mapping {
                 count += 1
-                steady[id] = (under, Under(number: count, image: below, mapping: placement.mapping))
+                steady[id] = (under, Under(number: count, image: below, placement: placement))
             }
         }
         func placed(_ image: CGImage, _ transform: LayerTransform) -> CIImage? {
@@ -148,6 +176,9 @@ import Metal
             return picture.unpremultiplyingAlpha().settingAlphaOne(in: picture.extent)
         }
         func lying(in frame: CGRect) -> LayerTransform { LayerTransform(origin: frame.origin, size: frame.size) }
+        func carried(_ image: CIImage, from then: GPUPlacement) -> CIImage {
+            then.mapping == placement.mapping ? image : image.transformed(by: then.mapping.inverted().concatenating(placement.mapping))
+        }
         let baseTransform = base.map { session.displayedTransform(for: $0) }
 
         // Its panel is open: the panel's own preview, which a slider makes again as it's dragged.
@@ -232,11 +263,13 @@ import Metal
                let image = placed(picture.image, lying(in: picture.frame).carried(from: from, to: to)) {
                 return (image, "shown \(picture.number) at \(to)")
             }
-            // What's under it is changing: the picture, changed by what that change comes to through the settings.
-            if let was = picture.under, was.mapping == placement.mapping, let cube = picture.cube,
-               let image = placement.place(picture.image, transform: lying(in: picture.frame)),
+            // What's under it is changing: the picture, changed by what that change comes to through the settings. The view
+            // may have moved since: the two that are compared are placed as they were then, as sharp as each other, and
+            // carried along. Not once the document itself is another size: what it shows lies elsewhere in it.
+            if picture.key.size == key.size, let was = picture.under, let cube = picture.cube,
+               let image = was.placement.place(picture.image, transform: lying(in: picture.frame)),
                let now = Self.look(below, cube, hdr: depth == .hdr), let then = Self.look(was.image, cube, hdr: depth == .hdr),
-               let following = FollowingKernel.apply(image, now: now, then: then) {
+               let following = FollowingKernel.apply(carried(image, from: was.placement), now: now, then: carried(then, from: was.placement)) {
                 return (following, "shown \(picture.number) following \(was.number)")
             }
         }
@@ -246,25 +279,83 @@ import Metal
         return (image, "shown alone")
     }
 
+    private static func depth(of document: CanvasDocument) -> Depth {
+        document.layers.contains { $0.asset?.isHDR == true } ? .hdr : document.layers.contains { $0.asset?.deep != nil } ? .sixteen : .eight
+    }
+
+    /// What was under each layer when the Core Graphics canvas last drew it, with a number for it.
+    private var unders: [UUID: (snapshot: ProjectSnapshot, number: Int)] = [:]
+    /// What `layer` shows on the Core Graphics canvas, which has pictures the GPU can't take: the picture made for what
+    /// `under` draws, or until that is there the one before, when only the settings have changed since. Nil when there is
+    /// none, or while something in progress shows under it (`under` is nil): then each color is graded alone.
+    func shown(_ layer: ImageLayer, _ adjustment: LayerAdjustment, over under: ProjectSnapshot?, session: EditorSession) -> (image: CGImage, frame: CGRect)? {
+        guard let document = session.document else { return nil }
+        let id = layer.id, settings = adjustment.cameraRaw, depth = Self.depth(of: document)
+        let edit = session.adjustmentEditingID == id && session.filterEdit?.kind == .cameraRaw ? session.filterEdit : nil
+        let isViewing = edit?.preview == true && edit?.showsCameraRawView == true
+        guard !settings.isIdentity || isViewing else { latest[id] = nil; return nil }
+        // Shown by the last frame already, for the very same document: the GPU's picture will do.
+        if under != nil, !isViewing, session.moviePreview == nil, let last = latest[id], last.settings == settings, stands(id, for: last),
+           document == drawn, let picture = pictures[id] {
+            return (picture.image, picture.frame)
+        }
+        if let under, unders[id]?.snapshot.shows(theSameAs: under) != true {
+            count += 1
+            unders[id] = (under, count)
+        }
+        let key = Key(under: [under == nil ? "transient" : "drawn \(unders[id]?.number ?? 0)"], images: KeptImages(), settings: settings,
+                      seed: adjustment.resolvedNoiseSeed, depth: depth, size: document.size, isRecolored: false)
+        latest[id] = key
+        if edit?.preview == false, !stands(id, for: key), let held, held.id == id, held.picture.key == key { pictures[id] = held.picture }
+        let base = layer.maskSourceID.flatMap { id in document.layers.first { $0.id == id } }.map { session.displayedTransform(for: $0) }
+        let preview = edit?.preview == true ? edit?.preparedPreview.map { ($0, CGRect(origin: edit!.transform.origin, size: edit!.transform.size)) } : nil
+        if let edit, let preview, under != nil, !isViewing, depth == .eight, !stands(id, for: key), edit.preparedIsGrade,
+           edit.preparedSettings?.cameraRaw.asLayer == settings {
+            adopt(preview.0, frame: preview.1, key: key, base: base, brightness: edit.previewBrightness, for: id)
+        }
+        if stands(id, for: key), !isViewing { return pictures[id].map { ($0.image, $0.frame) } }
+        if under != nil, depth != .eight || edit?.previewTask == nil {
+            make(id, key: key, base: base, isEditing: edit != nil, forGPU: false, session: session)
+        }
+        if let preview { return preview }
+        guard let picture = pictures[id], picture.key.under == key.under || picture.key.under == Self.anything else { return nil }
+        return (picture.image, picture.frame)
+    }
+
+    /// What the frames so far have asked for and shown. Put back after one the GPU couldn't draw, before the Core Graphics
+    /// canvas does: asked by both in turn, neither's pictures would ever be there.
+    struct State {
+        fileprivate let latest: [UUID: Key], steady: [UUID: (prints: [String], under: Under)], waiting: [UUID: Key], pictures: [UUID: Picture]
+    }
+    var state: State {
+        get { State(latest: latest, steady: steady, waiting: waiting, pictures: pictures) }
+        set { (latest, steady, waiting, pictures) = (newValue.latest, newValue.steady, newValue.waiting, newValue.pictures) }
+    }
+
     /// The layers the frame drew: what another one showed is kept while it's hidden, and let go once it's deleted.
     func endFrame(_ drawn: Set<UUID>, of document: CanvasDocument) {
         self.drawn = document
         guard !latest.isEmpty || !pictures.isEmpty else { return }
         latest = latest.filter { drawn.contains($0.key) }
         steady = steady.filter { drawn.contains($0.key) }
+        unders = unders.filter { drawn.contains($0.key) }
         guard pictures.keys.contains(where: { !drawn.contains($0) }) else { return }
         let kept = Set(document.layers.filter { $0.adjustment?.kind == .cameraRaw }.map(\.id))
         pictures = pictures.filter { kept.contains($0.key) }
         revisions = revisions.filter { kept.contains($0.key) }
     }
 
-    /// Lets go of every picture, and of those on their way.
+    /// Lets go of every picture, of those on their way, and of the document they were made for.
     func clear() {
         for picture in pictures.values { GPUCanvasRenderer.shared?.release(picture.image) }
         for one in making.values { one.task.cancel() }
-        pictures = [:]; latest = [:]; steady = [:]; waiting = [:]; making = [:]
+        pictures = [:]; latest = [:]; steady = [:]; unders = [:]; waiting = [:]; making = [:]
         last = nil
         without = nil
+        held = nil
+        preview = nil
+        drawn = nil
+        stopFollowing()
     }
 
     /// The panel opens on `id`.
@@ -291,6 +382,7 @@ import Metal
     private func stopFollowing() {
         while !looks.isEmpty { forget(at: looks.count - 1) }
         reduced = nil
+        straightened = nil
         editing = nil
     }
 
@@ -374,13 +466,13 @@ import Metal
     /// Shows `image` for a layer just added, until its own picture is there.
     func standIn(_ image: CGImage, for id: UUID, frame: CGRect) {
         count += 1
-        let key = Key(under: Self.anything, settings: CameraRawSettings(), seed: 0, depth: .eight, size: .zero, isRecolored: false)
+        let key = Key(under: Self.anything, images: KeptImages(), settings: CameraRawSettings(), seed: 0, depth: .eight, size: .zero, isRecolored: false)
         pictures[id] = Picture(number: count, key: key, isStandIn: true, image: image, frame: frame, cube: nil, base: nil, under: nil)
     }
 
     // MARK: Making them
 
-    private func make(_ id: UUID, key: Key, base transform: LayerTransform?, isEditing: Bool, session: EditorSession) {
+    private func make(_ id: UUID, key: Key, base transform: LayerTransform?, isEditing: Bool, forGPU: Bool = true, session: EditorSession) {
         guard waiting[id] != key, making[id]?.key != key else { return }
         waiting[id] = key
         // On the run loop, so it waits while a drag keeps the canvas busy; and a moment longer when what's under it has
@@ -393,19 +485,22 @@ import Metal
                 var layer = layer
                 if layer.id == self.without { layer.isVisible = false }
                 return layer
-            }) else { return }
+            }, onCanvas: true) else { return }
             // One the document has moved on from ends at its next step, and this one waits for it.
             self.making[id]?.task.cancel()
             self.count += 1
             let before = self.last, number = self.count
-            let task = Task { [weak self] in
+            let task = Task { [weak self, weak session] in
                 await before?.value
                 guard let self, !Task.isCancelled else { return }
                 // What the layers under it show already.
                 let standing = self.standing(but: id, sixteenBit: key.depth != .eight)
-                let work = Task.detached(priority: .userInitiated) { Self.picture(id, key, in: snapshot, made: standing) }
+                if isEditing, self.straightened?.serves(key) != true { self.straightened = nil }
+                let straightened = isEditing ? self.straightened : nil
+                let work = Task.detached(priority: .userInitiated) { Self.picture(id, key, in: snapshot, made: standing, straightened: straightened) }
                 let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-                if let image = result?.image, image.width * image.height > largeAbove, !Task.isCancelled {
+                if isEditing, !Task.isCancelled, session?.adjustmentEditingID == id, let result { self.straightened = result.straightened }
+                if forGPU, let image = result?.image, image.width * image.height > largeAbove, !Task.isCancelled {
                     await GPUCanvasRenderer.shared?.send(image, level: level)
                 }
                 self.finish(id, key: key, number: number, base: transform, result)
@@ -419,20 +514,25 @@ import Metal
         let image: CGImage
         let frame: CGRect
         let cube: Data?
+        let straightened: Straightened?
     }
 
-    nonisolated private static func picture(_ id: UUID, _ key: Key, in snapshot: ProjectSnapshot, made: [UUID: (image: CGImage, frame: CGRect)]) -> Result? {
-        guard !Task.isCancelled, let input = try? SnapshotCompositor.picture(under: id, in: snapshot, sixteenBit: key.depth != .eight, hdr: key.depth == .hdr, made: made),
+    nonisolated private static func picture(_ id: UUID, _ key: Key, in snapshot: ProjectSnapshot, made: [UUID: (image: CGImage, frame: CGRect)],
+                                            straightened: Straightened?) -> Result? {
+        guard !Task.isCancelled, let input = try? straightened?.input
+                ?? SnapshotCompositor.picture(under: id, in: snapshot, sixteenBit: key.depth != .eight, hdr: key.depth == .hdr, made: made),
               !Task.isCancelled else { return nil }
+        let straight = straightened ?? (key.settings.optics.lensCorrection == nil ? nil : Straightened(key: key, input: input))
         let settings = key.settings, sixteenBit = key.depth != .eight
         let brightness = CameraRawTables.brightness(of: input.image)
         let usesGPU = !sixteenBit && input.image.width * input.image.height >= MetalCameraRawLookup.minimumPixels
         defer { if usesGPU { MetalCameraRawLookup.shared?.discardBuffers() } }
         // At 8 bits the brightness is the one the filter measures; at more, it measures those pixels itself.
-        guard var image = try? settings.apply(input.image, seed: key.seed, brightness: sixteenBit ? nil : brightness, usesGPU: usesGPU, sixteenBit: sixteenBit)
+        guard var image = try? settings.apply(input.image, seed: key.seed, brightness: sixteenBit ? nil : brightness, usesGPU: usesGPU, sixteenBit: sixteenBit,
+                                               lensCache: straight?.lens)
         else { return nil }
         if key.depth == .sixteen, !key.isRecolored, let shown = try? DeepLayer.dithered(image) { image = shown }
-        return Result(image: image, frame: input.frame, cube: try? settings.perPixelCube(brightness: brightness))
+        return Result(image: image, frame: input.frame, cube: try? settings.perPixelCube(brightness: brightness), straightened: straight)
     }
 
     private func finish(_ id: UUID, key: Key, number: Int, base: LayerTransform?, _ result: Result?) {

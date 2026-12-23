@@ -351,6 +351,7 @@ import Testing
                     let options = CanvasSizeOptions(width: 100, height: 70, anchor: 4)
                     session.applyDocumentSize(try await CanvasResizer.shared.resize(try #require(session.projectSnapshot()), to: options), actionName: "Canvas Size")
                 }),
+                ("crop outward", { $0.selectTool(.crop); $0.cropRect = CGRect(x: -30, y: -20, width: 180, height: 130); await $0.commitCrop() }),
                 ("image", { session in
                     session.applyImageSize(try await ImageResizer.shared.resize(try #require(session.projectSnapshot()), to: ImageSizeOptions(width: 240, height: 180, resolution: 72)))
                 }),
@@ -476,19 +477,40 @@ import Testing
         #expect(copies.count == 2 && copies.allSatisfy { $0.adjustment?.cameraRawMask == source })
     }
 
-    /// Moved with its folder, a mask is redrawn where it now lies, and its gradient is left behind.
-    @Test func movedWithItsFolderItDropsTheSource() async throws {
-        let session = try await made(Self.gradients[1])
-        var folder = ImageLayer(name: "Folder", blankSize: try #require(session.document?.size))
-        folder.isGroup = true
-        session.document?.layers.insert(folder, at: 0)
-        for index in try #require(session.document?.layers.indices) where session.document?.layers[index].isGroup == false { session.document?.layers[index].parentID = folder.id }
-        #expect(try layer(session).adjustment?.cameraRawMask != nil)
-        session.selectLayers([folder.id], primary: folder.id)
-        session.nudgeLayer(dx: 10, dy: 5)
-        #expect(try layer(session).adjustment?.cameraRawMask == nil && (layer(session)).mask != nil)
-        session.undo()
-        #expect(try layer(session).adjustment?.cameraRawMask != nil)
+    /// Moved, sized or mirrored with its folder, a gradient goes along, drawn over all of the canvas as it shows meanwhile, and
+    /// is still one to drag. Turned aside, it's left behind and the mask redrawn where it lies.
+    @Test func movedWithItsFolderItGoesAlong() async throws {
+        for source in Self.gradients {
+            for move in ["nudge", "size", "flip", "turn"] {
+                let session = try await made(source), before = try layer(session)
+                var folder = ImageLayer(name: "Folder", blankSize: try #require(session.document?.size))
+                folder.isGroup = true
+                session.document?.layers.insert(folder, at: 0)
+                for index in try #require(session.document?.layers.indices) where session.document?.layers[index].isGroup == false { session.document?.layers[index].parentID = folder.id }
+                session.selectLayers([folder.id], primary: folder.id)
+                var shown: LayerMask?
+                if move == "nudge" { session.nudgeLayer(dx: 10, dy: 5) } else if move == "flip" { session.flipLayers(horizontally: true) } else {
+                    session.beginTransform()
+                    var draft = try #require(session.transformEdit?.draft)
+                    if move == "turn" { draft.rotation = 20 } else { draft.size.width *= 0.5; draft.size.height *= 0.5; draft.origin.x += 7 }
+                    session.previewTransform(draft)
+                    shown = session.displayedAdjustmentMask(for: try layer(session))
+                    session.commitTransform()
+                }
+                let after = try layer(session)
+                #expect(after.mask != before.mask || !after.maskTransform.samePlacement(as: before.maskTransform))
+                if move == "turn" {
+                    #expect(after.adjustment?.cameraRawMask == nil)
+                } else {
+                    #expect(after.adjustment?.cameraRawMask != nil && after.adjustment?.cameraRawMask != source, "\(source.kind), \(move)")
+                    let (worst, _) = try off(session)
+                    #expect(worst <= 1, "\(source.kind), \(move): \(worst)")
+                    if let shown, let mask = after.mask { #expect(try grays(shown) == grays(mask), "\(source.kind), \(move)") }
+                }
+                session.undo()
+                #expect(try layer(session).adjustment?.cameraRawMask == source && (layer(session)).mask == before.mask)
+            }
+        }
     }
 
     /// A layer without pixels of its own can't be moved or transformed, nor its mask, linked or not. Selected along with one

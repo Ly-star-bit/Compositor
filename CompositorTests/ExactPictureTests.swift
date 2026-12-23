@@ -31,8 +31,7 @@ struct ExactPictureTests {
         session.selectLayer(nil)
         let canvas = CanvasView(session: session)
         canvas.frame = CGRect(x: 0, y: 0, width: Self.width, height: Self.height)
-        let window = NSWindow(contentRect: canvas.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = canvas
+        let window = CanvasWindow(canvas)
         session.viewport.resize(to: canvas.bounds.size, backingScale: 1, documentSize: session.document?.size)
         session.zoom(to: 1)
         canvas.synchronizeDisplay()
@@ -54,6 +53,7 @@ struct ExactPictureTests {
         _ = canvas.gpuFrame(size: canvas.bounds.size)
         for _ in 0..<200 where !canvas.adjustmentsSettled { try await Task.sleep(for: .milliseconds(50)); _ = canvas.gpuFrame(size: canvas.bounds.size) }
         #expect(canvas.adjustmentsSettled)
+        #expect((canvas.window as? CanvasWindow)?.isFollowed == true, "the canvas took another screen's scale")
     }
 
     /// What the canvas should show: the layers as `drawLiveComposite` draws them, the lens layer among them.
@@ -74,34 +74,56 @@ struct ExactPictureTests {
 
     /// While a layer's pixels can't be read the picture can't be made, and the main thread goes on without it.
     @Test func theMainThreadIsFreeMeanwhile() async throws {
-        guard GPUCanvasRenderer.shared != nil else { return }
+        guard let renderer = GPUCanvasRenderer.shared else { return }
+        for _ in 0..<5 { if try await goesOnMeanwhile(renderer) { return } }
+        Issue.record("the canvases of other tests took the photo's texture each time")
+    }
+
+    /// False when the photo's texture went meanwhile: the renderer is every canvas's, and lets go of one after 90 frames
+    /// without it. The next frame would wait for the pixels itself, and all that runs beside this on the main thread with it.
+    private func goesOnMeanwhile(_ renderer: GPUCanvasRenderer) async throws -> Bool {
         let (canvas, window) = try canvas()
         defer { _ = window }
         try await settle(canvas)
         let held = try HeldImage(try picture(3, 5, 10))
+        defer { held.letGo() }
         canvas.session.document?.layers[0].asset = ImportedImage(image: held.image, thumbnail: held.image, name: "Photo")
         // The frame reads the pixels, and keeps them; from then on only the exact picture does.
         held.letGo()
         _ = try frame(canvas)
         held.holdAgain()
-        // Let go by itself in the end, for a main thread that does wait to come back and say so.
-        let release = Task.detached { try await Task.sleep(for: .seconds(100)); held.letGo() }
-        let start = ContinuousClock.now
-        try await Task.sleep(for: .milliseconds(600))
-        _ = canvas.gpuFrame(size: canvas.bounds.size)
-        #expect(ContinuousClock.now - start < .seconds(90), "the main thread waited for the picture")
+        /// Waits with the texture in use; false when it's gone.
+        func wait(_ time: Duration, until ready: () -> Bool = { false }) async throws -> Bool {
+            let end = ContinuousClock.now + time
+            while ContinuousClock.now < end, !ready() {
+                try await Task.sleep(for: .milliseconds(5))
+                guard renderer.holds(held.image, level: 0) else { return false }
+                _ = renderer.image(held.image)
+            }
+            return true
+        }
+        func draw() {
+            // Let go by itself in the end, for a main thread that does wait to come back and say so.
+            let release = Task.detached { try await Task.sleep(for: .seconds(10)); held.letGo() }, start = ContinuousClock.now
+            _ = canvas.gpuFrame(size: canvas.bounds.size)
+            release.cancel()
+            #expect(ContinuousClock.now - start < .seconds(9), "the main thread waited for the picture")
+        }
+        guard try await wait(.seconds(60), until: { held.isAwaited }) else { return false }
+        #expect(held.isAwaited, "it is being made")
+        draw()
         #expect(!canvas.adjustmentsSettled, "still being made")
         // Changed and changed back while it is made: what is shown in the end is what the document is then.
         canvas.session.document?.layers[1].opacity = 0.4
-        _ = canvas.gpuFrame(size: canvas.bounds.size)
-        try await Task.sleep(for: .milliseconds(300))
+        draw()
+        guard try await wait(.milliseconds(300)) else { return false }
         canvas.session.document?.layers[1].opacity = 0.7
-        _ = canvas.gpuFrame(size: canvas.bounds.size)
-        try await Task.sleep(for: .milliseconds(300))
+        draw()
+        guard try await wait(.milliseconds(300)) else { return false }
         held.letGo()
-        release.cancel()
         try await settle(canvas)
         #expect(worst(try frame(canvas), try expected(canvas.session)) <= 1)
+        return true
     }
 
     /// Whatever is only being shown is in it: a blend mode tried, layers held back, a move not yet committed.

@@ -303,6 +303,37 @@ nonisolated struct CameraRawGradeWheel: Codable, Equatable, Sendable {
 }
 
 nonisolated extension CameraRawSettings {
+    /// Whether the curve turns too sharply for a composed table: somewhere between the colors `stages`, which run before
+    /// it, make of two neighboring grays of the table's grid, it is over a level from the straight line a lookup draws
+    /// there. Points of it close together do that, and a black or white point moved in, whose corner is always sharp.
+    func curveOutgrowsTable(after stages: [CameraRawStage]) -> Bool {
+        let curve = curve.normalized
+        guard curve.adjusts else { return false }
+        if curve.movesEnds { return true }
+        let tone = curve.toneTable(), channels = [curve.red, curve.green, curve.blue]
+        let grays = (0..<CameraRawTables.grid).map { index -> [Double] in
+            var color = [Double](repeating: Double(index) / Double(CameraRawTables.grid - 1), count: 3)
+            for var stage in stages { camera_raw_stage_color(&stage, Int32(CameraRawTables.size), &color) }
+            return color
+        }
+        func looked(_ table: [Float], _ value: Double) -> Double {
+            let at = min(1, max(0, value)) * 255, low = min(254, Int(at))
+            return Double(table[low]) + Double(table[low + 1] - table[low]) * (at - Double(low))
+        }
+        for (channel, points) in channels.enumerated() {
+            let own = CameraRawCurveSettings.isLinear(points) ? nil : curve.channelTable(points)
+            func curved(_ value: Double) -> Double { let toned = looked(tone, value); return own.map { looked($0, toned) } ?? toned }
+            for (from, to) in zip(grays, grays.dropFirst()) {
+                let low = from[channel], high = to[channel], start = curved(low), end = curved(high)
+                for part in 1..<8 {
+                    let share = Double(part) / 8
+                    if abs(curved(low + (high - low) * share) - (start + (end - start) * share)) > 1 / 255 { return true }
+                }
+            }
+        }
+        return false
+    }
+
     /// Curve, Color Mixer and Color Grading run over a composed table (or no change, when there's none yet), so they
     /// cost a pixel nothing more than the lookup it makes already.
     func foldingColor(into composed: [Float]?) -> [Float]? {
@@ -320,9 +351,10 @@ nonisolated extension CameraRawSettings {
         return table
     }
 
-    /// Runs Curve, then Color Mixer, then Color Grading. `visualize` dims pixels outside that point color.
-    func applyCurveColor(_ pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, stride: Int, visualize: Int,
-                         sixteenBit: Bool = false) {
+    /// Runs `composed`, the grade before them, then Curve, then Color Mixer, then Color Grading. `visualize` dims pixels
+    /// outside that point color.
+    func applyCurveColor(_ pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, stride: Int, after composed: [Float]?,
+                         visualize: Int, sixteenBit: Bool = false) {
         let curve = curve.normalized
         let mixer = mixer.normalized
         let grading = grading.normalized
@@ -351,7 +383,7 @@ nonisolated extension CameraRawSettings {
                                                                   curve.refineSaturation / 100, mixerP.baseAddress,
                                                                   Int32(mixer.points.count), pointP.baseAddress,
                                                                   gradeP.baseAddress, grading.blending / 100, grading.balance / 100, Int32(visualize),
-                                                                  mixerTable, gradeTable, Int32(CameraRawTables.grid))
+                                                                  composed, mixerTable, gradeTable, Int32(CameraRawTables.grid))
                                 }
                             }
                         }

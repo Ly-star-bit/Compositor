@@ -189,7 +189,7 @@ final class ProjectWorkspace {
     /// Readies the project on screen for quitting or closing, rather than refusing over what's in progress. Edits on
     /// the canvas (a gradient waiting for Apply, pixels being moved) are applied, as switching tools does; an open dialog
     /// (a filter, Levels, Hue/Saturation, the color picker…) is cancelled, as its Cancel button would, so nothing is
-    /// applied that wasn't OK'd.
+    /// applied that wasn't OK'd. A layer's Camera Raw panel with changes in it was asked about before (`confirmQuit`).
     func settlePendingEdits() async {
         let session = current.session
         current.controller.cancelGridSettings()
@@ -206,10 +206,16 @@ final class ProjectWorkspace {
     }
     func confirmQuit() async -> Bool {
         guard !isManaging, finishTextEditing() else { return false }
+        let asked = current.session.holdsCameraRawWork ? current : nil
+        if let asked {
+            isManaging = true; defer { isManaging = false }
+            asked.controller.window = window
+            guard await asked.controller.confirmQuit() else { return false }
+        }
         await settlePendingEdits()
         guard canSwitch else { NSSound.beep(); return false }
         isManaging = true; defer { isManaging = false }
-        for tab in quitOrder {
+        for tab in quitOrder where tab !== asked {
             selectedID = tab.id; tab.controller.window = window
             guard await tab.controller.confirmQuit() else { return false }
         }

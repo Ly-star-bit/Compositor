@@ -101,10 +101,18 @@ nonisolated extension CameraRawSettings {
             let x = corner.map { $0 + (point.x - $0) * share } ?? point.x, from = corner ?? point.x
             return CurvePoint(x: x, y: min(1, max(0, from + (point.y - from) * share)))
         }
-        // Ends stay clear of their neighbors.
-        result[0].x = min(result[0].x, max(points[0].x, points[1].x - 0.02))
+        // Ends stay clear of their neighbors. With nothing between them they are each other's, and meet where their ways do.
         let last = result.count - 1
-        result[last].x = max(result[last].x, min(points[last].x, points[last - 1].x + 0.02))
+        if last == 1 {
+            let clear = min(0.02, points[1].x - points[0].x), moved = result[0].x + 1 - result[1].x
+            if moved > 1 - clear {
+                result[0].x *= (1 - clear) / moved
+                result[1].x = result[0].x + clear
+            }
+        } else {
+            result[0].x = min(result[0].x, max(points[0].x, points[1].x - 0.02))
+            result[last].x = max(result[last].x, min(points[last].x, points[last - 1].x + 0.02))
+        }
         if rises { for index in 1...last { result[index].y = max(result[index].y, result[index - 1].y) } }
         return result
     }

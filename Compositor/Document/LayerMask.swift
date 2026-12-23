@@ -430,6 +430,14 @@ extension EditorSession {
 extension ImageLayer {
     /// Where the mask's pixels sit on the document: its own placement, else the layer's.
     var maskTransform: LayerTransform { mask?.placement ?? transform }
+
+    /// Puts the layer at `place` without its mask, which stays where it lies on the document, linked or not.
+    mutating func place(at place: LayerTransform) {
+        let old = maskTransform
+        transform = place
+        guard let image = mask?.asset.image, image.width > 1 || image.height > 1 else { return }
+        mask?.placement = old.samePlacement(as: place) ? nil : old
+    }
 }
 
 extension BrushStroke {

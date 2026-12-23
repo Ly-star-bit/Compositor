@@ -5,9 +5,9 @@ import Testing
 
 @MainActor
 struct KeyboardShortcutTests {
-    /// Settings kept in a throwaway defaults suite, so a test never touches the person's real shortcuts.
+    /// Settings kept in memory alone, so a test never touches the person's real shortcuts.
     private func defaults(saving saved: [String: ShortcutChord] = [:]) throws -> UserDefaults {
-        let defaults = try #require(UserDefaults(suiteName: "KeyboardShortcutTests-\(UUID().uuidString)"))
+        let defaults = HeldDefaults()
         if !saved.isEmpty { defaults.set(try JSONEncoder().encode(saved), forKey: "keyboardShortcuts.v1") }
         return defaults
     }

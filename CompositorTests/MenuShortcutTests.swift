@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct MenuShortcutTests {
     private func settings(saving saved: [String: ShortcutChord] = [:]) throws -> ShortcutSettings {
-        let defaults = try #require(UserDefaults(suiteName: "MenuShortcutTests-\(UUID().uuidString)"))
+        let defaults = HeldDefaults()
         if !saved.isEmpty { defaults.set(try JSONEncoder().encode(saved), forKey: "keyboardShortcuts.v1") }
         return ShortcutSettings(defaults: defaults)
     }

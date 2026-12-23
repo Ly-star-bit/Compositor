@@ -185,7 +185,10 @@ extension EditorSession {
     func drawLiveComposite(_ document: CanvasDocument, in context: CGContext, onSurface: Bool = false, sixteenBit: Bool = false,
                            hdr: Bool = false, previews: Bool = false, made: @escaping (UUID) -> (image: CGImage, frame: CGRect)? = { _ in nil }) {
         if !onSurface, document.layers.contains(where: { $0.adjustment != nil }) {
-            AdjustmentSurface.draw(in: context, sixteenBit: sixteenBit, hdr: hdr) {
+            // Part of the picture is drawn with as much round it as its adjustments read.
+            let page = CGRect(origin: .zero, size: document.size)
+            let reach = context.boundingBoxOfClipPath.integral.contains(page) ? 0 : min(document.samplingReach, CanvasDocument.partReach)
+            AdjustmentSurface.draw(in: context, padding: reach, within: page, sixteenBit: sixteenBit, hdr: hdr) {
                 self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr, previews: previews, made: made)
             }
             return
@@ -266,6 +269,18 @@ extension EditorSession {
     }
 }
 
+extension CanvasDocument {
+    /// How far round a pixel the adjustment layers that show read for it. Each reads what the ones under it have made, so
+    /// their reaches add up. A Camera Raw layer goes by the whole picture, and isn't worked out from a part of it.
+    var samplingReach: CGFloat {
+        let visible = effectiveVisibleIDs
+        return layers.filter { visible.contains($0.id) }.compactMap(\.drawnAdjustment).reduce(0) {
+            $0 + ($1.kind == .cameraRaw ? 0 : $1.samplingMargin)
+        }
+    }
+    /// The farthest a part of the picture is drawn past its edges: with more to read, the whole costs little more.
+    static let partReach: CGFloat = 128
+}
 
 extension EditorSession {
     func canToggleClippingMask(_ id: UUID) -> Bool {

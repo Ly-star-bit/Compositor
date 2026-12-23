@@ -48,6 +48,9 @@ nonisolated final class LiveMaskRenderer {
     var drawPicture: (UUID, CGContext) -> Bool = { _, _ in false }
     /// A Camera Raw layer's result worked out already, and where it lies in `bounds`' space.
     var made: (UUID) -> (image: CGImage, frame: CGRect)? = { _ in nil }
+    /// Whether a Camera Raw layer without such a result is worked out from the whole of what it goes by. Off, as on screen,
+    /// where that is on its way and a frame can't wait for it, only what each color becomes shows.
+    var gradesWhole = true
     /// `bounds` in the surfaces' pixels, and whether a surface that size is allowed.
     private var pixelSize: (width: Int, height: Int)? { pixelSize(of: bounds) }
     private func pixelSize(of bounds: CGRect) -> (width: Int, height: Int)? {
@@ -132,7 +135,10 @@ nonisolated final class LiveMaskRenderer {
                   let alpha = try? BrushRaster.context(width: w, height: h, mask: true) else { return }
             let rect = CGRect(x: 0, y: 0, width: w, height: h)
             BrushRaster.draw(original, in: rect, mask: false, context: base)
-            BrushRaster.draw(adjusted, in: rect, mask: false, context: top)
+            // Where a lens profile leaves next to nothing of a pixel, 8 bits would leave nothing of its color: 16-bit colors
+            // come out of their coverage first, as on the canvas.
+            let opaque = deep && settings.cameraRaw.optics.movesPixels ? try? Coverage.opaque(adjusted) : nil
+            BrushRaster.draw(opaque ?? adjusted, in: rect, mask: false, context: top)
             let pixels = base.data!.assumingMemoryBound(to: UInt8.self)
             let coverage = alpha.data!.assumingMemoryBound(to: UInt8.self)
             layer_extract_alpha(pixels, base.bytesPerRow, coverage, alpha.bytesPerRow, w, h)
@@ -183,7 +189,7 @@ nonisolated final class LiveMaskRenderer {
         } else {
             let input = try coverage.map { try $0.restored(to: original) } ?? original
             // Part of the picture can't say how bright the whole is, nor where its edges are: only what each color becomes.
-            let settings = isWhole ? settings : settings.onPartOfAPicture
+            let settings = isWhole && gradesWhole ? settings : settings.onPartOfAPicture
             result = try deep ? settings.applySixteenBit(input, scale: adjustmentScale) : settings.apply(input, scale: adjustmentScale)
         }
         guard coverage != nil else { return result }
@@ -231,6 +237,13 @@ nonisolated final class LiveMaskRenderer {
             } else {
                 deep_restore_alpha(data.assumingMemoryBound(to: UInt16.self), context.bytesPerRow, sixteen, w, h)
             }
+        }
+        /// `image`'s colors, copied, without theirs.
+        static func opaque(_ image: CGImage) throws -> CGImage {
+            let context = DeepLayer.isHDR(image) ? try DeepLayer.hdr(image) : try DeepLayer.canonical(image)
+            _ = try Coverage(takenFrom: context)
+            guard let result = context.makeImage() else { throw ExportError.render }
+            return result
         }
         /// `image`, copied, with it back on.
         func restored(to image: CGImage) throws -> CGImage {
@@ -316,11 +329,14 @@ nonisolated final class LiveMaskRenderer {
             }
         }
     }
-    /// `base` with `children` clipped to it, and where it lies: `bounds`, or with a Camera Raw layer among them all of the
-    /// base, past the edges of `bounds` too. `bare`: keeping the coverage a Camera Raw layer over them works on.
+    /// `base` with `children` clipped to it, and where it lies: `bounds`, or with a Camera Raw layer among them to be worked
+    /// out all of the base, past the edges of `bounds` too. `bare`: keeping the coverage a Camera Raw layer over them works on.
     private func stack(_ base: UUID, _ children: ArraySlice<UUID>, bare: Bool = false) throws -> (CGContext, CGRect) {
         let grades = bare || children.contains { adjustment($0)?.kind == .cameraRaw }
-        let bounds = grades ? frame(base) ?? bounds : bounds
+        let isWhole = bare || gradesWhole && children.contains {
+            adjustment($0).map { $0.kind == .cameraRaw && !$0.cameraRaw.isIdentity } == true && made($0) == nil
+        }
+        let bounds = isWhole ? frame(base) ?? bounds : bounds
         guard let (w, h) = pixelSize(of: bounds) else { throw ExportError.render }
         func empty() throws -> CGContext {
             let surface = try surface(w, h)

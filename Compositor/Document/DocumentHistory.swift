@@ -131,7 +131,7 @@ final class DocumentHistory {
     }
 
     /// A liquify layer's grids of moves: the brush's, and what is drawn from it and the face and body warps.
-    private static func fields(of layer: ImageLayer) -> [LiquifyField] {
+    private nonisolated static func fields(of layer: ImageLayer) -> [LiquifyField] {
         [layer.adjustment?.liquifySettings?.brush, layer.adjustment?.liquifySettings?.drawn].compactMap { $0 }
     }
 

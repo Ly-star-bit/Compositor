@@ -5,8 +5,9 @@ import AppKit
 /// is drawn from that. The photo under it is never touched.
 extension EditorSession {
     /// The picture under `id`, as the canvas shows it: the layers below, the folders and live masks they're drawn
-    /// through, and nothing else.
-    private func snapshot(under id: UUID) -> ProjectSnapshot? {
+    /// through, and nothing else. `onCanvas`: with what only the canvas shows (see `shownSnapshot`). `hidden`: a layer to
+    /// leave out.
+    func snapshot(under id: UUID, onCanvas: Bool = false, without hidden: UUID? = nil) -> ProjectSnapshot? {
         guard let document else { return nil }
         let entries = LayerHierarchy.entries(document.layers.map(\.hierarchyRecord))
         var kept = Set(entries.prefix { $0.layer.id != id }.map(\.layer.id))
@@ -18,7 +19,8 @@ extension EditorSession {
             if let next = document.layers.first(where: { $0.id == source })?.maskSourceID { sources.append(next) }
         }
         kept.remove(id)
-        return shownSnapshot(of: document.layers.filter { kept.contains($0.id) })
+        if let hidden { kept.remove(hidden) }
+        return shownSnapshot(of: document.layers.filter { kept.contains($0.id) }, onCanvas: onCanvas)
     }
 
     /// Liquify's brush down on the active liquify layer.
@@ -57,6 +59,8 @@ extension EditorSession {
                 && session.field === settings.brush && session.warps == (settings.face, settings.body)
                 && session.under?.shows(theSameAs: under) == true ? session : nil
         }
+        // Nor are the Camera Raw layers under it graded again, which took most of a second: the canvas has their pictures.
+        let graded = cameraRawPictures.nearest(under.manifest.layers, in: document)
         do {
             let picture: CGImage
             if let continuing {
@@ -66,7 +70,7 @@ extension EditorSession {
                 warps.setBrush(nil)
                 warps.placement = warps.placement(transform)
                 adjustment.liquifySettings = warps
-                picture = try adjustment.liquify(try SnapshotCompositor.composite(under), region: nil, document: size)
+                picture = try adjustment.liquify(try SnapshotCompositor.composite(under, made: graded.made), region: nil, document: size)
             }
             var layer = active
             layer.transform = transform
@@ -92,7 +96,8 @@ extension EditorSession {
                                              warp: stroke.gpu, layerImage: nil)
                 session.field = settings.brush
                 session.warps = (settings.face, settings.body)
-                session.under = under
+                // One started from settings that have changed since is for this stroke alone.
+                session.under = graded.isExact ? under : nil
                 liquifySession = session
                 if mask != nil { session.refreshOverlays(mesh: showsLiquifyMesh) }
             }
@@ -123,9 +128,10 @@ extension EditorSession {
         settings.placement = settings.placement(transform)
         settings.takeBrushMoves(moves, region: region, canvas: size)
         settings.placement = nil
+        settings.succeed(adjustment.liquifySettings)
         adjustment.liquifySettings = settings
         beginEdit(warp.mode == .liquify && warp.liquify != .push ? warp.liquify.rawValue : warp.mode.rawValue)
-        self.document?.layers[index].transform = transform
+        self.document?.layers[index].place(at: transform)
         updateAdjustment(warp.layer.id, value: adjustment)
         endEdit()
         session.field = settings.brush

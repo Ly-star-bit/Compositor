@@ -1,23 +1,42 @@
+import Compression
 import CoreGraphics
 import Foundation
+import Synchronization
 
 /// A grid of moves over a liquify layer's box: for each cell, where the pixels there come from, less where they are, in
 /// cells. Never changed once made, so layers, undo steps and snapshots share one, and it is told apart from any other by
-/// which one it is.
-nonisolated final class LiquifyField: Sendable, CustomStringConvertible {
+/// which one it is. Of those made one from another by strokes only one is held whole, the one read last; the others hold
+/// where they differ, so an undo step costs what its stroke changed.
+nonisolated final class LiquifyField: @unchecked Sendable, CustomStringConvertible {
+    private enum Moves {
+        case whole([Float])
+        /// As `other`, but for these moves in these columns and rows.
+        case part([Float], columns: Range<Int>, rows: Range<Int>, of: LiquifyField)
+    }
+    /// Over every field's `moves`: reading one can change which of those it hangs together with is whole.
+    private static let lock = NSLock()
+
     let id = UUID()
     let columns: Int
     let rows: Int
-    /// Two floats a cell, row by row from the top.
-    let values: [Float]
+    private var moves: Moves
     /// The longest move, in cells.
     let reach: Float
+
+    /// Two floats a cell, row by row from the top.
+    var values: [Float] {
+        Self.lock.withLock {
+            becomeWhole()
+            guard case .whole(let values) = moves else { return [] }
+            return values
+        }
+    }
 
     init(columns: Int, rows: Int, values: [Float]) {
         precondition(columns > 0 && rows > 0 && values.count == columns * rows * 2)
         self.columns = columns
         self.rows = rows
-        self.values = values
+        moves = .whole(values)
         var longest: Float = 0
         values.withUnsafeBufferPointer { values in
             var index = 0
@@ -32,17 +51,112 @@ nonisolated final class LiquifyField: Sendable, CustomStringConvertible {
     /// Adjustments are told apart by their description where the canvas keeps what it made of one.
     var description: String { "field \(id)" }
     var isStill: Bool { reach == 0 }
-    var bytes: Int { values.count * MemoryLayout<Float>.stride }
+    /// What it holds itself.
+    var bytes: Int {
+        Self.lock.withLock {
+            switch moves { case .whole(let values), .part(let values, _, _, _): values.count * MemoryLayout<Float>.stride }
+        }
+    }
+
+    /// Once `next` has been made from this one: holds only where it differs from it, when that's a small part.
+    func keepDifference(from next: LiquifyField) {
+        guard next !== self, next.columns == columns, next.rows == rows else { return }
+        Self.lock.withLock {
+            becomeWhole()
+            next.becomeWhole()
+            // Hanging together already, this one isn't whole any more.
+            guard case .whole(let ours) = moves, case .whole(let theirs) = next.moves else { return }
+            let width = columns * 2
+            var changed = (left: width, right: 0, top: rows, bottom: 0)
+            ours.withUnsafeBufferPointer { ours in
+                theirs.withUnsafeBufferPointer { theirs in
+                    for row in 0..<rows {
+                        let a = ours.baseAddress! + row * width, b = theirs.baseAddress! + row * width
+                        guard memcmp(a, b, width * MemoryLayout<Float>.stride) != 0 else { continue }
+                        var left = 0, right = width
+                        while a[left].bitPattern == b[left].bitPattern { left += 1 }
+                        while a[right - 1].bitPattern == b[right - 1].bitPattern { right -= 1 }
+                        changed = (min(changed.left, left), max(changed.right, right), min(changed.top, row), row + 1)
+                    }
+                }
+            }
+            let across = changed.left / 2..<max(changed.left / 2, (changed.right + 1) / 2), down = changed.top..<max(changed.top, changed.bottom)
+            guard across.count * down.count * 2 < columns * rows else { return }
+            moves = .part(down.flatMap { ours[($0 * columns + across.lowerBound) * 2..<($0 * columns + across.upperBound) * 2] },
+                          columns: across, rows: down, of: next)
+        }
+    }
+
+    /// Makes this the whole one of those it hangs together with, each on the way to the one that was holding what differs.
+    private func becomeWhole() {
+        var path: [LiquifyField] = [], whole = self
+        while case .part(_, _, _, let other) = whole.moves {
+            path.append(whole)
+            whole = other
+        }
+        for field in path.reversed() {
+            guard case .whole(var values) = whole.moves, case .part(var part, let columns, let rows, _) = field.moves else { return }
+            // Let go of, so that it's changed in place.
+            whole.moves = .whole([])
+            field.moves = .whole([])
+            let width = columns.count * 2
+            values.withUnsafeMutableBufferPointer { values in
+                part.withUnsafeMutableBufferPointer { part in
+                    for (index, row) in rows.enumerated() {
+                        for x in 0..<width { swap(&values[(row * self.columns + columns.lowerBound) * 2 + x], &part[index * width + x]) }
+                    }
+                }
+            }
+            whole.moves = .part(part, columns: columns, rows: rows, of: field)
+            field.moves = .whole(values)
+            whole = field
+        }
+    }
 
     private static let magic = Data("CWF1".utf8)
 
+    /// The field's file, kept once made: most saves follow a change to something else. It goes when the field does.
+    private let packed = Mutex<Data?>(nil)
+    /// What all fields' files kept take up, and the most they may, as with the layers' images (`ProjectStore`).
+    private static let packedBytes = Mutex(0)
+    private static let packedLimit = Int(ProcessInfo.processInfo.physicalMemory / 64)
+
+    deinit {
+        if let kept = packed.withLock({ $0 }) { Self.packedBytes.withLock { $0 -= kept.count } }
+        // Those nothing else holds go one after another. Each let go of by the one before it, a long history of strokes
+        // would run out of stack.
+        var next = other
+        moves = .whole([])
+        while isKnownUniquelyReferenced(&next) {
+            let after = next?.other
+            next?.moves = .whole([])
+            next = after
+        }
+    }
+
+    /// The one it holds what differs from.
+    private var other: LiquifyField? {
+        guard case .part(_, _, _, let other) = moves else { return nil }
+        return other
+    }
+
     /// The field as a project keeps it: "CWF1", its columns and rows, and the floats, compressed (most are zero).
     func fileData() throws -> Data {
-        var data = Self.magic
-        for size in [UInt32(columns), UInt32(rows)] { withUnsafeBytes(of: size.littleEndian) { data.append(contentsOf: $0) } }
-        let floats = values.withUnsafeBufferPointer { Data(buffer: $0) }
-        data.append(try (floats as NSData).compressed(using: .zlib) as Data)
-        return data
+        try packed.withLock { kept in
+            if let kept { return kept }
+            var data = Self.magic
+            for size in [UInt32(columns), UInt32(rows)] { withUnsafeBytes(of: size.littleEndian) { data.append(contentsOf: $0) } }
+            let floats = values.withUnsafeBufferPointer { Data(buffer: $0) }
+            data.append(try (floats as NSData).compressed(using: .zlib) as Data)
+            let size = data.count
+            let fits = Self.packedBytes.withLock { bytes in
+                guard bytes + size <= Self.packedLimit else { return false }
+                bytes += size
+                return true
+            }
+            if fits { kept = data }
+            return data
+        }
     }
 
     static func read(_ data: Data) throws -> LiquifyField {
@@ -55,9 +169,17 @@ nonisolated final class LiquifyField: Sendable, CustomStringConvertible {
         guard (1...LiquifyLayerSettings.maxSide).contains(columns), (1...LiquifyLayerSettings.maxSide).contains(rows) else {
             throw ProjectError.invalid
         }
-        let floats = try (data.subdata(in: 12..<data.count) as NSData).decompressed(using: .zlib) as Data
-        guard floats.count == columns * rows * 2 * MemoryLayout<Float>.stride else { throw ProjectError.invalid }
-        let values = floats.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        // Unpacked into room for one float more than that takes, so however much a stream holds, it stops there.
+        let count = columns * rows * 2, size = count * MemoryLayout<Float>.stride
+        let values = try [Float](unsafeUninitializedCapacity: count + 1) { values, filled in
+            let unpacked = data.withUnsafeBytes { bytes in
+                let stream = bytes.bindMemory(to: UInt8.self)
+                return compression_decode_buffer(UnsafeMutableRawPointer(values.baseAddress!).assumingMemoryBound(to: UInt8.self),
+                                                 size + MemoryLayout<Float>.stride, stream.baseAddress! + 12, stream.count - 12, nil, COMPRESSION_ZLIB)
+            }
+            guard unpacked == size else { throw ProjectError.invalid }
+            filled = count
+        }
         guard values.allSatisfy({ $0.isFinite && abs($0) <= 100_000 }) else { throw ProjectError.invalid }
         return LiquifyField(columns: columns, rows: rows, values: values)
     }
@@ -73,6 +195,16 @@ nonisolated struct FaceWarp: Codable, Equatable, Sendable {
         var settings = FaceLiquifySettings()
         settings.faces = adjustments
         return FaceLiquify.primitives(settings, faces: faces)
+    }
+
+    /// The same on another grid. Turned or mirrored on it, a face can have its eyes the other way round, and each eye's own
+    /// sliders stay on that eye.
+    func mapped(_ map: (CGPoint) -> CGPoint) -> FaceWarp {
+        var result = FaceWarp(faces: faces.map { $0.mapped(map) }, adjustments: adjustments)
+        for index in adjustments.indices where index < faces.count && faces[index].isLeftEyeFirst != result.faces[index].isLeftEyeFirst {
+            (result.adjustments[index].leftEye, result.adjustments[index].rightEye) = (adjustments[index].rightEye, adjustments[index].leftEye)
+        }
+        return result
     }
 
     var isValid: Bool {
@@ -137,8 +269,8 @@ nonisolated struct LiquifyLayerSettings: Codable, Equatable, Sendable {
         fieldFile = try values.decodeIfPresent(String.self, forKey: .fieldFile)
         face = try values.decodeIfPresent(FaceWarp.self, forKey: .face)
         body = try values.decodeIfPresent(BodyWarp.self, forKey: .body)
-        // Sizes and points are checked before anything is made from them (`isValid`).
-        if isValid { rebuild() }
+        // What is drawn isn't made here: sizes and points are checked first (`isValid`), and a project's fields counted
+        // (`cells`). `setBrush` makes it, with the brush's moves or without any.
     }
 
     static func == (a: Self, b: Self) -> Bool {
@@ -155,10 +287,21 @@ nonisolated struct LiquifyLayerSettings: Codable, Equatable, Sendable {
             && (brush.map { $0.columns == columns && $0.rows == rows } ?? true)
     }
 
+    /// The cells kept in memory for it: the brush's moves, and those with a face's or body's over them.
+    var cells: Int { ((brush != nil || fieldFile != nil ? 1 : 0) + (face != nil || body != nil ? 1 : 0)) * columns * rows }
+
     mutating func setBrush(_ field: LiquifyField?) {
         precondition(field.map { $0.columns == columns && $0.rows == rows } ?? true)
         brush = field.flatMap { $0.isStill ? nil : $0 }
+        if brush == nil { fieldFile = nil }
         rebuild()
+    }
+
+    /// Undo keeps of `old`, which these settings were made from, only where its fields differ.
+    func succeed(_ old: LiquifyLayerSettings?) {
+        guard let old else { return }
+        if let now = brush { old.brush?.keepDifference(from: now) }
+        if let now = drawn, old.drawn !== old.brush { old.drawn?.keepDifference(from: now) }
     }
 
     mutating func setFace(_ value: FaceWarp?) {
@@ -229,10 +372,7 @@ nonisolated struct LiquifyLayerSettings: Codable, Equatable, Sendable {
         let new = result.placed(over: canvas), toNew = new.inverted(), toOld = old.inverted()
         // A point of the old grid in the new one.
         func moved(_ point: CGPoint) -> CGPoint { forward(point.applying(old)).applying(toNew) }
-        if var face {
-            face.faces = face.faces.map { $0.mapped(moved) }
-            result.face = face
-        }
+        result.face = face?.mapped(moved)
         if var body {
             body.bodies = body.bodies.map { $0.mapped(moved) }
             result.body = body
@@ -259,6 +399,86 @@ nonisolated struct LiquifyLayerSettings: Codable, Equatable, Sendable {
         }
         result.rebuild()
         return result
+    }
+
+    /// The same warp for a layer at `place` when more than the canvas of size `old` is to show: `room`, in that one's
+    /// coordinates, or all there is around it. Where the canvas ended at the field's edge, the field goes on past it, with the
+    /// faces' and bodies' pushes as they are and the brush's moves fading out. The cells it has keep their moves, held to the
+    /// picture they were drawn from. Nil when there's nothing to add.
+    func extended(at place: LayerTransform, into room: CGRect? = nil, from old: CGSize) -> (settings: LiquifyLayerSettings, place: LayerTransform)? {
+        guard drawn != nil else { return nil }
+        let cells = placement(place), toCells = cells.inverted(), page = CGRect(origin: .zero, size: old)
+        let was = page.applying(toCells), now = (room ?? page.insetBy(dx: -300_000, dy: -300_000)).applying(toCells)
+        let pushes = (face?.primitives ?? []) + (body?.primitives ?? []), pushed = pushes.isEmpty ? .null : FaceLiquify.reach(of: pushes)
+        let columns = columns, rows = rows, width = CGFloat(columns), height = CGFloat(rows)
+        var moves = brush?.values ?? []
+        /// How far the brush's moves along an edge take to fade: far enough that they don't fold over.
+        func fade(_ edge: some Sequence<Int>) -> Int {
+            guard !moves.isEmpty else { return 0 }
+            return Int((3 * edge.reduce(Float(0)) { max($0, hypotf(moves[$1 * 2], moves[$1 * 2 + 1])) }).rounded(.up))
+        }
+        /// The cells to add at an edge the old canvas didn't go past: `need` to the end of the room, or fewer when less moves there.
+        func added(_ inside: CGFloat, need: CGFloat, fade: Int, reach: CGFloat, side: Int) -> Int {
+            guard inside >= -0.001, need > 0.001 else { return 0 }
+            return min(Int((need - 0.001).rounded(.up)), max(fade, reach.isFinite ? Int(reach.rounded(.up)) : 0), (Self.maxSide - side) / 2)
+        }
+        let fades = (left: fade((0..<rows).lazy.map { $0 * columns }), top: fade(0..<columns),
+                     right: fade((0..<rows).lazy.map { $0 * columns + columns - 1 }), bottom: fade((rows - 1) * columns..<rows * columns))
+        let left = added(was.minX, need: -now.minX, fade: fades.left, reach: -pushed.minX, side: columns)
+        let top = added(was.minY, need: -now.minY, fade: fades.top, reach: -pushed.minY, side: rows)
+        let right = added(width - was.maxX, need: now.maxX - width, fade: fades.right, reach: pushed.maxX - width, side: columns)
+        let bottom = added(height - was.maxY, need: now.maxY - height, fade: fades.bottom, reach: pushed.maxY - height, side: rows)
+        guard left + top + right + bottom > 0 else { return nil }
+        // Half a pixel in from the edge is the last there was to draw from.
+        let halfX = Float(0.5 * width / place.size.width), halfY = Float(0.5 * height / place.size.height)
+        moves.withUnsafeMutableBufferPointer { moves in
+            guard !moves.isEmpty else { return }
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let index = (row * columns + column) * 2, x = Float(column) + 0.5, y = Float(row) + 0.5
+                    guard moves[index] != 0 || moves[index + 1] != 0 else { continue }
+                    moves[index] = min(max(x + moves[index], halfX), Float(columns) - halfX) - x
+                    moves[index + 1] = min(max(y + moves[index + 1], halfY), Float(rows) - halfY) - y
+                }
+            }
+        }
+        var result = self
+        result.columns += left + right
+        result.rows += top + bottom
+        let shift: (CGPoint) -> CGPoint = { CGPoint(x: $0.x + CGFloat(left), y: $0.y + CGFloat(top)) }
+        result.face = face?.mapped(shift)
+        if var body {
+            body.bodies = body.bodies.map { $0.mapped(shift) }
+            result.body = body
+        }
+        if !moves.isEmpty {
+            /// What is left of an edge's move `past` cells beyond it.
+            func share(_ past: Int, of fade: Int) -> Float {
+                guard past > 0 else { return 1 }
+                let part = min(1, Float(past) / Float(fade + 1))
+                return 1 - part * part * (3 - 2 * part)
+            }
+            var values = [Float](repeating: 0, count: result.columns * result.rows * 2)
+            for row in 0..<result.rows {
+                let y = row - top, from = min(max(y, 0), rows - 1) * columns
+                let down = share(-y, of: fades.top) * share(y - rows + 1, of: fades.bottom)
+                guard down > 0 else { continue }
+                for column in 0..<result.columns {
+                    let x = column - left, source = (from + min(max(x, 0), columns - 1)) * 2
+                    let kept = down * share(-x, of: fades.left) * share(x - columns + 1, of: fades.right)
+                    values[(row * result.columns + column) * 2] = moves[source] * kept
+                    values[(row * result.columns + column) * 2 + 1] = moves[source + 1] * kept
+                }
+            }
+            let field = LiquifyField(columns: result.columns, rows: result.rows, values: values)
+            result.brush = field.isStill ? nil : field
+        }
+        result.rebuild()
+        var spot = place
+        spot.size = CGSize(width: place.size.width * CGFloat(result.columns) / width, height: place.size.height * CGFloat(result.rows) / height)
+        let center = CGPoint(x: CGFloat(result.columns) / 2 - CGFloat(left), y: CGFloat(result.rows) / 2 - CGFloat(top)).applying(cells)
+        spot.origin = CGPoint(x: center.x - spot.size.width / 2, y: center.y - spot.size.height / 2)
+        return (result, spot)
     }
 
     // MARK: The brush

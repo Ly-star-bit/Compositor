@@ -108,7 +108,7 @@ tool("set_adjustment", "Update fields on a native adjustment layer. Read the exi
      + "out keep their values, and an array replaces the one there. A Camera Raw layer takes cameraRawSettings: exposure is "
      + "-5 to 5 stops, most other sliders -100 to 100 (glow, grain, noise reduction and vignette shape 0 to 100, sharpenAmount 0 to 150), "
      + "mixer.hue, .saturation and .luminance 8 values each from reds to magentas, curve points 0 to 1 on both axes; "
-     + "its geometry can't be used on a layer.",
+     + "its geometry can't be used on a layer, and cameraRawMask, what its mask was made from, can only be read.",
      ["layer_id": uuid, "settings": ["type": "object"]])
 tool("add_mask", "Add a layer mask using the current selection, or fill it to reveal or hide the whole layer.", [:],
      ["reveal": boolean])

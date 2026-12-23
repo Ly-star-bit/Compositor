@@ -166,6 +166,8 @@ import Testing
             main = Times()
             var shown = 0, last = edit.preparedPreview, seen = 0, look = patch()
             start = CFAbsoluteTimeGetCurrent()
+            // One press of the mouse each, as a drag is: typing a curve point's value counts as one, and a test can do that.
+            edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
             for step in 0..<60 {
                 var settings = edit.settings
                 settings.cameraRaw[keyPath: key] = key == \.exposure ? Double(step) / 40 : Double(step)

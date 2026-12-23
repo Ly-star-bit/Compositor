@@ -187,6 +187,37 @@ static double srgb_encode(double linear) {
     return linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1.0 / 2.4) - 0.055;
 }
 
+// The 8-bit level that light encodes to, `round(srgb_encode(linear) * 255)`, without its power: the light each level begins
+// at, found once from that very expression, and a first guess for every 1/4096 of it.
+typedef struct { double from[257]; uint8_t guess[4097]; } EncodeLevels;
+static const EncodeLevels *encode_levels(void) {
+    static EncodeLevels levels;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        levels.from[256] = INFINITY;
+        for (int level = 1; level < 256; ++level) {
+            double below = 0, from = 1;
+            for (double middle = 0.5; middle > below && middle < from; middle = below + (from - below) / 2) {
+                if (round(srgb_encode(middle) * 255) >= level) from = middle; else below = middle;
+            }
+            levels.from[level] = from;
+        }
+        for (int i = 0, level = 0; i <= 4096; ++i) {
+            while (levels.from[level + 1] <= i / 4096.0) ++level;
+            levels.guess[i] = (uint8_t)level;
+        }
+    });
+    return &levels;
+}
+static inline uint8_t encoded_level(const EncodeLevels *levels, double linear) {
+    if (!(linear > 0)) return 0;
+    if (linear >= 1) return 255;
+    int level = levels->guess[(int)(linear * 4096)];
+    while (linear >= levels->from[level + 1]) ++level;
+    return (uint8_t)level;
+}
+uint8_t camera_raw_encoded_level(double linear) { return encoded_level(encode_levels(), linear); }
+
 static double rec709(double r, double g, double b) {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
@@ -207,28 +238,42 @@ static void scale_luminance(double *r, double *g, double *b, double target) {
     *b = camera_clamp(*b * scale);
 }
 
-// A measured table's color for an sRGB color (0…1), between its eight nearest entries.
-static void table_lookup(const uint8_t *table, int size, const double in[3], double out[3]) {
-    double f[3];
-    int i[3];
+// The level (0…255) a measured table's `i`th entry stands for, `step` levels apart. Photoshop was given 8-bit colors to
+// measure, so it is a whole one: 128, not the 127.5 halfway.
+static inline double table_level(int i, double step) { return (int)(i * step + 0.5); }
+
+// Where an sRGB color (0…1) lies in a measured table: the first of its eight nearest entries, and how far on toward the
+// others. They are taken for the levels they were measured at: taken for evenly spaced ones, each table would pull the
+// grays round the middle together by up to half a level, and a run of them by several.
+typedef struct { size_t at; double f[3]; } TableSpot;
+
+static TableSpot table_spot(int size, const double in[3]) {
+    double step = 255.0 / (size - 1);
+    TableSpot spot = {0};
     for (int c = 0; c < 3; ++c) {
-        double x = camera_clamp(in[c]) * (size - 1);
-        i[c] = x >= size - 1 ? size - 2 : (int)x;
-        f[c] = x - i[c];
+        double x = camera_clamp(in[c]) * (size - 1), level = x * step;
+        int at = x >= size - 1 ? size - 2 : (int)x;
+        if (level < table_level(at, step)) --at;
+        else if (at < size - 2 && level >= table_level(at + 1, step)) ++at;
+        double low = table_level(at, step);
+        spot.at = spot.at * size + at;
+        spot.f[c] = (level - low) / (table_level(at + 1, step) - low);
     }
-    out[0] = out[1] = out[2] = 0;
-    for (int corner = 0; corner < 8; ++corner) {
-        int dr = corner >> 2, dg = (corner >> 1) & 1, db = corner & 1;
-        double w = (dr ? f[0] : 1 - f[0]) * (dg ? f[1] : 1 - f[1]) * (db ? f[2] : 1 - f[2]);
-        if (w == 0) continue;
-        const uint8_t *p = table + (((size_t)(i[0] + dr) * size + (i[1] + dg)) * size + (i[2] + db)) * 3;
-        out[0] += w * p[0];
-        out[1] += w * p[1];
-        out[2] += w * p[2];
+    spot.at *= 3;
+    return spot;
+}
+
+// The table's color there, along blue, then green, then red.
+static void table_lookup(const uint8_t *table, int size, TableSpot spot, double out[3]) {
+    const uint8_t *p = table + spot.at, *q = p + (size_t)size * size * 3;
+    size_t row = (size_t)size * 3;
+    for (int c = 0; c < 3; ++c, ++p, ++q) {
+        double a = p[0] + (p[3] - p[0]) * spot.f[2], b = p[row] + (p[row + 3] - p[row]) * spot.f[2];
+        double d = q[0] + (q[3] - q[0]) * spot.f[2], e = q[row] + (q[row + 3] - q[row]) * spot.f[2];
+        a += (b - a) * spot.f[1];
+        d += (e - d) * spot.f[1];
+        out[c] = (a + (d - a) * spot.f[0]) / 255.0;
     }
-    out[0] /= 255.0;
-    out[1] /= 255.0;
-    out[2] /= 255.0;
 }
 
 void camera_raw_compose(float *out, int grid, const CameraRawStage *stages, int count, int size) {
@@ -262,11 +307,12 @@ void camera_raw_compose_onto(float *table, int grid, const CameraRawStage *stage
 
 void camera_raw_stage_color(const CameraRawStage *stage, int size, double *rgb) {
     double next[3] = {0, 0, 0};
+    TableSpot spot = table_spot(size, rgb);
     for (int t = 0; t < 8; ++t) {
         double w = stage->weight[t];
         if (w == 0) continue;
         double looked[3];
-        if (stage->table[t]) table_lookup(stage->table[t], size, rgb, looked);
+        if (stage->table[t]) table_lookup(stage->table[t], size, spot, looked);
         else memcpy(looked, rgb, sizeof looked);
         for (int c = 0; c < 3; ++c) next[c] += w * looked[c];
     }
@@ -526,23 +572,31 @@ static double vignette_mask(size_t x, size_t y, size_t width, size_t height,
     return vignette_mask_at((double)x + 0.5, (double)y + 0.5, (double)width, (double)height, midpoint, roundness, feather);
 }
 
-static void effects_vignette(double *r, double *g, double *b, size_t x, size_t y, size_t width, size_t height,
-                             double amount, double midpoint, double roundness, double feather, double highlights,
-                             int style) {
-    if (amount == 0 || width == 0 || height == 0) return;
-    // Photoshop's is an ellipse fitted to the frame at Roundness 0, toward a rectangle below it, and starts a little
-    // further out than the Midpoint alone puts it.
-    double mask = vignette_mask(x, y, width, height, midpoint + 5.9, fmin(100, 100 + roundness), feather);
+// Photoshop's is an ellipse fitted to the frame at Roundness 0, toward a rectangle below it, and starts a little further
+// out than the Midpoint alone puts it.
+static double effects_vignette_mask(size_t x, size_t y, size_t width, size_t height, double midpoint, double roundness, double feather) {
+    return vignette_mask(x, y, width, height, midpoint + 5.9, fmin(100, 100 + roundness), feather);
+}
+
+// Darkening's exponent where the mask is whole, and the gain it comes to under `mask` for a color this bright.
+static double vignette_darkening(double amount) { return amount < 0 ? -5.8 * pow(-amount / 100.0, 1.43) : 0; }
+static double vignette_gain(double r, double g, double b, double darkening, double mask, double highlights) {
+    double bright = camera_clamp((rec709(r, g, b) - 0.45) / 0.55);
+    double ease = (1.0 - 0.3 * bright) * (1.0 - (highlights / 100.0) * bright);
+    return exp(darkening * mask * ease);
+}
+
+// Inlined whatever its size: called for each pixel, it slowed the other effects down.
+static __attribute__((always_inline)) inline void effects_vignette(double *r, double *g, double *b, double mask, double amount,
+                                                                   double darkening, double highlights, int style) {
     double effect = (amount / 100.0) * mask;
     if (style == 0 && mask > 0) {
         // Highlight Priority, measured against Photoshop's, in linear light: darkening is a gain, to near black at
         // −100 in the corners, eased off bright pixels (and more so with Highlights); lightening blends toward white,
         // starting further out the gentler it is.
         double linear[3] = {srgb_decode(*r), srgb_decode(*g), srgb_decode(*b)};
-        double bright = camera_clamp((rec709(*r, *g, *b) - 0.45) / 0.55);
         if (amount < 0) {
-            double ease = (1.0 - 0.3 * bright) * (1.0 - (highlights / 100.0) * bright);
-            double gain = exp(-5.8 * pow(-amount / 100.0, 1.43) * mask * ease);
+            double gain = vignette_gain(*r, *g, *b, darkening, mask, highlights);
             for (int k = 0; k < 3; ++k) linear[k] *= gain;
         } else {
             double a = amount / 100.0, toward = pow(a, 0.85) * pow(mask, 1 + 1.5 * (1 - a));
@@ -918,8 +972,9 @@ static void optics_vignette_correct(double *r, double *g, double *b, size_t x, s
     int index = position >= 20 ? 19 : (int)position;
     double fraction = position - index, color[3] = {*r, *g, *b}, low[3], high[3];
     size_t entries = (size_t)size * size * size * 3;
-    table_lookup(exposure + index * entries, size, color, low);
-    table_lookup(exposure + (index + 1) * entries, size, color, high);
+    TableSpot spot = table_spot(size, color);
+    table_lookup(exposure + index * entries, size, spot, low);
+    table_lookup(exposure + (index + 1) * entries, size, spot, high);
     *r = camera_clamp(low[0] + (high[0] - low[0]) * fraction);
     *g = camera_clamp(low[1] + (high[1] - low[1]) * fraction);
     *b = camera_clamp(low[2] + (high[2] - low[2]) * fraction);

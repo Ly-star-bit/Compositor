@@ -110,6 +110,18 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
         }
         return result.isValid ? result : nil
     }
+
+    /// The mask a gradient makes over a canvas of `size`, wherever on it the gradient lies; nil for a shape that is found in
+    /// the picture. `limit`: at most that many pixels across, to be shown meanwhile.
+    func gradient(over size: CGSize, limit: CGFloat? = nil) throws -> ImportedImage? {
+        guard kind.isGradient else { return nil }
+        let factor = limit.map { min(1, $0 / max(size.width, size.height)) } ?? 1
+        let drawn = CGSize(width: max(1, (size.width * factor).rounded()), height: max(1, (size.height * factor).rounded()))
+        guard let shape = moved(by: CanvasMove(CGAffineTransform(scaleX: drawn.width / size.width, y: drawn.height / size.height))),
+              let image = try CameraRawMaskRender.mask(CameraRawMaskRecipe(shape: shape), size: drawn, place: LayerTransform(origin: .zero, size: drawn), picture: nil)
+        else { return nil }
+        return try LayerMask.asset(from: image)
+    }
 }
 
 extension CameraRawMaskSource: Codable {

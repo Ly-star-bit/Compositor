@@ -142,6 +142,28 @@ extension EditorSession {
         return value
     }
 
+    /// Whether the Camera Raw panel is open on a layer with changes not OK'd yet: unsaved work, though no edit has ended.
+    var holdsCameraRawWork: Bool {
+        guard let original = adjustmentOriginal, original.kind == .cameraRaw, let edit = filterEdit, let value = editedAdjustment else { return false }
+        // Settings in a section whose eye is closed aren't in `value`.
+        if withCameraRawMask(value) != original || edit.settings.cameraRaw.asLayer != original.cameraRaw { return true }
+        guard let masks = edit.cameraRawMask else { return false }
+        return masks.search != nil || masks.rendering != nil
+            || document?.layers.first { $0.id == masks.layerID }?.mask != masks.opening.mask
+    }
+    /// The layer that panel is open on, as its OK would leave it; nil with nothing to OK.
+    var cameraRawWork: ImageLayer? {
+        guard holdsCameraRawWork, let value = editedAdjustment, var layer = document?.layers.first(where: { $0.id == adjustmentEditingID }) else { return nil }
+        layer.adjustment = withCameraRawMask(value)
+        return layer
+    }
+    /// That panel is open with nothing under way in it: no drag of a mask's handle, no mask or preview still being made.
+    var restsInCameraRawPanel: Bool {
+        guard adjustmentOriginal?.kind == .cameraRaw, let edit = filterEdit, !edit.committing, edit.previewTask == nil,
+              colorPicker == nil, !isProjectBusy else { return false }
+        return edit.cameraRawMask.map { $0.search == nil && $0.rendering == nil && $0.drag == nil } ?? true
+    }
+
     @discardableResult
     func previewAdjustmentEditing(preview: Bool) -> Bool {
         guard let id = adjustmentEditingID, let original = adjustmentOriginal,
@@ -156,6 +178,7 @@ extension EditorSession {
         guard let id = adjustmentEditingID, let original = adjustmentOriginal else { return false }
         finishCameraRawMask(commit: commit)
         updateAdjustment(id, value: commit ? withCameraRawMask(editedAdjustment ?? original) : original)
+        if commit, original.kind == .liquify { document?.layers.first { $0.id == id }?.adjustment?.liquifySettings?.succeed(original.liquifySettings) }
         levels?.previewTask?.cancel()
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()

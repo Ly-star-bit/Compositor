@@ -614,7 +614,7 @@ final class EditorAutomation {
         do {
             value = try JSONDecoder().decode(LayerAdjustment.self, from: data)
         } catch let error as DecodingError {
-            let path = decodingPath(of: error)
+            let path = decodingPath(of: error).map(\.stringValue).joined(separator: ".")
             throw Failure(path.isEmpty ? "Invalid settings for this adjustment." : "Invalid setting for \"\(path)\".")
         }
         guard value.kind == old.kind else { throw Failure("Invalid setting for \"kind\".") }
@@ -624,22 +624,40 @@ final class EditorAutomation {
            value.colorLookSettings?.importedName == old.colorLookSettings?.importedName {
             value.colorLookSettings?.table = table
         }
-        // Nor are a liquify layer's brush moves: they stay while its field keeps its size.
-        if let brush = old.liquifySettings?.brush, value.liquifySettings?.columns == brush.columns,
-           value.liquifySettings?.rows == brush.rows {
-            value.liquifySettings?.setBrush(brush)
+        // A mask is drawn from its shape by the panel only: another shape would leave the layer with one its mask isn't.
+        // Compared with the old one as it was sent, which is without what its kind doesn't use.
+        let sent = try? JSONDecoder().decode(LayerAdjustment.self, from: JSONSerialization.data(withJSONObject: serialized))
+        guard value.cameraRawMask == sent?.cameraRawMask else {
+            throw Failure("Invalid setting for \"cameraRawMask\": it says what the layer's mask was made from, and can only be read. "
+                + "Change that mask in the layer's Camera Raw panel. A layer without a mask gets one from set_selection and add_mask.")
+        }
+        value.cameraRawMask = old.cameraRawMask
+        // Nor are a liquify layer's brush moves: they stay with it, and so does the grid they're made on.
+        let brush = old.liquifySettings?.brush
+        if let brush, value.liquifySettings?.columns != brush.columns || value.liquifySettings?.rows != brush.rows {
+            let side = value.liquifySettings?.columns != brush.columns ? "columns" : "rows"
+            throw Failure("Invalid setting for \"liquifySettings.\(side)\": the layer has brush moves on a grid of \(brush.columns) × \(brush.rows), "
+                + "which another size would drop. Leave columns and rows as they are.")
+        }
+        if var settings = value.liquifySettings, settings.isValid {
+            settings.setBrush(brush)
+            value.liquifySettings = settings
         }
         if value.kind == .cameraRaw, value.cameraRaw.adjustsGeometry {
             throw Failure("Invalid setting for \"cameraRawSettings.geometry\": it moves pixels, which an adjustment layer has none of.")
         }
-        if let field = value.invalidField {
-            // Camera Raw's settings are many: which of them.
-            let inside = field == "cameraRawSettings" ? encoded(value.cameraRaw).flatMap { given in
-                encoded(value.cameraRaw.asLayer).flatMap { firstDifference(given, $0) }
-            } : nil
-            throw Failure("Invalid setting for \"\(([field] + (inside ?? [])).joined(separator: "."))\".")
-        }
+        if let path = invalidPath(in: value) { throw Failure("Invalid setting for \"\(path)\".") }
         return value
+    }
+
+    /// The way to the first of an adjustment's settings that can't be used, nil when all can.
+    nonisolated static func invalidPath(in value: LayerAdjustment) -> String? {
+        guard let field = value.invalidField else { return nil }
+        // Camera Raw's settings are many: which of them.
+        let inside = field == "cameraRawSettings" ? encoded(value.cameraRaw).flatMap { given in
+            encoded(value.cameraRaw.asLayer).flatMap { firstDifference(given, $0) }
+        } : nil
+        return ([field] + (inside ?? [])).joined(separator: ".")
     }
 
     private static func mergeObjects(_ base: [String: Any], _ updates: [String: Any]) -> [String: Any] {
@@ -652,7 +670,7 @@ final class EditorAutomation {
     }
 
     /// The way to the first value two JSON objects don't share, nil when they are the same.
-    private static func firstDifference(_ first: Any, _ second: Any) -> [String]? {
+    nonisolated private static func firstDifference(_ first: Any, _ second: Any) -> [String]? {
         guard let a = first as? [String: Any], let b = second as? [String: Any] else {
             return (first as? NSObject)?.isEqual(second) == true ? nil : []
         }
@@ -662,17 +680,15 @@ final class EditorAutomation {
         return nil
     }
 
-    private static func decodingPath(of error: DecodingError) -> String {
-        let keys: [CodingKey]
+    nonisolated static func decodingPath(of error: DecodingError) -> [CodingKey] {
         switch error {
-        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context): keys = context.codingPath
-        case .keyNotFound(let key, let context): keys = context.codingPath + [key]
-        @unknown default: keys = []
+        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context): return context.codingPath
+        case .keyNotFound(let key, let context): return context.codingPath + [key]
+        @unknown default: return []
         }
-        return keys.map(\.stringValue).joined(separator: ".")
     }
 
-    static func encoded(_ value: some Encodable) -> Any? {
+    nonisolated static func encoded(_ value: some Encodable) -> Any? {
         guard let data = try? JSONEncoder().encode(value) else { return nil }
         return try? JSONSerialization.jsonObject(with: data)
     }

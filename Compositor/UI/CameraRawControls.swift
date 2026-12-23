@@ -87,13 +87,16 @@ struct CameraRawControls: View {
             Menu {
                 Button("Histogram") { session.filterEdit?.cameraRawScopeMode = .histogram }
                 Button("Vectorscope") { session.filterEdit?.cameraRawScopeMode = .vectorscope }
+                Divider()
+                Button("Reset All") { session.resetCameraRaw() }.disabled(raw == CameraRawSettings())
             } label: {
                 Image(systemName: "ellipsis")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .accessibilityLabel("Scope options")
+            .help("What the graph shows, and putting every section back to its defaults.")
+            .accessibilityLabel("Camera Raw options")
         }
     }
 
@@ -300,7 +303,7 @@ struct CameraRawControls: View {
                        help: "Shifts the glow from cool to warm. Halation stays red. Has no effect until Glow is raised.")
             }
             .padding(.leading, 16)
-            Text("Vignette").font(.subheadline)
+            Text("Vignetting").font(.subheadline)
             slider("Amount", \.vignetteAmount, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,
                    help: "Darkens or lightens the edges. The center does not change.")
             Picker("Style", selection: Binding(get: { raw.vignetteStyle }, set: { style in update { $0.cameraRaw.vignetteStyle = style } })) {
@@ -348,7 +351,7 @@ struct CameraRawControls: View {
             Image(systemName: shown ? "eye" : "eye.slash")
         }
         .buttonStyle(.borderless)
-        .help(shown ? "Hide \(name) in the preview" : "Show \(name) in the preview")
+        .help(shown ? "Hide \(name). While it’s hidden, OK leaves it out." : "Show \(name). While it’s hidden, OK leaves it out.")
         .accessibilityLabel(shown ? "Hide \(name)" : "Show \(name)")
     }
 

@@ -20,6 +20,12 @@ nonisolated struct FaceLandmarks: Equatable, Sendable, Codable {
     /// How far the face is turned aside, in radians, either way; 0 for one that looks about straight ahead.
     var yaw: CGFloat = 0
 
+    /// Whether the eye the landmarks call left is the one on the picture's left.
+    var isLeftEyeFirst: Bool {
+        func middle(_ points: [CGPoint]) -> CGFloat { points.map(\.x).reduce(0, +) / CGFloat(max(1, points.count)) }
+        return middle(leftEye) <= middle(rightEye)
+    }
+
     /// The same face in an image `factor` times the size, as a filter's preview is of its layer.
     func scaled(by factor: CGFloat) -> FaceLandmarks {
         func scale(_ points: [CGPoint]) -> [CGPoint] { points.map { CGPoint(x: $0.x * factor, y: $0.y * factor) } }
@@ -243,7 +249,7 @@ nonisolated enum FaceLiquify {
         // Eyes: each one's own size, the pushes reaching a little past its corners and lids, and less far up toward the
         // brow, which a bigger or turned eye shouldn't drag along.
         // The sliders' left eye is the one on the picture's left, whichever the landmarks call it.
-        let leftFirst = leftEye.x <= rightEye.x
+        let leftFirst = face.isLeftEyeFirst
         for (side, points, own) in [(-1.0, face.leftEye, leftFirst ? a.leftEye : a.rightEye),
                                     (1.0, face.rightEye, leftFirst ? a.rightEye : a.leftEye)] {
             // Both eyes' share and this eye's own, together within a slider's range.

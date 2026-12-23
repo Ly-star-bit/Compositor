@@ -11,11 +11,12 @@ nonisolated final class HeldImage: @unchecked Sendable {
     private final class Gate: @unchecked Sendable {
         let pixels: CGContext
         private let opened = NSCondition()
-        private var isOpen = false
+        private var isOpen = false, waiting = 0
         init(_ pixels: CGContext) { self.pixels = pixels }
+        var isAwaited: Bool { opened.withLock { waiting > 0 } }
         func open() { opened.withLock { isOpen = true; opened.broadcast() } }
         func close() { opened.withLock { isOpen = false } }
-        func wait() { opened.withLock { while !isOpen { opened.wait() } } }
+        func wait() { opened.withLock { waiting += 1; while !isOpen { opened.wait() }; waiting -= 1 } }
     }
 
     init(_ pixels: CGContext) throws {
@@ -46,6 +47,8 @@ nonisolated final class HeldImage: @unchecked Sendable {
     func letGo() { gate.open() }
     /// Held again, once something that isn't to be caught at it has read the pixels.
     func holdAgain() { gate.close() }
+    /// Something has asked for the pixels, and waits for them.
+    var isAwaited: Bool { gate.isAwaited }
 }
 
 /// Layers composited away from the canvas (`SnapshotCompositor`), in strips drawn at once: the picture drawn whole, the one

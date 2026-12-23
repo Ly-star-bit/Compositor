@@ -257,7 +257,7 @@ final class ExportChoices {
 nonisolated enum ExportName {
     /// `name` with nothing in it a file's name can't hold.
     static func cleaned(_ name: String) -> String {
-        name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: "\0", with: "")
             .components(separatedBy: .newlines).joined()
     }
     /// A file for each of `settings`: `stem`, the suffix and the format's extension. Names that meet, each other's or one

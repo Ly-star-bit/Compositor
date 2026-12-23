@@ -4,10 +4,14 @@ import Foundation
 
 /// Adjustment layers moved with their group. One has no pixels, so it isn't among `groupTransformMembers` and doesn't size
 /// the box, but its mask says which part of the picture it changes, and goes where that part goes. Without a mask, or with
-/// one of a single tone, it changes the whole canvas and stays as it is.
+/// one of a single tone, it changes the whole canvas and stays as it is. A liquify layer's warp was made for what lies under
+/// it, so that layer goes along with or without a mask.
 extension ImageLayer {
-    /// Whether the layer is an adjustment of part of the picture, moving with it: its mask is linked and more than one tone.
-    var adjustsPart: Bool {
+    /// Whether the layer is an adjustment of part of the picture, moving with it: by its mask, or as a liquify layer that
+    /// moves anything.
+    var adjustsPart: Bool { masksPart || isLiquifyLayer && adjustment?.liquifySettings?.drawn != nil }
+    /// Whether it's an adjustment whose mask goes along: linked and more than one tone.
+    fileprivate var masksPart: Bool {
         guard adjustment != nil, let mask, mask.isLinked else { return false }
         return mask.asset.image.width > 1 || mask.asset.image.height > 1
     }
@@ -15,7 +19,7 @@ extension ImageLayer {
 
 nonisolated extension LayerMask {
     /// Whether a mask lying at `place` reaches over all of the canvas.
-    fileprivate static func covers(_ canvas: CGSize, at place: LayerTransform) -> Bool {
+    static func covers(_ canvas: CGSize, at place: LayerTransform) -> Bool {
         let map = place.unitToDocument.inverted()
         let x = 0.5 / max(1, place.size.width), y = 0.5 / max(1, place.size.height)
         return [CGPoint.zero, CGPoint(x: canvas.width, y: 0), CGPoint(x: 0, y: canvas.height), CGPoint(x: canvas.width, y: canvas.height)].allSatisfy {
@@ -110,6 +114,27 @@ nonisolated extension LayerMask {
     }
 }
 
+extension LiquifyLayerSettings {
+    /// These settings, of a layer lying at `place`, taken along as a group's box, moved to `draft`, is distorted into `shape`:
+    /// the same warp on a field over `canvas`. Nil for a folded shape, which has no perspective to take it by.
+    fileprivate func distorted(at place: LayerTransform, draft: LayerTransform, shape: [CGPoint], canvas: CGSize) -> LiquifyLayerSettings? {
+        guard DistortWarp.isConvex(shape) else { return nil }
+        let back = CanvasMove(upright: shape, to: CGSize(width: 1, height: 1)), forward = back.inverse
+        let result = regridded(over: canvas, from: placement(place), back: { draft.point(back.point($0)) }, forward: { forward.point(draft.unit($0)) })
+        return result.isValid ? result : nil
+    }
+}
+
+/// A liquify layer's settings as shown while its group is transformed: from where they start, and as last distorted, reused
+/// while the distortion is unchanged.
+struct GroupLiquifyCache {
+    let settings: LiquifyLayerSettings
+    let start: (settings: LiquifyLayerSettings, place: LayerTransform)
+    var draft: LayerTransform?
+    var corners: [CGPoint]?
+    var distorted: LiquifyLayerSettings?
+}
+
 /// The mask an adjustment was last shown through during a transform, reused while the transform and the mask are unchanged.
 struct GroupMaskCache {
     let mask: LayerMask
@@ -149,7 +174,7 @@ extension EditorSession {
     func displayedAdjustmentMask(for layer: ImageLayer, distorted: Bool = true) -> LayerMask? {
         guard var mask = layer.mask, mask.isEnabled else { return nil }
         mask.placement = adjustmentMaskTransform(for: layer)
-        guard let edit = transformEdit, let group = edit.group, let canvas = document?.size, layer.adjustsPart,
+        guard let edit = transformEdit, let group = edit.group, let canvas = document?.size, layer.masksPart,
               group.originals[layer.id] != nil else {
             if transformEdit == nil, !groupMaskCache.isEmpty { groupMaskCache = [:] }
             return mask
@@ -159,6 +184,8 @@ extension EditorSession {
         let place = layer.maskTransform
         if let corners = shape {
             mask = (try? mask.distorted(at: place, box: group.box, draft: edit.draft, shape: corners, canvas: canvas, limit: 2048)) ?? mask
+        } else if let moved = mask.placement, let gradient = gradient(of: layer, at: moved, limit: 2048) {
+            mask = gradient.mask
         } else if let moved = mask.placement, LayerMask.covers(canvas, at: place) {
             mask = (try? mask.reaching(over: canvas, at: moved, limit: 2048)) ?? mask
         }
@@ -166,13 +193,60 @@ extension EditorSession {
         return mask
     }
 
-    /// After a group was moved, inside its edit: the adjustments' masks that covered the canvas in `before` cover it again.
+    /// An adjustment layer's settings as they show on the canvas, a liquify layer's warp lying where a transform of its group
+    /// in progress has it. Other ways of drawing leave a distortion out until it's applied, as they do for the mask.
+    func displayedAdjustment(for layer: ImageLayer) -> LayerAdjustment? {
+        guard let edit = transformEdit, let group = edit.group, group.originals[layer.id] != nil, let canvas = document?.size, layer.isLiquifyLayer,
+              var result = layer.adjustment, let old = result.liquifySettings, old.drawn != nil else {
+            if transformEdit == nil, !groupLiquifyCache.isEmpty { groupLiquifyCache = [:] }
+            return layer.adjustment?.placed(by: displayedTransform(for: layer))
+        }
+        var cache = groupLiquifyCache[layer.id].flatMap { $0.settings == old ? $0 : nil }
+            ?? GroupLiquifyCache(settings: old, start: old.extended(at: layer.transform, from: canvas) ?? (old, layer.transform))
+        defer { groupLiquifyCache[layer.id] = cache }
+        let place = cache.start.place.following(from: group.box, to: edit.draft)
+        result.liquifySettings = cache.start.settings
+        guard let shape = edit.corners else { return result.placed(by: place) }
+        if cache.draft != edit.draft || cache.corners != shape {
+            cache.distorted = cache.start.settings.distorted(at: place, draft: edit.draft, shape: shape, canvas: canvas)
+            (cache.draft, cache.corners) = (edit.draft, shape)
+        }
+        guard let distorted = cache.distorted else { return result.placed(by: place) }
+        result.liquifySettings = distorted
+        return result.placed(by: LayerTransform(origin: .zero, size: canvas))
+    }
+
+    /// The mask of `layer`, when it's a gradient made in the Camera Raw panel, taken with its layer to `place`: the gradient
+    /// there, and its mask over all of the canvas. Nil for any other, and for one turned or squeezed into what isn't one.
+    private func gradient(of layer: ImageLayer, at place: LayerTransform, limit: CGFloat? = nil) -> (source: CameraRawMaskSource, mask: LayerMask)? {
+        guard let canvas = document?.size, var mask = layer.mask, let source = layer.adjustment?.cameraRawMask, source.kind.isGradient,
+              let moved = source.moved(by: CanvasMove(layer.maskTransform.unitToDocument.inverted().concatenating(place.unitToDocument))),
+              let drawn = try? moved.gradient(over: canvas, limit: limit) else { return nil }
+        mask = mask.replacing(drawn)
+        mask.placement = LayerTransform(origin: .zero, size: canvas, sampling: place.sampling)
+        return (moved, mask)
+    }
+
+    /// After a group was moved, inside its edit: the adjustments' masks that covered the canvas in `before` cover it again,
+    /// and a warp that ended at its edge goes on over what was brought in from past it.
     func keepAdjustmentsReaching(from before: CanvasDocument) {
-        let old = Dictionary(uniqueKeysWithValues: before.layers.filter(\.adjustsPart).map { ($0.id, $0.maskTransform) })
+        for was in before.layers where was.isLiquifyLayer {
+            guard let index = document?.layers.firstIndex(where: { $0.id == was.id }), let now = document?.layers[index].transform,
+                  !now.samePlacement(as: was.transform),
+                  let extended = was.adjustment?.liquifySettings?.extended(at: was.transform, from: before.size) else { continue }
+            document?.layers[index].adjustment?.liquifySettings = extended.settings
+            document?.layers[index].place(at: extended.place.following(from: was.transform, to: now))
+        }
+        let old = Dictionary(uniqueKeysWithValues: before.layers.filter(\.masksPart).map { ($0.id, $0) })
         guard !old.isEmpty, let layers = document?.layers else { return }
         for (index, layer) in layers.enumerated() {
-            guard let place = old[layer.id], let mask = layer.mask, !place.samePlacement(as: layer.maskTransform),
-                  LayerMask.covers(before.size, at: place) else { continue }
+            guard let was = old[layer.id], let mask = layer.mask, !was.maskTransform.samePlacement(as: layer.maskTransform) else { continue }
+            if let gradient = gradient(of: was, at: layer.maskTransform) {
+                document?.layers[index].adjustment?.cameraRawMask = gradient.source
+                setAdjustmentMask(gradient.mask, at: index)
+                continue
+            }
+            guard LayerMask.covers(before.size, at: was.maskTransform) else { continue }
             do { setAdjustmentMask(try mask.reaching(over: before.size, at: layer.maskTransform), at: index) }
             catch { brushError = error.localizedDescription }
         }
@@ -181,20 +255,38 @@ extension EditorSession {
     /// The layer with `id` distorted with its group, when it's an adjustment of part of the picture; false for any other.
     func distortAdjustment(_ id: UUID, by edit: TransformEdit, corners: [CGPoint]) -> Bool {
         guard let group = edit.group, let document, let index = document.layers.firstIndex(where: { $0.id == id }),
-              document.layers[index].adjustsPart, let mask = document.layers[index].mask else { return false }
+              document.layers[index].adjustsPart else { return false }
+        let layer = document.layers[index]
+        if layer.isLiquifyLayer, let settings = layer.adjustment?.liquifySettings {
+            let (settings, place) = settings.extended(at: layer.transform, from: document.size) ?? (settings, layer.transform)
+            let moved = place.following(from: group.box, to: edit.draft)
+            if let warped = settings.distorted(at: moved, draft: edit.draft, shape: corners, canvas: document.size) {
+                self.document?.layers[index].adjustment?.liquifySettings = warped
+                self.document?.layers[index].place(at: LayerTransform(origin: .zero, size: document.size, sampling: moved.sampling))
+            } else {
+                self.document?.layers[index].adjustment?.liquifySettings = settings
+                self.document?.layers[index].place(at: moved)
+            }
+        }
+        guard layer.masksPart, let mask = layer.mask else { return true }
         do {
-            setAdjustmentMask(try mask.distorted(at: document.layers[index].maskTransform, box: group.box, draft: edit.draft,
-                                                 shape: corners, canvas: document.size), at: index)
+            setAdjustmentMask(try mask.distorted(at: layer.maskTransform, box: group.box, draft: edit.draft, shape: corners,
+                                                 canvas: document.size), at: index)
         } catch { brushError = error.localizedDescription }
         return true
     }
 
-    /// Gives the adjustment at `index` a mask placed on the document, the layer lying where its mask does.
+    /// Gives the adjustment at `index` a mask placed on the document, the layer lying where its mask does. A liquify layer's
+    /// warp lies where the layer does, so that one stays with the picture it warps and has its mask apart from it.
     private func setAdjustmentMask(_ mask: LayerMask, at index: Int) {
-        guard let place = mask.placement, mask.asset.image !== document?.layers[index].mask?.asset.image else { return }
+        guard let place = mask.placement, let layer = document?.layers[index], mask.asset.image !== layer.mask?.asset.image else { return }
         var mask = mask
-        mask.placement = nil
-        document?.layers[index].transform = place
+        if layer.isLiquifyLayer {
+            mask.placement = place.samePlacement(as: layer.transform) ? nil : place
+        } else {
+            mask.placement = nil
+            document?.layers[index].transform = place
+        }
         document?.layers[index].mask = mask
     }
 }

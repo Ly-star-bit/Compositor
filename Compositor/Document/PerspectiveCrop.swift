@@ -88,19 +88,20 @@ nonisolated enum PerspectiveCrop {
             }
             manifest.layers.append(ProjectLayerRecord(id: layer.id, name: layer.name, isVisible: layer.isVisible,
                 transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID,
-                adjustment: adjustment(of: layer, moved: move, from: CGSize(width: old.width, height: old.height), to: size),
+                adjustment: adjustment(of: layer, moved: move, from: CGSize(width: old.width, height: old.height), to: size, inside: bounds),
                 maskPlacement: placement, maskLinked: layer.maskLinked, effects: layer.effects))
         }
         return ProjectSnapshot(manifest: manifest, images: images, masks: masks, animations: snapshot.animations, move: move)
     }
 
     /// A layer's adjustment on the upright canvas. A liquify layer, placed anew over it, takes its warp there point by
-    /// point.
-    private static func adjustment(of layer: ProjectLayerRecord, moved move: CanvasMove, from old: CGSize, to size: CGSize) -> LayerAdjustment? {
+    /// point, going on past the old canvas where the corners do.
+    private static func adjustment(of layer: ProjectLayerRecord, moved move: CanvasMove, from old: CGSize, to size: CGSize,
+                                   inside bounds: CGRect) -> LayerAdjustment? {
         guard var adjustment = layer.adjustment?.moved(by: move, canvas: old) else { return nil }
         if adjustment.kind == .liquify, let settings = adjustment.liquifySettings {
-            let back = move.inverse
-            adjustment.liquifySettings = settings.regridded(over: size, from: settings.placement(layer.transform),
+            let back = move.inverse, (settings, place) = settings.extended(at: layer.transform, into: bounds, from: old) ?? (settings, layer.transform)
+            adjustment.liquifySettings = settings.regridded(over: size, from: settings.placement(place),
                                                             back: { back.point($0) }, forward: { move.point($0) })
         }
         return adjustment

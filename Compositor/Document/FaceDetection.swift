@@ -3,7 +3,7 @@ import Vision
 
 extension FaceLandmarks {
     /// The same face with every point moved by `transform`, as a face found in a crop goes back into its picture.
-    func mapped(_ transform: (CGPoint) -> CGPoint) -> FaceLandmarks {
+    nonisolated func mapped(_ transform: (CGPoint) -> CGPoint) -> FaceLandmarks {
         func map(_ points: [CGPoint]) -> [CGPoint] { points.map(transform) }
         let corners = [CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.maxY)].map(transform)
         let box = CGRect(x: min(corners[0].x, corners[1].x), y: min(corners[0].y, corners[1].y),

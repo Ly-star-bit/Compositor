@@ -8,13 +8,18 @@ import Foundation
 nonisolated struct CameraRawAuto {
     /// The copy's longer side, in pixels. Percentiles of light and color hardly change with more.
     static let side = 256
+    /// The brightest tone Shadows is for.
+    private static let dark = 0.16
 
     private let copy: CGImage
     /// The copy's pixels per pixel of the picture: Shadows goes by the picture's own size.
     private let scale: CGFloat
     /// How much each of the copy's pixels counts, 0…1, by its coverage and the selection's; and the same for those that
-    /// hold a tone, neither blown out nor black. When hardly any does, all count as holding one.
-    private let weights: [(whole: Double, held: Double)]
+    /// hold a tone, neither blown out nor black. When hardly any does, all count as holding one. Those near white in every
+    /// channel, a studio's paper, have nothing for Highlights to bring back.
+    private let weights: [(whole: Double, held: Double, isPaper: Bool)]
+    /// How much of the copy holds a tone, black backdrop and all.
+    private let holding: Double
     private let brightness: CameraRawTables.Brightness
 
     /// `selection` limits what's looked at, as it does what the filter changes; `mapping` takes the picture's pixels to the
@@ -35,15 +40,27 @@ nonisolated struct CameraRawAuto {
         }
         guard let context = try? BrushRaster.copy(copy), let data = context.data else { return nil }
         let pixels = data.assumingMemoryBound(to: UInt8.self)
-        var weights = (0..<copy.width * copy.height).map { index -> (whole: Double, held: Double) in
+        // Shade runs on from near black into dark tones. A black backdrop doesn't: it counts for no more than there are of those.
+        var pitch = 0.0, deep = 0.0
+        var weights = (0..<copy.width * copy.height).map { index -> (whole: Double, held: Double, isPaper: Bool) in
             let pixel = pixels + index * 4, tone = Tone(pixel)
             let whole = Double(pixel[3]) / 255 * (selected.map { Double($0[index]) / 255 } ?? 1)
-            return whole < 0.02 ? (0, 0) : (whole, tone.isBlown || tone.isBlack ? 0 : whole)
+            guard whole >= 0.02 else { return (0, 0, false) }
+            if tone.isBlown || tone.isBlack { return (whole, 0, tone.isBlown) }
+            if tone.isPitch { pitch += whole } else if tone.look <= Self.dark { deep += whole }
+            return (whole, whole, tone.isPaper)
         }
-        let whole = weights.reduce(0) { $0 + $1.whole }, held = weights.reduce(0) { $0 + $1.held }
+        let whole = weights.reduce(0) { $0 + $1.whole }
+        var held = weights.reduce(0) { $0 + $1.held }
         guard whole > 0 else { return nil }
-        if held < whole * 0.02 { weights = weights.map { ($0.whole, $0.whole) } }
+        if pitch > deep, held - pitch + deep >= whole * 0.02 {
+            for index in weights.indices where weights[index].held > 0 && Tone(pixels + index * 4).isPitch { weights[index].held *= deep / pitch }
+        } else if held < whole * 0.02 {
+            weights = weights.map { ($0.whole, $0.whole, $0.isPaper) }
+            held = whole
+        }
         self.weights = weights
+        holding = held
     }
 
     /// Averaged down, not sampled, so noise and fine texture don't widen the range of tones.
@@ -63,9 +80,13 @@ nonisolated struct CameraRawAuto {
     struct Seen {
         /// Pixels by brightness, and by their brightest channel.
         var light = [Double](repeating: 0, count: 256), top = [Double](repeating: 0, count: 256)
-        /// By brightness, those that held a tone before any settings: not blown out to white in every channel, nor black.
+        /// By how bright they look, those that held a tone before any settings: not blown out to white in every channel, nor
+        /// black.
         var held = [Double](repeating: 0, count: 256)
         var count = 0.0, blown = 0.0, colorfulness = 0.0
+        /// The shares Shadows and Highlights are for: the dark ones, and those near the top in some channel without being
+        /// blown, or paper.
+        var deep = 0.0, high = 0.0
 
         /// The share of pixels from `low` to `high`.
         static func share(of bins: [Double], from low: Double = 0, to high: Double = 1) -> Double {
@@ -139,10 +160,9 @@ nonisolated struct CameraRawAuto {
         // Highlights and Shadows bring back what sits at the ends, Contrast moves what lies between.
         guard var seen = measure(raw) else { return nil }
         let contrasty = fraction(seen.spread, from: 0.45, to: 0.75)
-        let nearWhite = max(0, Seen.share(of: seen.top, from: 0.97) - seen.blown), lights = Seen.share(of: seen.light, from: 0.75)
-        raw.highlights = -min(45, 400 * nearWhite + 30 * contrasty * fraction(lights, from: 0, to: 0.12)).rounded()
-        let deep = Seen.share(of: seen.held, to: 0.16)
-        raw.shadows = (45 * fraction(deep, from: 0.05, to: 0.45) * max(0.3, fraction(seen.spread, from: 0, to: 0.35))).rounded()
+        let lights = Seen.share(of: seen.light, from: 0.75)
+        raw.highlights = -min(45, 400 * seen.high + 30 * contrasty * fraction(lights, from: 0, to: 0.12)).rounded()
+        raw.shadows = (45 * fraction(seen.deep, from: 0.05, to: 0.45) * max(0.3, fraction(seen.spread, from: 0, to: 0.35))).rounded()
         // How little of the range the picture takes up. A white room or a night takes little and isn't flat for it.
         let flat = (1 - fraction(seen.brightest - seen.darkest, from: 0.3, to: 0.6)) * (1 - fraction(abs(seen.key - 0.5), from: 0.12, to: 0.25))
         raw.contrast = (30 * flat - 12 * fraction(seen.spread, from: 0.6, to: 0.8)).rounded()
@@ -191,13 +211,17 @@ nonisolated struct CameraRawAuto {
                 seen.count += weight
                 seen.light[light] += weight
                 seen.top[Int((tone.top * 255).rounded())] += weight
-                seen.held[light] += counts.held
+                seen.held[Int((tone.look * 255).rounded())] += counts.held
+                if tone.look <= Self.dark { seen.deep += counts.held }
+                if tone.top >= 0.97, !tone.isBlown, !counts.isPaper { seen.high += weight }
                 if tone.isBlown { seen.blown += weight }
                 seen.colorfulness += weight * (tone.top - tone.bottom)
             }
         }
         guard seen.count > 0 else { return nil }
         seen.blown /= seen.count
+        seen.high /= seen.count
+        seen.deep /= holding
         seen.colorfulness /= seen.count
         return seen
     }
@@ -214,6 +238,10 @@ nonisolated struct CameraRawAuto {
         }
         var isBlown: Bool { bottom >= 0.985 }
         var isBlack: Bool { top <= 0.012 }
+        var isPaper: Bool { bottom >= 0.95 }
+        var isPitch: Bool { top <= 0.05 }
+        /// How bright it looks: a strong color, a blue above all, is brighter to the eye than its luminance alone.
+        var look: Double { light + (top - light) / 2 * (top > 0 ? min(1, max(0, ((top - bottom) / top - 0.5) / 0.4)) : 0) }
     }
 }
 

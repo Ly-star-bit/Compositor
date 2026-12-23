@@ -8,16 +8,12 @@ import Testing
 struct ExportPresetTests {
     /// Preferences and a folder of the test's own, gone with it.
     private final class Place {
-        let suite = "ExportPresetTests-\(UUID())"
-        let defaults: UserDefaults
-        let folder: URL
+        let defaults = HeldDefaults()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ExportPresetTests-\(UUID())", isDirectory: true)
         init() throws {
-            defaults = try #require(UserDefaults(suiteName: suite))
-            folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
         deinit {
-            defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: folder)
         }
         func size(_ name: String) throws -> CGSize {

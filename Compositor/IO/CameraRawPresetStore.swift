@@ -91,6 +91,7 @@ final class CameraRawPresetStore {
     }
 
     func delete(_ preset: CameraRawPreset) throws {
+        reload()
         guard let file = files.first(where: { Self.key($0.preset.name) == Self.key(preset.name) }) else { return }
         if FileManager.default.fileExists(atPath: file.url.path) { try FileManager.default.removeItem(at: file.url) }
         reload()

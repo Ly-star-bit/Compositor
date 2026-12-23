@@ -306,7 +306,7 @@ extension EditorSession {
         colorPicker.pick(color)
     }
 
-    /// The whole picture, for colors to be read from while the canvas has none: kept as long as it shows the same thing, as
+    /// The whole picture, for colors to be read from when one pixel of it won't do: kept as long as it shows the same thing, as
     /// the eyedropper asks at every move of the pointer.
     private func sampledPicture() -> CGImage? {
         guard let snapshot = shownSnapshot() else { return nil }
@@ -335,7 +335,8 @@ extension EditorSession {
                 guard let raw = $0.adjustment, raw.kind == .cameraRaw else { return false }
                 return !raw.cameraRaw.isIdentity && cameraRawPictures.standing($0.id) == nil
             }
-            if isWaiting, let whole = sampledPicture() {
+            // Nor can one a filter reads from far round it.
+            if isWaiting || document.samplingReach > CanvasDocument.partReach, let whole = sampledPicture() {
                 BrushRaster.draw(whole, in: CGRect(origin: .zero, size: document.size), mask: false, context: context)
             } else {
                 sampledWhole = nil

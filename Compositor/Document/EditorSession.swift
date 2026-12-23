@@ -399,6 +399,7 @@ final class EditorSession {
     @ObservationIgnored var distortPreviewCache: [UUID: DistortPreviewCache] = [:]
     @ObservationIgnored var distortEffectsCache: [UUID: DistortEffectsCache] = [:]
     @ObservationIgnored var groupMaskCache: [UUID: GroupMaskCache] = [:]
+    @ObservationIgnored var groupLiquifyCache: [UUID: GroupLiquifyCache] = [:]
     /// Document positions a move has just snapped to, drawn as guides while it lasts.
     @ObservationIgnored var snapGuides: (xs: [CGFloat], ys: [CGFloat]) = ([], [])
     /// Pixel gaps the Move tool shows while a layer is dragged, or with Command held over another layer.
@@ -485,7 +486,8 @@ final class EditorSession {
     @ObservationIgnored let shownComposite = ShownComposite()
     /// What lies under the layer Spot Healing heals on, sampling all layers.
     @ObservationIgnored let underHealing = ShownComposite()
-    /// What the eyedropper reads while the canvas has no picture of a Camera Raw layer yet (`sampledPicture`).
+    /// What the eyedropper reads while the canvas has no picture of a Camera Raw layer yet, or where a filter reads from far
+    /// round a pixel (`sampledPicture`).
     @ObservationIgnored var sampledWhole: (snapshot: ProjectSnapshot, image: CGImage)?
     /// What the canvas shows for its Camera Raw layers.
     @ObservationIgnored var cameraRawPictures = CameraRawPictures()

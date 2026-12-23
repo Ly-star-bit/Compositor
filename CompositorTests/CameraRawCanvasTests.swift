@@ -12,24 +12,28 @@ import Testing
         session.selectLayer(nil)
         let canvas = CanvasView(session: session)
         canvas.frame = CGRect(x: 0, y: 0, width: Self.width, height: Self.height)
-        let window = NSWindow(contentRect: canvas.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = canvas
+        let window = CanvasWindow(canvas, scale: scale)
         session.viewport.resize(to: canvas.bounds.size, backingScale: scale, documentSize: session.document?.size)
         session.zoom(to: zoom)
         canvas.synchronizeDisplay()
         return (canvas, window)
     }
 
-    private func shot(_ canvas: CanvasView, scale: CGFloat = 1) throws -> CGImage {
-        let renderer = try #require(GPUCanvasRenderer.shared), size = CGSize(width: canvas.bounds.width * scale, height: canvas.bounds.height * scale)
-        let upright = try #require(canvas.gpuFrame(size: size)).transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: size.height))
-        return try #require(renderer.context.createCGImage(upright, from: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: renderer.space))
+    /// The page as the canvas shows it, a pixel to a pixel at a zoom of 1; or, `whole`, all of the frame it lies in.
+    private func shot(_ canvas: CanvasView, whole: Bool = false) throws -> CGImage {
+        let renderer = try #require(GPUCanvasRenderer.shared), viewport = canvas.session.viewport, scale = viewport.backingScale
+        let full = CGRect(x: 0, y: 0, width: canvas.bounds.width * scale, height: canvas.bounds.height * scale)
+        let frame = try #require(canvas.gpuFrame(size: full.size)), size = try #require(canvas.session.document?.size)
+        let turned = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: full.height)
+        let page = viewport.documentRect(size).applying(CGAffineTransform(scaleX: scale, y: scale)).applying(turned)
+        return try #require(renderer.context.createCGImage(frame.transformed(by: turned), from: whole ? full : page, format: .RGBA8, colorSpace: renderer.space))
     }
 
     private func settle(_ canvas: CanvasView) async throws {
         _ = try shot(canvas)
         for _ in 0..<400 where !canvas.adjustmentsSettled { try await Task.sleep(for: .milliseconds(20)); _ = try shot(canvas) }
         #expect(canvas.adjustmentsSettled)
+        #expect((canvas.window as? CanvasWindow)?.isFollowed == true, "the canvas took another screen's scale")
     }
 
     /// Until what the panel's `settings` come to is there to follow them by.
@@ -61,23 +65,29 @@ import Testing
         return try #require(context.makeImage())
     }
 
-    @Test(arguments: Made.Depth.allCases) func settledItIsWhatTheExportMakes(_ depth: Made.Depth) async throws {
-        for (name, raw) in Made.grades {
+    /// On a plain screen and on a Retina one.
+    @Test(arguments: Made.Depth.allCases, [1, 2]) func settledItIsWhatTheExportMakes(_ depth: Made.Depth, scale: CGFloat) async throws {
+        // All of them at work at once: most of the time each takes is the wait before it starts.
+        let canvases = try Made.grades.map { name, raw in
             let session = try Made.session(depth)
             try Made.addRaw(raw, to: session)
             try Made.change(session) { $0.opacity = 0.8; $0.mask = try Made.mask(Self.width, Self.height) }
-            let (canvas, window) = canvas(session)
+            let (canvas, window) = canvas(session, scale: scale)
+            _ = try shot(canvas)
+            return (name: name, raw: raw, session: session, canvas: canvas, window: window)
+        }
+        for (name, raw, session, canvas, window) in canvases {
             defer { _ = window }
             try await settle(canvas)
             // Optics bends the page's edges in, and the checkerboard shows there.
             let apart = try apart(shot(canvas), export(session, depth), in: raw.optics.movesPixels ? CGRect(x: 60, y: 60, width: 300, height: 180) : nil)
-            print("canvas against export, \(depth.rawValue) \(name): \(apart)")
-            #expect(apart.worst <= 2, "\(depth.rawValue) \(name): \(apart)")
+            print("canvas against export, \(depth.rawValue) \(name) at \(scale)x: \(apart)")
+            #expect(apart.worst <= 2, "\(depth.rawValue) \(name) at \(scale)x: \(apart)")
         }
     }
 
     /// Clipped to a layer lying partly off the canvas, one in a folder over another, in blend modes.
-    @Test(arguments: Made.Depth.allCases) func stackedItIsWhatTheExportMakes(_ depth: Made.Depth) async throws {
+    @Test(arguments: Made.Depth.allCases, [1, 2]) func stackedItIsWhatTheExportMakes(_ depth: Made.Depth, scale: CGFloat) async throws {
         for mode in [LayerBlendMode.normal, .softLight, .multiply] {
             let session = try Made.session(depth), raw = Made.grades.last!.raw
             session.insert(Made.imported(try Made.picture(260, 200, soft: true), "Base"))
@@ -89,12 +99,12 @@ import Testing
             session.groupSelectedLayers()
             try Made.change(session, #require(session.document?.layers.first { $0.isGroup }?.id)) { $0.opacity = 0.6; $0.mask = try Made.mask(Self.width, Self.height) }
             try Made.change(session, whole) { $0.blendMode = mode }
-            let (canvas, window) = canvas(session)
+            let (canvas, window) = canvas(session, scale: scale)
             defer { _ = window }
             try await settle(canvas)
             let apart = try apart(shot(canvas), export(session, depth))
-            print("stacked canvas against export, \(depth.rawValue) \(mode.rawValue): \(apart)")
-            #expect(apart.worst <= 2, "\(depth.rawValue) \(mode.rawValue): \(apart)")
+            print("stacked canvas against export, \(depth.rawValue) \(mode.rawValue) at \(scale)x: \(apart)")
+            #expect(apart.worst <= 2, "\(depth.rawValue) \(mode.rawValue) at \(scale)x: \(apart)")
             #expect(session.cameraRawPictures.made <= 3, "each made once, or once more as the one under it came: \(session.cameraRawPictures.made)")
         }
     }
@@ -119,16 +129,14 @@ import Testing
             defer { _ = window }
             merged.viewport = session.viewport
             canvas.synchronizeDisplay()
-            let shown = try shot(canvas, scale: 2)
+            let shown = try shot(canvas, whole: true)
             #expect(canvas.adjustmentsSettled)
             // Within the page: where its edge falls within a pixel, an adjustment kept from the last frame is cut to it twice.
             let page = session.viewport.documentRect(CGSize(width: Self.width, height: Self.height)).applying(CGAffineTransform(scaleX: 2, y: 2))
                 .integral.insetBy(dx: 2, dy: 2).intersection(CGRect(x: 0, y: 0, width: shown.width, height: shown.height))
-            let apart = try apart(shown, shot(other, scale: 2), in: page)
+            let apart = try apart(shown, shot(other, whole: true), in: page)
             print("canvas at \(zoom) against the merged picture there: \(apart)")
-            // Made smaller, two layers each resampled and then blended differ along a hard edge here and there from the two blended
-            // and then resampled: an ordinary layer holding the graded picture by up to 24 at 0.37.
-            #expect(zoom < 0.5 ? apart.mean < 0.05 : apart.worst <= 2, "\(zoom): \(apart)")
+            #expect(apart.worst <= 2, "\(zoom): \(apart)")
         }
         for change: (inout ImageLayer) throws -> Void in [{ $0.opacity = 0.5 }, { $0.blendMode = .screen }, { $0.mask = try Made.mask(90, 60) }] {
             try Made.change(session, id, change)
@@ -346,11 +354,12 @@ import Testing
         defer { _ = window }
         session.viewport.translate(by: CGSize(width: 0.4, height: 0.6))
         try await settle(canvas)
-        let kept = try shot(canvas)
+        let kept = try shot(canvas, whole: true)
         canvas.cachesAdjustments = false
         // Inside the page's outline, whose own pixels are partly covered.
-        let origin = session.viewport.documentRect(try #require(session.document).size)
-        let fresh = try shot(canvas), page = origin.insetBy(dx: 3, dy: 3).integral, off = try apart(kept, fresh, in: page)
+        let scale = session.viewport.backingScale
+        let origin = session.viewport.documentRect(try #require(session.document).size).applying(CGAffineTransform(scaleX: scale, y: scale))
+        let fresh = try shot(canvas, whole: true), page = origin.insetBy(dx: 3, dy: 3).integral, off = try apart(kept, fresh, in: page)
         print("a kept frame against a fresh one, \(kind.rawValue): \(off), the page at \(origin), all of it \(try apart(kept, fresh))")
         #expect(off.worst <= 2, "\(off)")
         guard kind == .cameraRaw else { return }
@@ -365,12 +374,12 @@ import Testing
         settings.cameraRaw.exposure += 0.1
         session.updateFilter(settings, preview: true)
         try await follow(canvas, settings)
-        let followed = try shot(canvas), change = try apart(followed, fresh, in: page)
+        let followed = try shot(canvas, whole: true), change = try apart(followed, fresh, in: page)
         edit.previewTask = nil
         endless.cancel()
         session.updateFilter(settings, preview: true)
         try await settle(canvas)
-        let left = try apart(followed, shot(canvas), in: page)
+        let left = try apart(followed, shot(canvas, whole: true), in: page)
         print("a slider followed between two pixels: changed \(change), \(left) left")
         #expect(change.mean > 2 && left.worst <= 20 && left.mean < change.mean / 4, "\(change), \(left)")
     }

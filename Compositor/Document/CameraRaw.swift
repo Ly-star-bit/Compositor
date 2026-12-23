@@ -240,12 +240,11 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         let mode = clipping?.rawValue ?? 0
         let pixelScale = scale > 0 ? Double(scale) : 1
         // Curve, Color Mixer and Color Grading go into the one composed table with Light and Color, a single lookup a
-        // pixel, unless point colors or Refine Saturation (which the curve pass draws) are in play, or the point curve's
-        // ends are moved in: the table's grid is too coarse for the corner that makes.
-        let foldsColor = clipping == nil && !sharpenMask && visualizePointColor < 0 && settings.mixer.points.isEmpty
-            && settings.curve.refineSaturation == 0 && !settings.curve.movesEnds
+        // pixel, unless point colors or Refine Saturation (which the curve pass draws) are in play, or the curve turns
+        // too sharply for the table's grid.
+        let mayFold = visualizePointColor < 0 && settings.mixer.points.isEmpty && settings.curve.refineSaturation == 0
         let colorAdjusts = settings.adjustsCurve || settings.adjustsMixer || settings.adjustsGrading
-        let paintColor = !foldsColor && clipping == nil && !sharpenMask && (colorAdjusts || visualizePointColor >= 0)
+        let paintColor = clipping == nil && !sharpenMask && (colorAdjusts || visualizePointColor >= 0)
         let paintEffects = clipping == nil && !sharpenMask && settings.adjustsEffects
         let paintDetailOptics = clipping == nil && (settings.adjustsDetail || settings.adjustsOptics || sharpenMask)
         var source = image
@@ -282,14 +281,16 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
                 CameraRawShadows.apply(settings.shadows, pixels: pixels, width: width, height: height, stride: stride, scale: pixelScale,
                                        sixteenBit: sixteenBit, shown: shownPixels.map { UnsafePointer($0) })
             }
-            var table = CameraRawTables.compose(CameraRawTables.stages(for: settings, brightness: brightness,
-                                                                       part: shadows ? .afterShadows : nil))
-            if foldsColor && colorAdjusts { table = settings.foldingColor(into: table) }
-            if table != nil || clipping != nil {
+            let stages = CameraRawTables.stages(for: settings, brightness: brightness, part: shadows ? .afterShadows : nil)
+            let foldsColor = paintColor && mayFold && !settings.curveOutgrowsTable(after: stages)
+            var table = CameraRawTables.compose(stages)
+            if foldsColor { table = settings.foldingColor(into: table) }
+            if paintColor && !foldsColor {
+                settings.applyCurveColor(pixels, width: width, height: height, stride: stride, after: table, visualize: visualizePointColor,
+                                         sixteenBit: sixteenBit)
+            } else if table != nil || clipping != nil {
                 applyTable(table, pixels: pixels, width: width, height: height, stride: stride, clipping: Int32(mode))
             }
-            if paintColor { settings.applyCurveColor(pixels, width: width, height: height, stride: stride, visualize: visualizePointColor,
-                                                       sixteenBit: sixteenBit) }
             if paintEffects {
                 if settings.texture != 0 || settings.clarity != 0 || settings.dehaze != 0 || settings.glow != 0 || settings.vignetteAmount != 0 {
                     (sixteenBit ? adjust_camera_raw_effects_16 : adjust_camera_raw_effects)(
@@ -446,6 +447,52 @@ nonisolated struct CameraRawScope: Equatable, Sendable {
             return (try overlay(graded, shadows: job.showsShadowClipping, highlights: job.showsHighlightClipping), scope)
         }
         return (graded, scope)
+    }
+}
+
+nonisolated extension CameraRawSettings {
+    /// These with only what comes before `channel`'s point curve, or with nil before the parametric curve: the picture they
+    /// make has the tones that curve is given.
+    func ahead(of channel: CameraRawPointChannel?) -> Self {
+        var result = applying(showsLight: true, showsColor: true, showsEffects: false, showsCurve: channel != nil, showsMixer: false,
+                              showsGrading: false, showsDetail: false, showsOptics: false, showsGeometry: false)
+        if let channel { result.curve = result.curve.ahead(of: channel) }
+        return result
+    }
+}
+
+/// What the tones behind a curve's graph are counted from: they change when this does, and not as the curve itself is drawn.
+nonisolated struct CameraRawCurveTones: Equatable, Sendable {
+    /// Already `ahead(of:)` the curve.
+    let settings: CameraRawSettings
+    let channel: CameraRawPointChannel?
+    let picture: CGImage
+    let scale: CGFloat
+
+    static func == (one: Self, other: Self) -> Bool {
+        one.picture === other.picture && one.scale == other.scale && one.channel == other.channel && one.settings == other.settings
+    }
+
+    /// How many of the picture's pixels have each tone, 0…255, from a small copy of it. RGB is the mean of the three channels.
+    @concurrent func count() async -> [Double]? {
+        guard let small = try? CameraRawAuto.small(picture),
+              let made = try? settings.apply(small, scale: scale * CGFloat(small.width) / CGFloat(picture.width)),
+              let scope = CameraRawScope.make(made, step: 1) else { return nil }
+        switch channel {
+        case .red: return scope.red
+        case .green: return scope.green
+        case .blue: return scope.blue
+        case .rgb, nil: return scope.red.indices.map { (scope.red[$0] + scope.green[$0] + scope.blue[$0]) / 3 }
+        }
+    }
+}
+
+extension FilterEdit {
+    /// The tones going into the curve the Curve section shows.
+    var curveTones: CameraRawCurveTones {
+        let channel = cameraRawCurvePage == .point ? cameraRawPointChannel : nil
+        return CameraRawCurveTones(settings: renderSettings().cameraRaw.ahead(of: channel), channel: channel, picture: previewSource,
+                                   scale: previewScale)
     }
 }
 
@@ -611,9 +658,7 @@ extension EditorSession {
         // Some of the picture around it, which Shadows reads.
         let part = CGRect(x: floor(pixel.x) - 64, y: floor(pixel.y) - 64, width: 129, height: 129)
             .intersection(CGRect(x: 0, y: 0, width: edit.previewSource.width, height: edit.previewSource.height))
-        var before = shown.applying(showsLight: true, showsColor: true, showsEffects: false, showsMixer: false, showsGrading: false,
-                                    showsDetail: false)
-        before.curve = before.curve.ahead(of: channel)
+        let before = shown.ahead(of: channel)
         guard !part.isEmpty, let crop = edit.previewSource.cropping(to: part) else { return nil }
         // Shadows goes by the size of the whole layer, which the part's scale stands for.
         let scale = edit.previewScale * max(part.width, part.height) / CGFloat(max(edit.previewSource.width, edit.previewSource.height))

@@ -16,22 +16,37 @@ actor CanvasResizer {
         var manifest = ProjectManifest(resolution: old.resolution, documentID: old.documentID,
             width: options.width, height: options.height, activeLayerID: old.activeLayerID, layers: [],
             guides: old.guides?.map { $0.offset(x: offset.x, y: offset.y) })
-        let move = CanvasMove(CGAffineTransform(translationX: offset.x, y: offset.y))
+        let move = CanvasMove(CGAffineTransform(translationX: offset.x, y: offset.y)), size = CGSize(width: options.width, height: options.height)
+        var masks = snapshot.masks
         for layer in old.layers {
             var transform = layer.transform
             transform.origin.x += offset.x
             transform.origin.y += offset.y
             guard transform.isValid else { throw ProjectError.tooLarge }
+            var placement = layer.maskPlacement
+            placement?.origin.x += offset.x
+            placement?.origin.y += offset.y
+            var adjustment = layer.adjustment?.moved(by: move, canvas: CGSize(width: old.width, height: old.height))
+            // A gradient goes on over the canvas's new part. Any other mask was made of what was there, and hides past it.
+            if let source = adjustment?.cameraRawMask, masks[layer.id] != nil, !LayerMask.covers(size, at: placement ?? transform),
+               let drawn = try? source.gradient(over: size) {
+                masks[layer.id] = drawn
+                (transform, placement) = (LayerTransform(origin: .zero, size: size, sampling: transform.sampling), nil)
+            }
+            // A warp that reaches the old edge goes on past it, its mask staying where it lies.
+            if let extended = adjustment?.liquifySettings?.extended(at: layer.transform, into: CGRect(origin: CGPoint(x: -offset.x, y: -offset.y), size: size),
+                                                                    from: CGSize(width: old.width, height: old.height)) {
+                adjustment?.liquifySettings = extended.settings
+                if let mask = masks[layer.id]?.image, mask.width > 1 || mask.height > 1 { placement = placement ?? transform }
+                transform = extended.place
+                transform.origin.x += offset.x
+                transform.origin.y += offset.y
+                guard transform.isValid else { throw ProjectError.tooLarge }
+            }
             let gif = layer.gif
             manifest.layers.append(ProjectLayerRecord(id: layer.id, name: layer.name,
                 isVisible: layer.isVisible, transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID,
-                adjustment: layer.adjustment?.moved(by: move, canvas: CGSize(width: old.width, height: old.height)),
-                maskPlacement: layer.maskPlacement.map { placement -> LayerTransform in
-                    var moved = placement
-                    moved.origin.x += offset.x
-                    moved.origin.y += offset.y
-                    return moved
-                }, maskLinked: layer.maskLinked, shape: layer.shape, effects: layer.effects, text: layer.text, gif: gif, movie: layer.movie))
+                adjustment: adjustment, maskPlacement: placement, maskLinked: layer.maskLinked, shape: layer.shape, effects: layer.effects, text: layer.text, gif: gif, movie: layer.movie))
         }
         var images = snapshot.images
         // A colored extension is separate bottom-layer content. The old canvas
@@ -71,7 +86,7 @@ actor CanvasResizer {
                 transform: LayerTransform(origin: .zero, size: CGSize(width: options.width, height: options.height)),
                 imageFile: "\(id.uuidString).png"), at: 0)
         }
-        return ProjectSnapshot(manifest: manifest, images: images, masks: snapshot.masks,
+        return ProjectSnapshot(manifest: manifest, images: images, masks: masks,
                                animations: snapshot.animations, move: move)
     }
 }

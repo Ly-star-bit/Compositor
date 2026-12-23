@@ -80,4 +80,24 @@ struct CameraRawResetTests {
         session.resetCameraRaw(.light)
         #expect(edit.settings.cameraRaw.exposure == 0.7, "ignored once OK is pressed")
     }
+
+    /// Every section at once is one step: one undo brings all of them back.
+    @Test func resetAllIsOneStep() throws {
+        let session = try session()
+        session.beginFilter(.cameraRaw)
+        let edit = try #require(session.filterEdit)
+        var settings = edit.settings
+        settings.cameraRaw = edited()
+        session.updateFilter(settings, preview: true)
+        edit.showsCameraRawEffects = false
+        let steps = edit.settingsPast.count
+        session.resetCameraRaw()
+        #expect(edit.settings.cameraRaw == CameraRawSettings() && edit.settingsPast.count == steps + 1)
+        #expect(CameraRawGroup.allCases.allSatisfy { edit.shows($0) })
+        session.resetCameraRaw()
+        #expect(edit.settingsPast.count == steps + 1, "nothing left to reset is no step")
+        session.undoFilterChange()
+        #expect(edit.settings.cameraRaw == edited().normalized)
+        session.cancelFilter()
+    }
 }

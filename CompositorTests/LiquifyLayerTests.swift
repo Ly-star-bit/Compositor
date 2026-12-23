@@ -60,12 +60,20 @@ import Testing
         #expect(a.width == b.width && a.height == b.height)
         let first = try FaceLiquifyTests.bytes(a), second = try FaceLiquifyTests.bytes(b)
         var most = 0, total = 0
-        for (x, y) in zip(first, second) {
-            let apart = abs(Int(x) - Int(y))
-            most = max(most, apart)
-            total += apart
+        let row = first.count / max(1, a.height)
+        for start in stride(from: 0, to: min(first.count, second.count), by: max(1, row)) where !same(first, second, start..<start + row) {
+            for index in start..<start + row {
+                let apart = abs(Int(first[index]) - Int(second[index]))
+                most = max(most, apart)
+                total += apart
+            }
         }
         return (most, Double(total) / Double(max(1, first.count)))
+    }
+
+    /// Whether two pictures hold the same bytes in `range`, which most of their rows do: far quicker than looking at each.
+    static func same(_ a: [UInt8], _ b: [UInt8], _ range: Range<Int>) -> Bool {
+        a.withUnsafeBytes { a in b.withUnsafeBytes { b in memcmp(a.baseAddress! + range.lowerBound, b.baseAddress! + range.lowerBound, range.count) == 0 } }
     }
 
     @Test func aNewLiquifyLayerChangesNothingAndOpensNoPanel() async throws {

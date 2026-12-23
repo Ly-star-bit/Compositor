@@ -36,9 +36,9 @@ nonisolated struct CanvasMove {
         scale = 1
     }
 
-    fileprivate init(_ map: simd_double3x3) {
+    fileprivate init(_ map: simd_double3x3, middle: CGPoint? = nil) {
         self.map = map
-        middle = nil
+        self.middle = middle
         scale = 1
     }
 
@@ -54,7 +54,7 @@ nonisolated struct CanvasMove {
     }
 
     /// Back again: from the canvas after the change to the one before it.
-    var inverse: CanvasMove { CanvasMove(map.inverse) }
+    var inverse: CanvasMove { CanvasMove(map.inverse, middle: middle.map(point)) }
 
     func point(_ point: CGPoint) -> CGPoint {
         let p = projected(inFront(point))

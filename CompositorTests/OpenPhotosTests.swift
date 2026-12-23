@@ -99,8 +99,7 @@ struct OpenPhotosTests {
 
     /// Open Project's key, remapped before the command opened photos too, still opens.
     @Test func aRemappedOpenKeyIsKept() throws {
-        let suite = "OpenPhotosTests-\(UUID())", defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = HeldDefaults()
         let saved = ["Menus:Open Project": ShortcutChord("p", 3)]
         defaults.set(try JSONEncoder().encode(saved), forKey: "keyboardShortcuts.v1")
         #expect(ShortcutSettings(defaults: defaults).menu("o", modifiers: .command) == ShortcutChord("p", 3))

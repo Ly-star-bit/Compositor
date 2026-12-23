@@ -59,7 +59,7 @@ final class CameraRawMaskEdit {
         self.size = size
         self.picture = picture
         let source = layer.mask == nil ? nil : layer.adjustment?.cameraRawMask
-        let recipe = CameraRawMaskRecipe(base: source == nil ? layer.mask : nil, shape: source)
+        let recipe = CameraRawMaskRecipe(base: source == nil ? layer.mask : nil, shape: source, isEnabled: layer.mask?.isEnabled ?? true)
         self.recipe = recipe
         opening = Drawn(recipe: recipe, mask: layer.mask)
     }
@@ -69,6 +69,13 @@ final class CameraRawMaskEdit {
         if recipe == opening.recipe { return opening }
         if recipe.shape == nil, recipe.base == nil || !recipe.isInverted { return Drawn(recipe: recipe, mask: recipe.base) }
         return drawn.last { $0.recipe == recipe }
+    }
+    /// What to draw for `recipe`. A mask made from the picture and only turned round since the panel opened is that mask
+    /// turned round: made again, from a picture that may have changed, it would be another.
+    func drawing(_ recipe: CameraRawMaskRecipe) -> CameraRawMaskRecipe {
+        guard let shape = recipe.shape, recipe.base == nil, shape.kind.readsPicture, let mask = opening.mask, var made = opening.recipe.shape else { return recipe }
+        made.isInverted.toggle()
+        return made == shape ? CameraRawMaskRecipe(base: mask, isInverted: true, isEnabled: recipe.isEnabled) : recipe
     }
     func remember(_ made: Drawn) {
         drawn.append(made)
@@ -251,6 +258,8 @@ extension EditorSession {
                 edit.settingsPast.removeLast()
                 masks.past.removeLast()
                 masks.recipe = before
+                // Its step gone, the next color makes one again, in the same press or another.
+                edit.changePress = nil
             }
             guard AdjustmentColor(color) != before.shape?.color else { self.renderCameraRawMask(); return }
             self.changeCameraRawMask { $0.color = AdjustmentColor(color) }
@@ -271,6 +280,8 @@ extension EditorSession {
         guard tool == .brush else { return }
         selectLayerTarget(id, mask: true)
         guard isMaskSelected else { return }
+        // Turned off, a mask can't be painted on.
+        if layer.mask?.isEnabled == false { toggleLayerMask() }
         brushMode = .paint
         maskPaintWhite = true
     }
@@ -313,15 +324,15 @@ extension EditorSession {
         }
         masks.wanted = masks.recipe
         guard masks.rendering == nil else { return }
-        let size = masks.size, picture = masks.picture, place = layer.transform
+        let size = masks.size, picture = masks.picture, place = layer.transform, isLinked = masks.opening.mask?.isLinked ?? true
         masks.rendering = Task { @MainActor [weak self, weak masks] in
             while let masks, let recipe = masks.wanted {
                 masks.wanted = nil
-                let shows = masks.showsMask
+                let shows = masks.showsMask, drawing = masks.drawing(recipe)
                 let result = await Task.detached(priority: .userInitiated) { () -> Result<(LayerMask?, CGImage?), any Error> in
                     Result {
-                        guard let image = try CameraRawMaskRender.mask(recipe, size: size, place: place, picture: picture) else { return (nil, nil) }
-                        return (LayerMask(asset: try LayerMask.asset(from: image)), shows ? try CameraRawMaskRender.overlay(image) : nil)
+                        guard let image = try CameraRawMaskRender.mask(drawing, size: size, place: place, picture: picture) else { return (nil, nil) }
+                        return (LayerMask(asset: try LayerMask.asset(from: image), isEnabled: recipe.isEnabled, isLinked: isLinked), shows ? try CameraRawMaskRender.overlay(image) : nil)
                     }
                 }.value
                 guard let self, self.filterEdit === edit else { break }
@@ -398,7 +409,7 @@ extension EditorSession {
         if whole { document?.layers[index].adjustment?.cameraRawMask?.isInverted.toggle() } else { document?.layers[index].adjustment?.cameraRawMask = nil }
         guard let masks = cameraRawMaskEdit, masks.layerID == layer.id else { return }
         recordCameraRawMaskStep()
-        if !whole { masks.recipe = CameraRawMaskRecipe(base: layer.mask) }
+        if !whole { masks.recipe = CameraRawMaskRecipe(base: layer.mask, isEnabled: layer.mask?.isEnabled ?? true) }
         else if masks.recipe.base == nil { masks.recipe.shape?.isInverted.toggle() }
         else { masks.recipe.isInverted.toggle() }
         masks.remember(CameraRawMaskEdit.Drawn(recipe: masks.recipe, mask: layer.mask))
@@ -421,7 +432,8 @@ extension EditorSession {
             old.mask?.asset.image === mask.asset.image && old.maskTransform.samePlacement(as: layer.maskTransform)
         }
         if let old = before.layers.first(where: { $0.id == layer.id }) {
-            return old.adjustment?.cameraRawMask != source || document?.place != before.place || same(old)
+            // The canvas made larger to the right or below leaves everything where it was.
+            return old.adjustment?.cameraRawMask != source || document?.place != before.place || document?.size != before.size || same(old)
         }
         // A copy made here, or brought from another project: that one lies where its shape says only if it still covers
         // the canvas from its corner.

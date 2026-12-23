@@ -18,6 +18,8 @@ nonisolated struct CameraRawMaskRecipe: Equatable, Sendable {
     var combination = CameraRawMaskCombination.add
     /// All of it the other way round. A shape alone is turned round in its own settings instead.
     var isInverted = false
+    /// Turned off, as the layer's mask can be, it stays so however it's changed; another put in its place is on.
+    var isEnabled = true
 
     /// What the layer remembers of it.
     var source: CameraRawMaskSource? { base == nil ? shape : nil }

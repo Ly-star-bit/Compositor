@@ -80,6 +80,8 @@ extension EditorSession {
         transformEdit = nil
         guideDrag = nil
         document = nil
+        cameraRawPictures.clear()
+        sampledWhole = nil
         activeLayerID = nil
         renamingLayerID = nil
         projectURL = nil

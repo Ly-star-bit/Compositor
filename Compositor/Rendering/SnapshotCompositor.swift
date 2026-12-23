@@ -38,9 +38,9 @@ nonisolated struct SnapshotCompositor {
     /// `region` of the document (all of it, when left out) flattened: at 8 bits a channel; with `sixteenBit` at 16; and
     /// with `hdr` too in half floats, keeping light brighter than white. Where strips can be used there is one for each
     /// of `cores`, or as many as `strips` says, for the tests that check any number comes out alike. `below`: the region of
-    /// the layers under these, composited already.
+    /// the layers under these, composited already. `made`: the pictures of Camera Raw layers there are (`picture(under:)`).
     static func composite(_ snapshot: ProjectSnapshot, region: CGRect? = nil, sixteenBit: Bool = false, hdr: Bool = false,
-                          over below: CGImage? = nil,
+                          over below: CGImage? = nil, made: [UUID: (image: CGImage, frame: CGRect)] = [:],
                           cores: Int = ProcessInfo.processInfo.activeProcessorCount, strips: Int? = nil) throws -> CGImage {
         for layer in snapshot.manifest.layers {
             guard layer.imageFile == nil || snapshot.images[layer.id] != nil,
@@ -51,6 +51,7 @@ nonisolated struct SnapshotCompositor {
         return try autoreleasepool {
             var compositor = SnapshotCompositor(snapshot, sixteenBit: sixteenBit, hdr: hdr && sixteenBit)
             compositor.below = below
+            compositor.made = made
             return try compositor.composite(region, cores: cores, strips: strips)
         }
     }
@@ -273,13 +274,14 @@ nonisolated struct SnapshotCompositor {
 extension EditorSession {
     /// `layers` of the document (all of them, when left out) as the canvas shows them, to be composited away from the main
     /// thread: the picture `drawLiveComposite` draws. Unlike `projectSnapshot`, which a save writes, it holds what is only
-    /// being shown: a blend mode being tried, a shape's color being chosen, layers held back to compare.
-    func shownSnapshot(of layers: [ImageLayer]? = nil) -> ProjectSnapshot? {
+    /// being shown: a blend mode being tried, a shape's color being chosen, layers held back to compare. `onCanvas`: for a
+    /// picture only the canvas shows, with the frame a movie is showing too.
+    func shownSnapshot(of layers: [ImageLayer]? = nil, onCanvas: Bool = false) -> ProjectSnapshot? {
         guard let document else { return nil }
         var images: [UUID: ImportedImage] = [:]
         var masks: [UUID: ImportedImage] = [:]
         let records = (layers ?? document.layers).map { layer -> ProjectLayerRecord in
-            var shown = displayedLayer(for: layer)
+            var shown = displayedLayer(for: layer, onCanvas: onCanvas)
             shown.transform = displayedTransform(for: layer)
             shown.mask?.placement = displayedMaskPlacement(for: layer)
             if layer.adjustment != nil, transformEdit?.group != nil, let mask = displayedAdjustmentMask(for: layer, distorted: false) { shown.mask = mask }

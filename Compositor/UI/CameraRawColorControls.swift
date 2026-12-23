@@ -8,6 +8,8 @@ struct CameraRawCurveControls: View {
     /// region and the amount it started at. The Point page's drags are the edit's `curveEditor`'s, as Image › Curves' are.
     private enum Drag { case divider(Int), region(WritableKeyPath<CameraRawCurveSettings, Double>, Double) }
     @State private var drag: Drag?
+    /// The tones the curve shown is given, once counted.
+    @State private var tones: [Double]?
     @FocusState private var graphFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
@@ -67,14 +69,9 @@ struct CameraRawCurveControls: View {
             Canvas { context, canvasSize in
                 let parametric = edit?.cameraRawCurvePage != .point
                 let plot = plot(in: canvasSize)
-                // Behind the curve, the tones the histogram above counts: the picture as graded, curve and all.
-                if let scope = edit?.cameraRawScope {
-                    let count = min(scope.red.count, scope.green.count, scope.blue.count)
-                    var tones = [Double](repeating: 0, count: count)
-                    for index in 0..<count {
-                        let sum: Double = scope.red[index] + scope.green[index] + scope.blue[index]
-                        tones[index] = sum / 3
-                    }
+                // Behind the curve, the tones it is given, as in Photoshop: the picture after Light and Color, before the curve
+                // moves anything. The histogram above counts the picture as graded, curve and all.
+                if let tones {
                     ToneGraph.histogramLine(context, ToneGraph.smoothed(tones), peak: LevelsHistogramDisplay.scale(for: tones), in: plot,
                                             color: palette.histogram)
                 }
@@ -139,7 +136,16 @@ struct CameraRawCurveControls: View {
             })
         }
         .toneGraphWell(palette)
+        .task(id: edit?.curveTones, priority: .utility) {
+            // They wait for a slider to rest; drawing the curve doesn't change them.
+            if tones != nil { try? await Task.sleep(for: .milliseconds(80)) }
+            guard !Task.isCancelled, let counted = await edit?.curveTones.count(), !Task.isCancelled else { return }
+            tones = counted
+        }
         .curveKeys($graphFocused, isActive: edit?.cameraRawCurvePage == .point, change: changeCurve)
+        .accessibilityElement()
+        .accessibilityLabel(edit?.cameraRawCurvePage == .point ? "Curve, \((edit?.cameraRawPointChannel ?? .rgb).title)" : "Parametric curve")
+        .accessibilityValue(edit?.cameraRawCurvePage == .point ? edit?.curveEditor.spoken(currentPoints) ?? "" : spokenRegions)
         // A point moved on the picture is the keys' to go on with.
         .onChange(of: edit?.cameraRawDrag == nil) { _, ended in
             if ended, edit?.targetsCameraRawCurve == true, edit?.cameraRawCurvePage == .point { graphFocused = true }
@@ -150,6 +156,13 @@ struct CameraRawCurveControls: View {
     /// clear of the dividers' strip along the foot.
     private func plot(in size: CGSize) -> CGRect {
         ToneGraph.plot(in: size, bottom: edit?.cameraRawCurvePage == .point ? 0 : Self.dividerStrip)
+    }
+
+    /// What VoiceOver says of the parametric curve. The sliders under it set the same four.
+    private var spokenRegions: String {
+        let curve = raw.curve
+        func whole(_ value: Double) -> Int { Int(value.rounded()) }
+        return String(localized: "Highlights \(whole(curve.highlights)), lights \(whole(curve.lights)), darks \(whole(curve.darks)), shadows \(whole(curve.shadows))")
     }
 
     private var currentPoints: [CurvePoint] { raw.curve[edit?.cameraRawPointChannel ?? .rgb] }

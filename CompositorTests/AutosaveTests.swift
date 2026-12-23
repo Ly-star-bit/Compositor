@@ -378,6 +378,56 @@ struct AutosaveTests {
         #expect(copies().count == 1)
     }
 
+    /// A whole photo grade can be made in one opening of a layer's Camera Raw panel: a copy made meanwhile holds what OK
+    /// would leave, mask and all, and the document and its history know nothing of it.
+    @Test func anOpenCameraRawPanelIsInTheCopy() async throws {
+        defer { cleanUp() }
+        let first = try run(), session = first.current.session, autosave = try #require(first.autosave)
+        session.createDocument(width: 80, height: 60)
+        session.insert(try image(80, 60))
+        let id = try CameraRawLayerRenderingTests.addRaw(CameraRawLayerRenderingTests.grades[0].raw, to: session)
+        session.history.markSaved()
+        session.adjustmentEditingID = id
+        await session.beginAdjustmentEditing(id)
+        let edit = try #require(session.filterEdit)
+        func rested() async throws { for _ in 0..<500 where !session.restsInCameraRawPanel { try await Task.sleep(for: .milliseconds(10)) } }
+        try await rested()
+        #expect(await autosave.copyChanged() && copies().isEmpty, "nothing changed")
+        await session.makeCameraRawMask(.radial)
+        var settings = edit.settings
+        settings.cameraRaw.exposure = 1.5
+        // With the preview's checkbox off, the layer itself doesn't show it.
+        session.updateFilter(settings, preview: false)
+        try await rested()
+        let document = session.document, steps = session.history.undoCount, revision = session.history.currentRevision
+        #expect(session.document?.layers.last?.adjustment?.cameraRaw.exposure != 1.5)
+        #expect(await autosave.copyChanged())
+        let copy = try #require(copies().first), written = try files(in: copy).mapValues(\.inode)
+        #expect(session.document == document && session.history.undoCount == steps && session.history.currentRevision == revision)
+        #expect(session.filterEdit === edit && session.history.isEditing && !session.isModified)
+        #expect(await autosave.copyChanged() && copies() == [copy], "the same work isn't copied again")
+        #expect(try files(in: copy).mapValues(\.inode) == written)
+
+        // Another run opens it: the document the panel's OK leaves here.
+        let read = try await ProjectStore().load(from: copy)
+        await session.commitFilter()
+        let left = try #require(session.document?.layers.last), found = try #require(read.documentLayers.last)
+        #expect(found.adjustment == left.adjustment && found.adjustment?.cameraRaw.exposure == 1.5 && found.adjustment?.cameraRawMask != nil)
+        #expect(try bytes(try #require(found.mask?.asset.image)) == bytes(try #require(left.mask?.asset.image)) && found.mask?.placement == left.mask?.placement)
+        #expect(session.history.undoCount == steps + 1)
+
+        // Canceled, nothing is unsaved, and the copy goes.
+        session.undo()
+        session.history.markSaved()
+        session.adjustmentEditingID = id
+        await session.beginAdjustmentEditing(id)
+        session.updateFilter(settings, preview: true)
+        try await rested()
+        #expect(await autosave.copyChanged() && copies().count == 1)
+        session.cancelFilter()
+        #expect(await autosave.copyChanged() && copies().isEmpty)
+    }
+
     /// Begun between two edits, a copy stops between two files while the person does something, and goes on after.
     @Test func aCopyUnderWayPausesForAnEdit() async throws {
         defer { cleanUp() }
@@ -735,13 +785,4 @@ struct AutosaveTests {
         #expect(await autosave.delete(try #require(autosave.recovered.first)) == nil)
         #expect(autosave.recovered.isEmpty && copies().count == 1)
     }
-}
-
-/// Settings that never reach the disk.
-private final class HeldDefaults: UserDefaults {
-    private var values: [String: Any] = [:]
-    override func object(forKey name: String) -> Any? { values[name] }
-    override func integer(forKey name: String) -> Int { values[name] as? Int ?? 0 }
-    override func set(_ value: Bool, forKey name: String) { values[name] = value }
-    override func set(_ value: Int, forKey name: String) { values[name] = value }
 }

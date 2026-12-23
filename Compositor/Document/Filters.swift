@@ -720,6 +720,10 @@ final class FilterEdit {
     var settingsPast: [FilterSettings] = []
     var settingsFuture: [FilterSettings] = []
     @ObservationIgnored var changePress: Int?
+    /// How long the first of a Camera Raw layer's previews took since the mouse went down for `press`, and whether one of
+    /// the next, which give way to the canvas, came late for it (`renderFilterPreview`). And how many presses in a row had one.
+    @ObservationIgnored var previewPace: (press: Int, first: Duration, isLate: Bool)?
+    @ObservationIgnored var latePresses = 0
     /// Undoing or redoing: the change isn't another step.
     @ObservationIgnored var restoringSettings = false
     let kind: FilterKind
@@ -1336,6 +1340,7 @@ extension EditorSession {
         }
         if edit.kind.isAutomatic, edit.previewTask == nil, edit.preparedPreview != nil, edit.preparedSettings == edit.settings { brushRevision += 1; return }
         guard preview || edit.kind == .contentAwareFill else {
+            releasePreview(of: edit)
             edit.pending = nil; edit.preparedPreview = nil; brushRevision += 1
             return
         }
@@ -1355,9 +1360,16 @@ extension EditorSession {
         let hdrSource = edit.kind.isAutomatic ? nil : edit.hdrPreviewSource
         edit.preparing = true
         edit.previewError = nil
+        // With all cores at work on a preview as urgent as Core Image's own threads, every few frames of the canvas wait 60
+        // to 120 ms for one of them. A Camera Raw layer's canvas follows the slider meanwhile, so while one is dragged only
+        // the first preview is: the others give way until one comes late, and no more once that happened twice in a row, as
+        // on a Mac with much else to do.
+        let press = adjustmentEditingID != nil && edit.latePresses < 2 ? edit.changePress : nil
+        let pace = edit.previewPace.flatMap { $0.press == press ? $0 : nil }, givesWay = pace?.isLate == false
         edit.previewTask = Task { @MainActor [weak self, weak edit] in
-            let result = await Task.detached(priority: .userInitiated) { () -> (CGImage?, CameraRawScope?, String?, CameraRawTables.Brightness?) in
+            let result = await Task.detached(priority: givesWay ? .utility : .userInitiated) { () -> (CGImage?, CameraRawScope?, String?, CameraRawTables.Brightness?, Duration) in
                 var run = job
+                let start = ContinuousClock.now
                 // Measure once on the worker, then reuse it for every slider update in this session.
                 if run.kind == .cameraRaw, run.cameraRawBrightness == nil {
                     run.cameraRawBrightness = CameraRawTables.brightness(of: run.image)
@@ -1367,20 +1379,29 @@ extension EditorSession {
                     if let hdrSource {
                         let made = try PixelFilter.previewHDR(run, from: hdrSource)
                         let scope = run.kind == .cameraRaw ? try CameraRawScope.preview(run).scope : nil
-                        return (try DeepLayer.dithered(made), scope, nil, run.cameraRawBrightness)
+                        return (try DeepLayer.dithered(made), scope, nil, run.cameraRawBrightness, .now - start)
                     }
                     if run.kind == .cameraRaw {
                         let made = try CameraRawScope.preview(run)
-                        return (made.image, made.scope, nil, run.cameraRawBrightness)
+                        return (made.image, made.scope, nil, run.cameraRawBrightness, .now - start)
                     }
-                    return (try PixelFilter.run(run), nil, nil, run.cameraRawBrightness)
+                    return (try PixelFilter.run(run), nil, nil, run.cameraRawBrightness, .now - start)
                 } catch {
-                    return (nil, nil, error.localizedDescription, run.cameraRawBrightness)
+                    return (nil, nil, error.localizedDescription, run.cameraRawBrightness, .now - start)
                 }
             }.value
+            if let self, let edit, edit.preview, let image = result.0 { await self.sendPreview(image, of: edit, at: placement) }
             guard let self, let edit, self.filterEdit === edit, !Task.isCancelled else {
+                if let image = result.0, image !== job.image { GPUCanvasRenderer.shared?.release(image) }
                 if job.cameraRawUsesGPU { Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() } }
                 return
+            }
+            if givesWay, let pace, result.4 > pace.first * 1.5 {
+                edit.previewPace?.isLate = true
+                edit.latePresses += 1
+            } else if pace == nil, let press {
+                if edit.previewPace?.isLate == false { edit.latePresses = 0 }
+                edit.previewPace = (press, result.4, false)
             }
             edit.previewTask = nil
             edit.preparing = false
@@ -1391,6 +1412,7 @@ extension EditorSession {
             edit.previewError = result.2
             if let scope = result.1 { edit.cameraRawScope = scope }
             if (edit.preview || edit.kind.isAutomatic), current || !edit.kind.isAutomatic {
+                self.releasePreview(of: edit)
                 edit.preparedPreview = result.0
                 edit.preparedTransform = placement
                 edit.preparedSettings = current ? job.settings : nil
@@ -1399,6 +1421,21 @@ extension EditorSession {
             }
             self.renderFilterPreview(edit)
         }
+    }
+
+    /// Puts a large preview into its texture before it's shown, so no frame waits for that: 25 ms for 24 megapixels. An
+    /// adjustment layer's goes there by its canvas (`CameraRawPictures`).
+    private func sendPreview(_ image: CGImage, of edit: FilterEdit, at placement: LayerTransform?) async {
+        guard adjustmentEditingID == nil, filterEdit === edit, image.width * image.height > 2_500_000, let renderer = GPUCanvasRenderer.shared else { return }
+        let transform = placement ?? edit.transform
+        let factor = transform.size.width * viewport.pointsPerPixel * viewport.backingScale / CGFloat(image.width)
+        await renderer.send(image, level: transform.sampling == .nearest ? 0 : DownsampleCache.level(for: factor))
+    }
+    /// Lets go of the textures of the preview `edit` has up, which nothing draws once another is or the panel closes: kept
+    /// as long as other pictures' are, the last ones of a drag came to gigabytes.
+    private func releasePreview(of edit: FilterEdit) {
+        guard adjustmentEditingID == nil, let image = edit.preparedPreview, image !== edit.previewSource else { return }
+        GPUCanvasRenderer.shared?.release(image)
     }
 
     var canUndoFilterChange: Bool { filterEdit.map { !$0.committing && !$0.settingsPast.isEmpty } ?? false }
@@ -1439,6 +1476,7 @@ extension EditorSession {
         if edit.kind == .cameraRaw, edit.previewJob.cameraRawUsesGPU {
             Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() }
         }
+        releasePreview(of: edit)
         filterEdit = nil
         brushRevision += 1
     }
@@ -1462,7 +1500,10 @@ extension EditorSession {
         if case .volumetricLight = colorPicker?.target { closeColorPicker(commit: true) }
         if case .relightLight = colorPicker?.target { closeColorPicker(commit: true) }
         if case .dither = colorPicker?.target { closeColorPicker(commit: true) }
+        // The panel may have been closed, and another opened, while its mask was waited for: this OK wasn't for that one.
+        let pressed = filterEdit
         await settleCameraRawMask()
+        guard filterEdit === pressed else { return }
         if finishAdjustmentEditing(commit: true) { return }
         guard let edit = filterEdit, !edit.committing else { return }
         if edit.kind.isAutomatic {
@@ -1504,6 +1545,8 @@ extension EditorSession {
         isProjectBusy = true
         // The preview stays up until the result is on the layer, so the canvas never flashes the original.
         defer {
+            // An automatic filter's may be the layer's picture now.
+            if !edit.kind.isAutomatic { releasePreview(of: edit) }
             filterEdit = nil; isProjectBusy = false; brushRevision += 1
             if edit.kind == .cameraRaw, edit.previewJob.cameraRawUsesGPU {
                 Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() }

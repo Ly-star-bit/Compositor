@@ -120,13 +120,19 @@ extension FilterEdit {
 extension EditorSession {
     /// Puts one section of the open Camera Raw panel back to its defaults. The section shows again, since its eye
     /// only appears while it changes something: left hidden, the next change to it would be made unseen.
-    func resetCameraRaw(_ group: CameraRawGroup) {
+    func resetCameraRaw(_ group: CameraRawGroup) { resetCameraRaw([group]) }
+
+    /// The same for several sections, all of them unless told otherwise, as one step. A mask on the layer stays.
+    func resetCameraRaw(_ groups: [CameraRawGroup] = CameraRawGroup.allCases) {
         guard let edit = filterEdit, edit.kind == .cameraRaw, !edit.committing else { return }
         var settings = edit.settings
-        settings.cameraRaw = settings.cameraRaw.resetting(group)
-        edit.setShows(group, true)
-        if group == .mixer { edit.cameraRawPointIndex = 0 }
-        if group == .geometry { edit.cameraRawGuideDraft = nil }
+        for group in groups {
+            settings.cameraRaw = settings.cameraRaw.resetting(group)
+            edit.setShows(group, true)
+        }
+        if groups.contains(.mixer) { edit.cameraRawPointIndex = 0 }
+        if groups.contains(.geometry) { edit.cameraRawGuideDraft = nil }
+        if groups.contains(.curve) { edit.curveEditor.deselect() }
         updateFilter(settings, preview: edit.preview)
     }
 }

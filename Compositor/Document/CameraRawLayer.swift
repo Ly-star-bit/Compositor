@@ -38,8 +38,9 @@ nonisolated extension CameraRawSettings {
     /// `perPixel` as a color lookup (red fastest, straight RGBA floats, `CameraRawLayer.dimension(of:)` to a side) for a
     /// picture this bright.
     func perPixelCube(brightness: CameraRawTables.Brightness) throws -> Data {
-        // A curve with its black or white point moved in turns sharply there, which a coarse lookup would round off.
-        let side = curve.movesEnds ? 64 : 33, lattice = try DeepLayer.context(width: side * side, height: side)
+        // A curve that turns sharply would be rounded off by a coarse lookup.
+        let sharp = curveOutgrowsTable(after: CameraRawTables.stages(for: perPixel, brightness: brightness))
+        let side = sharp ? 64 : 33, lattice = try DeepLayer.context(width: side * side, height: side)
         guard let data = lattice.data else { throw ExportError.render }
         let top = Double(side - 1)
         for green in 0..<side {
@@ -130,7 +131,7 @@ extension EditorSession {
             return String(localized: "This layer is in a folder that isn’t at 100% opacity, which would weaken the new layer as well. Set the folder to 100% first, or use OK.")
         }
         if layer.transform.rotation.truncatingRemainder(dividingBy: 90) != 0, raw.vignetteAmount != 0 || raw.optics.adjusts {
-            return String(localized: "This layer is turned, and in a layer Vignette and Optics go by the upright box around it. Reset them, or use OK, to go on.")
+            return String(localized: "This layer is turned, and in a layer Vignetting and Optics go by the upright box around it. Reset them, or use OK, to go on.")
         }
         return document.layers.count < 10_000 ? nil : ProjectError.tooLarge.localizedDescription
     }
@@ -158,6 +159,8 @@ extension EditorSession {
         if !document.showsOnly(photo, image) { layer.maskSourceID = photo.id }
         let shown = edit.preview && edit.preparedIsGrade && edit.preparedSettings?.cameraRaw == applied.cameraRaw ? edit.preparedPreview : nil
 
+        // Taken along, with its textures.
+        if shown != nil { edit.preparedPreview = nil }
         cancelFilter()
         guard canEditLayers else { return }
         filterMemory.remember(applied.cameraRaw, inLayerOf: document.id)

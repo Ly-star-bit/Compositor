@@ -91,5 +91,8 @@ struct CurvesControls: View {
             }.onEnded { _ in editor.release() })
         } }
         .curveKeys($graphFocused, change: change)
+        .accessibilityElement()
+        .accessibilityLabel("Curve, \(settings.channel.title)")
+        .accessibilityValue(editor.spoken(points))
     }
 }

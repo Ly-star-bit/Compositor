@@ -18,14 +18,18 @@ struct CurvePointControls: View {
             field("Output", \.y, selected.map { points[$0].y }, "Output level of the selected curve point.") { $0.set(output: $1, in: $2, $3) }
                 .padding(.leading, 8)
             Spacer(minLength: 0)
-            button("plus", "Add a point") { $0.add($1) }.disabled(points.count >= editor.rule.most)
-            button("minus", "Remove point") { $0.remove($1) }.disabled(!editor.canRemove(points))
+            let isFull = points.count >= editor.rule.most
+            button("plus", "Add a point", isFull ? "This curve has as many points as it can take." : nil) { $0.add($1) }
+            button("minus", "Remove point", editor.canRemove(points) ? nil : selected == nil ? "Select a point on the curve to remove it."
+                   : "The black and white points can’t be removed, only moved.") { $0.remove($1) }
         }
     }
 
-    private func button(_ symbol: String, _ title: LocalizedStringResource, _ action: @escaping CurveChange) -> some View {
+    /// `reason` is why it can't be pressed now; nil when it can.
+    private func button(_ symbol: String, _ title: LocalizedStringResource, _ reason: LocalizedStringResource?, _ action: @escaping CurveChange) -> some View {
         Button { change(action) } label: { Image(systemName: symbol).frame(width: 14, height: 14) }
-        .help(title)
+        .disabled(reason != nil)
+        .help(reason ?? title)
         .accessibilityLabel(title)
     }
 
@@ -101,6 +105,14 @@ private extension View {
             .frame(width: 50, alignment: .trailing)
             .padding(.horizontal, 5).padding(.vertical, 1)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+    }
+}
+
+extension CurveGraphEditor {
+    /// What VoiceOver says of a curve's graph: the point selected and where it is, or how many there are to select.
+    func spoken(_ points: [CurvePoint]) -> String {
+        guard let index = selected(in: points) else { return String(localized: "\(points.count) points, none selected") }
+        return String(localized: "Point \(index + 1) of \(points.count), input \(Int(rule.level(points[index].x))), output \(Int(rule.level(points[index].y)))")
     }
 }
 

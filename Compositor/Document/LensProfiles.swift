@@ -230,6 +230,8 @@ nonisolated final class LensProfiles: Sendable {
         var lens: Lens?
         /// Otherwise those it may be, likeliest first.
         var suggestions: [Lens] = []
+        /// The photo names its lens, and none of the suggestions is it, only like it.
+        var isUnmeasured = false
     }
 
     /// The camera and lens a photo's metadata names, allowing for the ways brands and models are spelled.
@@ -261,26 +263,34 @@ nonisolated final class LensProfiles: Sendable {
         }
         let focals = naming.focals ?? photo.specification?.focals, aperture = naming.aperture ?? photo.specification?.aperture
         guard focals != nil || !naming.words.isEmpty else { return result }
-        var found: [(lens: Lens, score: Double)] = []
+        func isCoded(_ names: [LensNaming]) -> Bool {
+            let codes = names.compactMap(\.code)
+            return codes.isEmpty || naming.code.map { codes.contains($0) } ?? true
+        }
+        // By its numbers alone, a lens is taken for the photo's only when it needs no adapter there.
+        let isNumbers = Set(naming.words).isSubset(of: maker)
+        func isOwn(_ lens: Lens) -> Bool { !maker.isDisjoint(with: LensNaming.words(lens.maker)) }
+        func isNative(_ lens: Lens) -> Bool { isOwn(lens) || camera.map { lens.mounts.contains($0.mount) } ?? false }
+        var found: [(lens: Lens, score: Double, isSure: Bool, own: Bool)] = []
         for (lens, names) in zip(lenses, namings) where fits(lens) && measured(lens) && reaches(lens) {
-            var best = 0.0
+            var best = 0.0, isSure = false
             for name in names {
                 guard let score = name.score(naming, focals: focals, aperture: aperture, measured: lens.focals, maker: lens.maker) else { continue }
                 best = max(best, score)
+                isSure = isSure || name.isNamed(by: naming, measured: lens.focals, maker: lens.maker, camera: maker)
             }
-            if best > 0 { found.append((lens, best)) }
+            if best > 0 { found.append((lens, best, isSure && isCoded(names) && (!isNumbers || isNative(lens)), isOwn(lens))) }
         }
         // Among equals, the camera's own maker's first.
-        func isOwn(_ lens: Lens) -> Bool { !maker.isDisjoint(with: LensNaming.words(lens.maker)) }
-        found = found.map { (lens: $0.lens, score: $0.score, own: isOwn($0.lens)) }
-            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.own && !$1.own }.map { (lens: $0.lens, score: $0.score) }
+        found.sort { $0.score != $1.score ? $0.score > $1.score : $0.own && !$1.own }
         guard let first = found.first else { return result }
         // Clearly ahead of the rest but itself under another spelling, or the only one it can be on a camera whose lenses are known.
         let others = found.dropFirst().filter { $0.lens.title != first.lens.title }
-        if others.isEmpty ? first.score >= 0.4 || camera != nil && focals != nil : first.score >= 0.4 && first.score - others[0].score > 0.01 {
+        if first.isSure, others.isEmpty ? first.score >= 0.4 || camera != nil && focals != nil : first.score >= 0.4 && first.score - others[0].score > 0.01 {
             result.lens = first.lens
         } else {
             result.suggestions = found.prefix(8).map(\.lens)
+            result.isUnmeasured = !isNumbers && !found.contains(where: \.isSure)
         }
         return result
     }
@@ -473,5 +483,35 @@ nonisolated struct LensNaming: Equatable, Sendable {
         let score = 2 * Double(ours.intersection(given).count) / Double(ours.count + given.count)
         // The numbers alone already say a good deal.
         return theirs == nil ? score : 0.3 + 0.7 * score
+    }
+
+    /// Words that tell a lens from another of its numbers that has the rest of its words: a later version, or one with
+    /// something in it for softer edges.
+    private static let versions: Set<String> = ["ii", "iii", "iv", "vi", "mk", "mark", "ds", "apd", "stf"]
+    /// The same in Canon's names, which its cameras write in full: "EF24mm f/2.8" is not the "EF24mm f/2.8 IS USM".
+    private static let canons: Set<String> = ["is", "usm", "stm", "vcm"]
+    /// Sigma's lines, by the letter on the lens.
+    private static let lines = ["a": "art", "c": "contemporary", "s": "sports"]
+
+    /// Sigma's or Tamron's own number for a lens: "012", or the one of "A036".
+    var code: String? { words.first { $0.count == 3 && Int($0) != nil } }
+
+    /// Whether every word of a photo's naming is this lens's too, and no version of it goes unsaid. "FE 85mm F1.4 GM II"
+    /// is not the first GM, however alike the two are: that one bends lines another way. The names of the lens's maker
+    /// and the camera's, its numbers again and a maker's code ("A036", "012") say nothing against it.
+    func isNamed(by photo: LensNaming, measured: ClosedRange<Double>?, maker: String, camera: Set<String>) -> Bool {
+        let brand = Set(Self.words(maker)), isSigma = brand.contains("sigma")
+        func lined(_ words: [String]) -> Set<String> { Set(isSigma ? words.map { Self.lines[$0] ?? $0 } : words) }
+        let own = lined(words).union(brand), given = lined(photo.words)
+        let code = photo.code
+        let others = given.subtracting(own).subtracting(camera).filter { word in
+            guard let number = Double(word) else { return code == nil || !["a", "b"].contains(word) }
+            let known = [1, aperture, (focals ?? measured)?.lowerBound, (focals ?? measured)?.upperBound].compactMap { $0 }
+            return word != code && !known.contains { abs(number - $0) < 0.05 }
+        }
+        guard others.isEmpty else { return false }
+        // Tamron's "Di III" is a kind of lens, and one measured for two versions names both.
+        if own.contains("di") || own.contains("vers") || given.isSubset(of: camera) { return true }
+        return own.subtracting(given).isDisjoint(with: brand.contains("canon") ? Self.versions.union(Self.canons) : Self.versions)
     }
 }

@@ -79,10 +79,12 @@ struct CameraRawOpticsControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            // The profile's measured fringing is taken out in its place.
+            let isMeasured = raw.optics.usesLens && raw.optics.lens?.red.isEmpty == false
             Toggle("Remove Chromatic Aberration", isOn: binding(\.removeChromaticAberration))
-                .help("Pulls red and blue fringes apart toward the center to reduce color edging.")
-                // The profile's measured fringing is taken out in its place.
-                .disabled(raw.optics.usesLens && raw.optics.lens?.red.isEmpty == false)
+                .disabled(isMeasured)
+                .help(isMeasured ? "The lens profile already takes out the color fringing measured for this lens."
+                      : "Pulls red and blue fringes apart toward the center to reduce color edging.")
             Toggle("Enable Lens Profile Corrections", isOn: enablesProfile)
                 .help("Corrects by the measurements of the lens the photo was taken with, or generically when none is chosen.")
             if raw.optics.enableLensProfile {

@@ -117,6 +117,8 @@ struct CameraRawLensControls: View {
         } else if let photo = session.lensPhoto {
             if match?.lens != nil {
                 Text("A generic correction, not measured for any lens.")
+            } else if match?.isUnmeasured == true {
+                Text("A generic correction. This photo’s lens (\(photo.lens)) isn’t in the database; those listed first are the nearest to it, and bend lines differently.")
             } else if match?.suggestions.isEmpty == false {
                 Text("A generic correction. The photo’s metadata doesn’t tell which of several lenses it was taken with; choose it from the list.")
             } else if match != nil {

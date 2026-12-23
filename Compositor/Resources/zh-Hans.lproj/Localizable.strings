@@ -135,7 +135,7 @@
 "Apply current canvas operation" = "应用当前画布操作";
 "Apply outside this range instead" = "改为应用于此范围之外";
 "Applying…" = "正在应用…";
-"Aquas" = "Aquas";
+"Aquas" = "浅绿色";
 "Aspect" = "长宽比";
 "At 100%, WebP is lossless: every pixel is kept, as in a PNG." = "质量为 100% 时，WebP 为无损格式：与 PNG 一样保留每个像素。";
 "Atkinson (Classic Mac)" = "Atkinson（经典 Mac）";
@@ -588,6 +588,7 @@
 "Emphasizes fine texture over broader edges." = "相比较宽的边缘，更突出精细的纹理。";
 "Empty selection" = "空选区";
 "Enable Lens Profile Corrections" = "启用镜头配置文件校正";
+"The lens profile already takes out the color fringing measured for this lens." = "镜头配置文件已按这支镜头的实测数据去除色差。";
 "Enable Mask" = "启用蒙版";
 "Enabled masks apply here, as on the canvas. Drag or scroll to move around; double-click switches between Fit and 100%." = "已启用的蒙版会像在画布上一样在此生效。拖移或滚动可平移视图；双击可在适合屏幕与 100% 之间切换。";
 "Encoding frame %lld of %lld…" = "正在编码第 %lld 帧，共 %lld 帧…";
@@ -772,7 +773,7 @@
 "Hexagon" = "六边形";
 "Hidden black-and-white and color views, tuned to the face, for checking light and skin tone" = "针对人脸调校的隐藏黑白和彩色视图，用于检查光影和肤色";
 "Hide %@" = "隐藏%@";
-"Hide %@ in the preview" = "在预览中隐藏%@";
+"Hide %@. While it’s hidden, OK leaves it out." = "隐藏%@。隐藏期间点按“确定”，结果中不含它。";
 "Hide All (Black)" = "全部隐藏（黑色）";
 "Hide Color Overlay" = "隐藏颜色叠加";
 "Hide Compositor" = "隐藏 Compositor";
@@ -845,7 +846,7 @@
 "How much of the picture reaches black in a channel: the highest of the three channels' shares, each pixel counted by its opacity." = "画面中有多少像素在某个通道上达到纯黑：取三个通道中占比最高的一个，按每个像素的不透明度加权。";
 "How much of the picture reaches white in a channel: the highest of the three channels' shares, each pixel counted by its opacity." = "画面中有多少像素在某个通道上达到纯白：取三个通道中占比最高的一个，按每个像素的不透明度加权。";
 "How much of the profile distortion correction is applied." = "应用配置文件扭曲校正的程度。";
-"How much of the profile vignetting correction is applied." = "应用配置文件暗角校正的程度。";
+"How much of the profile vignetting correction is applied." = "应用配置文件晕影校正的程度。";
 "How much of the skin’s finest texture, its pores, stays" = "保留多少皮肤最细腻的纹理，即毛孔";
 "How much the beams break up into separate shafts" = "光束分裂成独立光柱的程度";
 "How much the curve also changes color strength. Zero matches Photoshop; lower keeps it to brightness, higher adds more color." = "曲线同时改变颜色强度的程度。0 与 Photoshop 一致；调低则只影响亮度，调高则增加更多色彩。";
@@ -1043,7 +1044,7 @@
 "Makes the picked color stronger or quieter." = "使所选颜色更浓或更淡。";
 "Makes the selected color family lighter or darker." = "使所选色系变亮或变暗。";
 "Makes the selected color family stronger or quieter." = "使所选色系更浓或更淡。";
-"Makes the vignette rounder or more square." = "使暗角更圆或更方。";
+"Makes the vignette rounder or more square." = "使晕影更圆或更方。";
 "Manual" = "手动";
 "Marquee" = "选框";
 "Marquee (M)" = "选框 (M)";
@@ -1097,7 +1098,7 @@
 "Move the red and blue apart, for colored fringes on the lines" = "将红色和蓝色分开，使线条产生彩色边缘";
 "Moves the picture left or right." = "使图片向左或向右移动。";
 "Moves the picture up or down." = "使图片向上或向下移动。";
-"Moves the vignette correction inward or outward." = "使暗角校正向内或向外移动。";
+"Moves the vignette correction inward or outward." = "使晕影校正向内或向外移动。";
 "Movie playhead" = "影片播放头";
 "Movie unavailable. Right-click the timeline to relink and play." = "影片不可用。右键点按时间轴以重新链接并播放。";
 "Movie unavailable. Right-click the timeline to relink and scrub." = "影片不可用。右键点按时间轴以重新链接并拖移浏览。";
@@ -1311,7 +1312,7 @@
 "Proof Colors" = "校样颜色";
 "Proofing %@" = "校样 %@";
 "Protect bright areas near the edge" = "保护边缘附近的亮部区域";
-"Protects bright pixels while a dark vignette is applied. Used by Highlight Priority." = "在应用暗角时保护明亮的像素。供“高光优先”使用。";
+"Protects bright pixels while a dark vignette is applied. Used by Highlight Priority." = "在应用深色晕影时保护明亮的像素。供“高光优先”使用。";
 "Proximity Match" = "近似匹配";
 "Pucker" = "收缩";
 "Pull the mask onto the image's own edges, which recovers hair and fur" = "使蒙版贴合图像自身的边缘，从而找回头发和毛发";
@@ -1459,7 +1460,9 @@
 "Scale width and height together, about the center" = "以中心为基准同时缩放宽度和高度";
 "Scale width and height together, about the reference point" = "以参考点为基准同时缩放宽度和高度";
 "Scanlines" = "扫描线";
+"Camera Raw options" = "Camera Raw 选项";
 "Scope options" = "示波器选项";
+"What the graph shows, and putting every section back to its defaults." = "选择图表显示的内容，或将所有分组复位为默认值。";
 "Screen" = "滤色";
 "Sculpted Portrait" = "雕塑人像";
 "Search Commands" = "搜索命令";
@@ -1500,7 +1503,7 @@
 "Sets how far the glow reaches. Has no effect until Glow is raised." = "设定辉光的扩散范围。在提高“辉光”之前不起作用。";
 "Sets the brightest point. Hold Option to see clipped highlights." = "设定最亮点。按住 Option 键可查看被剪切的高光。";
 "Sets the darkest point. Hold Option to see clipped shadows." = "设定最暗点。按住 Option 键可查看被剪切的阴影。";
-"Sets where the vignette begins, from the center outward." = "设定暗角从中心向外开始的位置。";
+"Sets where the vignette begins, from the center outward." = "设定晕影从中心向外开始的位置。";
 "Settings" = "设置";
 "Shadow Clipping Indicator" = "阴影剪切指示器";
 "Shadows" = "阴影";
@@ -1531,7 +1534,7 @@
 "Shortcuts" = "快捷键";
 "Show" = "显示";
 "Show %@" = "显示%@";
-"Show %@ in the preview" = "在预览中显示%@";
+"Show %@. While it’s hidden, OK leaves it out." = "显示%@。隐藏期间点按“确定”，结果中不含它。";
 "Show All" = "全部显示";
 "Show Color Overlay" = "显示颜色叠加";
 "Show Controls" = "显示控件";
@@ -1588,7 +1591,7 @@
 "Snap To" = "对齐到";
 "Soft Light" = "柔光";
 "Soften the copies, more the farther they're pushed" = "柔化副本，距离越远柔化越强";
-"Softens the edge of the vignette." = "柔化暗角的边缘。";
+"Softens the edge of the vignette." = "柔化晕影的边缘。";
 "Softness" = "柔和度";
 "Software Update" = "软件更新";
 "Solid" = "实线";
@@ -1723,7 +1726,9 @@
 "This import exceeds the current %lld-megapixel document budget or %@-pixel side limit." = "此次导入超出了当前 %lld 百万像素的文档限额或 %@ 像素的边长限制。";
 "This is a ComfyUI workflow as saved for editing. Export it with Workflow › Export (API) instead." = "这是为编辑而存储的 ComfyUI 工作流。请改用“工作流 › 导出 (API)”导出。";
 "This is not a valid Compositor project, or its metadata is damaged." = "这不是有效的 Compositor 项目，或其元数据已损坏。";
+"This is not a valid Compositor project: its layer “%@” has a value that can’t be used, “%@”." = "这不是有效的 Compositor 项目：图层“%1$@”的“%2$@”值无法使用。";
 "This layer supplies a live mask" = "此图层提供实时蒙版";
+"This project’s Liquify layers take up %lld MB, and a project’s can take up %lld MB." = "此项目的液化图层共占用 %1$lld MB，而一个项目的液化图层最多占用 %2$lld MB。";
 "This project exceeds the supported canvas, layer, file-size, or %lld-megapixel document limit." = "此项目超出了支持的画布、图层、文件大小或 %lld 百万像素的文档上限。";
 "This project uses format version %lld. This app supports versions 1–%lld." = "此项目使用格式版本 %lld。本 App 支持版本 1–%lld。";
 "Three-Way" = "三向";
@@ -2525,6 +2530,7 @@
 "Autosave can’t write its recovery copies: %@" = "自动存储无法写入恢复副本：%@";
 "This project is over the size limit" = "此项目超出大小上限";
 "Its layers hold %lld megapixels, and a project can have %lld. It can’t be saved like this. Merge or delete layers to bring it under; nothing was undone." = "图层共 %1$lld 百万像素，而一个项目最多 %2$lld 百万像素，目前无法存储。请合并或删除图层以降到上限以内；刚才的操作没有被撤销。";
+"Its Liquify layers take up %lld MB, and a project’s can take up %lld MB. It can’t be saved like this. Merge or delete some to bring it under; nothing was undone." = "液化图层共占用 %1$lld MB，而一个项目的液化图层最多占用 %2$lld MB，目前无法存储。请合并或删除一些液化图层以降到上限以内；刚才的操作没有被撤销。";
 "Its layer masks hold %lld megapixels, and a project can have %lld. It can’t be saved like this. Apply or delete masks to bring it under; nothing was undone." = "图层蒙版共 %1$lld 百万像素，而一个项目最多 %2$lld 百万像素，目前无法存储。请应用或删除蒙版以降到上限以内；刚才的操作没有被撤销。";
 "This project holds %lld of the %lld megapixels it can." = "此项目已占用 %1$lld 百万像素，上限为 %2$lld 百万像素。";
 "This layer lies too far outside the canvas, so it was brought closer. It still doesn’t show." = "此图层离画布太远，已移近一些，仍然不会显示。";
@@ -2747,6 +2753,14 @@
 "Input level of the selected curve point." = "所选曲线控制点的输入色阶。";
 "Output level of the selected curve point." = "所选曲线控制点的输出色阶。";
 "Add a point" = "添加点";
+"This curve has as many points as it can take." = "这条曲线的控制点已达到上限。";
+"Select a point on the curve to remove it." = "请先在曲线上选择要移除的控制点。";
+"The black and white points can’t be removed, only moved." = "黑点和白点只能移动，不能移除。";
+"Curve, %@" = "曲线，%@";
+"Parametric curve" = "参数曲线";
+"%lld points, none selected" = "%lld 个控制点，未选择任何点";
+"Point %lld of %lld, input %lld, output %lld" = "第 %1$lld 个控制点，共 %2$lld 个，输入 %3$lld，输出 %4$lld";
+"Highlights %lld, lights %lld, darks %lld, shadows %lld" = "高光 %1$lld，亮调 %2$lld，暗调 %3$lld，阴影 %4$lld";
 "Click to add a point. Drag to adjust, or off the graph to remove it." = "点按以添加点，拖移以调整，拖出图表可移除。";
 "This page moves whole ranges of tones up and down. For a curve you shape freely, use Point." = "此页按色调区域整段提亮或压暗。要自由调整曲线形状，请使用“点”。";
 "Drag a point, the black and white points too. Click to add one. Double-click a point, drag it off the graph or press Delete to remove it. The arrow keys move the selected point, ten levels at a time with Shift." = "拖移控制点，黑场和白场控制点也可左右拖移。点按可添加控制点。双击控制点、将其拖出图表或按 Delete 键可将其移除。方向键可移动所选控制点，按住 Shift 键每次移动 10 个色阶。";
@@ -2784,6 +2798,7 @@
 "This lens was measured only on a smaller sensor than this one, which says nothing of the corners here. Nothing is corrected." = "这支镜头只在更小的传感器上测量过，无法得知当前画幅边角的情况，因此不做校正。";
 "A fisheye keeps its own projection; only its deviation from it is corrected." = "鱼眼镜头会保留鱼眼投影，只校正与理想投影的偏差。";
 "A generic correction, not measured for any lens." = "当前为通用校正，不是任何镜头的实测数据。";
+"A generic correction. This photo’s lens (%@) isn’t in the database; those listed first are the nearest to it, and bend lines differently." = "当前为通用校正。数据库里没有这张照片所用的镜头（%@）；列表最前面是与它相近的型号，但扭曲程度各不相同。";
 "A generic correction. The photo’s metadata doesn’t tell which of several lenses it was taken with; choose it from the list." = "当前为通用校正。照片元数据对应多支镜头，无法确定是哪一支，请从列表中选择。";
 "A generic correction. No measured lens matches this photo’s (%@)." = "当前为通用校正。没有与这张照片的镜头（%@）匹配的实测数据。";
 "This photo’s RAW was imported with Lens Correction on. A profile would correct it a second time." = "这张照片的 RAW 在导入时已开启“镜头校正”，再用配置文件会重复校正。";
@@ -2882,12 +2897,12 @@
 "This layer is clipped to another one, so nothing can be clipped to it. Release it first, or use OK." = "此图层已剪贴到其他图层，不能再有图层剪贴到它。请先释放剪贴蒙版，或点按“确定”直接应用。";
 "This layer has effects, which a layer above it would change too. Hide them first, or use OK." = "此图层带有图层效果，上方的图层会把效果一并改变。请先隐藏效果，或点按“确定”直接应用。";
 "This layer is in a folder that isn’t at 100% opacity, which would weaken the new layer as well. Set the folder to 100% first, or use OK." = "此图层所在的文件夹不透明度不是 100%，新图层的效果也会随之减弱。请先将文件夹设为 100%，或点按“确定”直接应用。";
-"This layer is turned, and in a layer Vignette and Optics go by the upright box around it. Reset them, or use OK, to go on." = "此图层已旋转，而图层中的“暗角”和“光学”以其外接的正立矩形为准。请先复位这两项，或点按“确定”直接应用。";
+"This layer is turned, and in a layer Vignetting and Optics go by the upright box around it. Reset them, or use OK, to go on." = "此图层已旋转，而图层中的“晕影”和“光学”以其外接的正立矩形为准。请先复位这两项，或点按“确定”直接应用。";
 "New Liquify Adjustment" = "新建液化调整";
 "Edit Liquify Adjustment" = "编辑液化调整";
 "No face found under this layer. The faces in the picture below should be large enough to see clearly, and not turned far away." = "这个图层下面没有找到人脸。下方画面里的脸需要足够大、清晰，且没有大幅侧转。";
 "No body found under this layer. The person in the picture below should show at least their shoulders or hips clearly." = "这个图层下面没有找到人体。下方画面里的人至少要清楚露出肩部或胯部。";
 "Smudge and Blur work on a layer’s pixels. On a liquify layer, choose Liquify." = "涂抹和模糊作用在图层像素上。在液化图层上请选择“液化”。";
 "Select just the liquify layer, shown, with something selected if there’s a selection." = "请只选中液化图层并让它可见；如果有选区，选区里要有内容。";
-"A clipped liquify layer can’t be brushed. Release its clipping mask first." = "剪切蒙版中的液化图层不能用画笔。请先释放剪切蒙版。";
+"A clipped liquify layer can’t be brushed. Release its clipping mask first." = "剪贴蒙版中的液化图层不能用画笔。请先释放剪贴蒙版。";
 "Brushing a liquify layer needs the graphics processor, which isn’t available." = "在液化图层上用画笔需要图形处理器，当前不可用。";

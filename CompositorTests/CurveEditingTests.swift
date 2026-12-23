@@ -483,4 +483,13 @@ import Testing
         #expect(points() == start)
         session.cancelFilter()
     }
+
+    /// VoiceOver is told the point selected and its levels, or that none is.
+    @Test func aCurveTellsVoiceOverItsPoint() {
+        let points = [(0, 0), (102, 180), (255, 255)].map { CurvePoint(x: Double($0.0) / 255, y: Double($0.1) / 255) }
+        var editor = CurveGraphEditor(rule: .cameraRaw)
+        #expect(editor.spoken(points) == String(localized: "\(3) points, none selected"))
+        editor.select(1, in: points)
+        #expect(editor.spoken(points) == String(localized: "Point \(2) of \(3), input \(102), output \(180)"))
+    }
 }

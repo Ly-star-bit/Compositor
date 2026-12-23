@@ -36,6 +36,10 @@ nonisolated enum DocumentLimits {
     static let documentPixelBudget = min(800_000_000,
         max(maxSurfacePixels, Int(clamping: ProcessInfo.processInfo.physicalMemory / 16)))
 
+    /// Total cells of the grids a document's Liquify layers keep their moves in (`LiquifyLayerSettings.cells`). At eight bytes
+    /// a cell they may take up as much as the layers' pixels: 95 of the largest grid the app makes, on a 16 GB Mac.
+    static let liquifyCellBudget = documentPixelBudget / 2
+
     /// The two ceilings as megapixels, for the messages that quote them back to the reader.
     static var maxSurfaceMegapixels: Int { maxSurfacePixels / 1_000_000 }
     static var documentBudgetMegapixels: Int { documentPixelBudget / 1_000_000 }

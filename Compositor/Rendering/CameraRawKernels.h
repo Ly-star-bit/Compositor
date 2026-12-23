@@ -259,6 +259,7 @@ void CR_NAME(adjust_camera_raw_shadows)(uint8_t *rgba, size_t width, size_t heig
         double kp = fmin(kCount - 1, fmax(0, (key - kLow) / kStep));
         int k0 = (int)kp < kCount - 1 ? (int)kp : kCount - 1, k1 = k0 + 1 < kCount ? k0 + 1 : k0;
         double kt = kp - k0;
+        const EncodeLevels *levels = encode_levels();
         in_bands(height, ^(size_t first, size_t last) { for (size_t y = first; y < last; ++y) {
             double fy = fmin(lh - 1, fmax(0, (y + 0.5) / scale - 0.5));
             size_t y0 = (size_t)fy, y1 = y0 + 1 < lh ? y0 + 1 : y0;
@@ -291,7 +292,11 @@ void CR_NAME(adjust_camera_raw_shadows)(uint8_t *rgba, size_t width, size_t heig
                 }
                 double lift = term[0] + term[1] * fmax(detail, 0) + term[2] * fmin(detail, 0);
                 double gain = exp2(lift);
-                CR_NAME(write_pixel)(p, srgb_encode(r * gain), srgb_encode(g * gain), srgb_encode(bl * gain), alpha);
+                if (CR_FULL == 255 && p[3] == CR_FULL) {
+                    p[0] = encoded_level(levels, r * gain);
+                    p[1] = encoded_level(levels, g * gain);
+                    p[2] = encoded_level(levels, bl * gain);
+                } else CR_NAME(write_pixel)(p, srgb_encode(r * gain), srgb_encode(g * gain), srgb_encode(bl * gain), alpha);
             }
         } });
     }
@@ -435,6 +440,12 @@ void CR_NAME(adjust_camera_raw_effects)(uint8_t *rgba, size_t width, size_t heig
         glowBlue = 0.75 - 0.6 * warmth;
         glowGain = glowStyle == 1 ? 1.4 : 1;
     }
+    const double darkening = vignette_darkening(vignetteAmount);
+    // Darkening at 8 bits, as it mostly is, goes from level to level; a color nothing has changed yet is still one.
+    const int darkensLevels = CR_FULL == 255 && vignetteAmount < 0 && vignetteStyle == 0;
+    const int isPlain = !fine && !coarse && dehaze == 0 && !(glowPlane && glow > 0);
+    const EncodeLevels *levels = encode_levels();
+    const double *decode = CR_NAME(decoded)();
     in_bands(height, ^(size_t first, size_t last) { for (size_t y = first; y < last; ++y) {
         CR_PIXEL *row = CR_ROW(rgba, y);
         for (size_t x = 0; x < width; ++x) {
@@ -459,8 +470,17 @@ void CR_NAME(adjust_camera_raw_effects)(uint8_t *rgba, size_t width, size_t heig
                 g = camera_clamp(g + add * glowGreen);
                 b = camera_clamp(b + add * glowBlue);
             }
-            effects_vignette(&r, &g, &b, x, y, width, height, vignetteAmount, vignetteMidpoint, vignetteRoundness,
-                             vignetteFeather, vignetteHighlights, vignetteStyle);
+            if (vignetteAmount != 0) {
+                double mask = effects_vignette_mask(x, y, width, height, vignetteMidpoint, vignetteRoundness, vignetteFeather);
+                if (darkensLevels && mask > 0 && p[3] == CR_FULL) {
+                    double gain = vignette_gain(r, g, b, darkening, mask, vignetteHighlights);
+                    p[0] = encoded_level(levels, (isPlain ? decode[p[0]] : srgb_decode(r)) * gain);
+                    p[1] = encoded_level(levels, (isPlain ? decode[p[1]] : srgb_decode(g)) * gain);
+                    p[2] = encoded_level(levels, (isPlain ? decode[p[2]] : srgb_decode(b)) * gain);
+                    continue;
+                }
+                effects_vignette(&r, &g, &b, mask, vignetteAmount, darkening, vignetteHighlights, vignetteStyle);
+            }
             CR_NAME(write_pixel)(p, r, g, b, alpha);
         }
     } });
@@ -474,7 +494,11 @@ void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t 
                                    const float *toneLut, const float *redLut, const float *greenLut, const float *blueLut,
                                    double refineSaturation, const float *mixer, int pointCount, const float *points,
                                    const float *grade, double blending, double balance, int visualize,
-                                   const float *mixerTable, const float *gradeTable, int grid) {
+                                   const float *before, const float *mixerTable, const float *gradeTable, int grid) {
+    // Without a point color, or a slider of the formulas' own (the tables do their work now), nothing comes after the tables.
+    int formulas = pointCount > 0;
+    for (int i = 0; i < 24; ++i) if (mixer[i] != 0) formulas = 1;
+    for (int wheel = 0; wheel < 4; ++wheel) if (grade[wheel * 3 + 1] > 0 || grade[wheel * 3 + 2] != 0) formulas = 1;
     in_bands(height, ^(size_t first, size_t last) { for (size_t y = first; y < last; ++y) {
         CR_PIXEL *row = CR_ROW(rgba, y);
         for (size_t x = 0; x < width; ++x) {
@@ -482,6 +506,7 @@ void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t 
             double alpha = p[3];
             if (!alpha) continue;
             double r = fmin(1.0, p[0] / alpha), g = fmin(1.0, p[1] / alpha), b = fmin(1.0, p[2] / alpha);
+            if (before) composed_lookup(before, grid, &r, &g, &b);
             // The tone curve works on red, green and blue alike, as Photoshop's does, so contrast brings color strength
             // with it. Refine Saturation below zero eases toward changing brightness alone (−100), and above zero adds
             // more color.
@@ -500,6 +525,11 @@ void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t 
             r = curvedR; g = curvedG; b = curvedB;
             r = lut_at(redLut, r); g = lut_at(greenLut, g); b = lut_at(blueLut, b);
             if (mixerTable) composed_lookup(mixerTable, grid, &r, &g, &b);
+            if (!formulas) {
+                if (gradeTable) composed_lookup(gradeTable, grid, &r, &g, &b);
+                CR_NAME(write_pixel)(p, r, g, b, alpha);
+                continue;
+            }
             double h, s, l;
             rgb_to_hsl(r, g, b, &h, &s, &l);
             double sourceHue = h, sourceSat = s, sourceLum = l;

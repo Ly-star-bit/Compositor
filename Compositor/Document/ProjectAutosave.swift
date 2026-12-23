@@ -29,8 +29,12 @@ final class ProjectAutosave {
     @ObservationIgnored private let defaults: UserDefaults
     /// Whether a mouse button is down: a drag the documents may know nothing of yet, such as a slider's.
     @ObservationIgnored var pointerIsDown: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
-    /// The revision each tab's copy holds.
-    @ObservationIgnored private var copied: [UUID: UUID] = [:]
+    /// What each tab's copy holds: a revision of the document, and over it what an open Camera Raw panel has for its layer.
+    private struct Held: Equatable {
+        let revision: UUID, panel: ImageLayer?
+        @MainActor init(_ session: EditorSession) { revision = session.history.currentRevision; panel = session.cameraRawWork }
+    }
+    @ObservationIgnored private var copied: [UUID: Held] = [:]
     @ObservationIgnored private var writing: (tab: UUID, task: Task<Void, Error>)?
     @ObservationIgnored private var discarding: Task<Void, Never>?
     @ObservationIgnored private var timer: Task<Void, Never>?
@@ -91,9 +95,9 @@ final class ProjectAutosave {
         for tab in workspace?.quitOrder ?? [] {
             guard isOpen(tab.id) else { continue }
             let session = tab.session
-            guard session.document != nil, session.isModified else { discard(tab.id); continue }
+            guard session.document != nil, session.isModified || session.holdsCameraRawWork else { discard(tab.id); continue }
             // Turned off, it writes no more, but a copy already there goes only as any other does.
-            guard Self.isEnabled(defaults), copied[tab.id] != session.history.currentRevision else { continue }
+            guard Self.isEnabled(defaults), copied[tab.id] != Held(session) else { continue }
             guard canCopy(tab) else { isDone = false; continue }
             await write(tab)
         }
@@ -107,14 +111,20 @@ final class ProjectAutosave {
     private func canCopy(_ tab: ProjectTab) -> Bool {
         guard let workspace else { return false }
         return !pointerIsDown() && !workspace.isManaging && !tab.controller.isWriting
-            && tab.session.isBetweenEdits && workspace.current.session.isBetweenEdits
+            && [tab.session, workspace.current.session].allSatisfy { $0.isBetweenEdits || $0.restsInCameraRawPanel }
     }
 
     private func write(_ tab: ProjectTab) async {
         let session = tab.session, id = tab.id
-        let revision = session.history.currentRevision
+        let held = Held(session)
         let began = ContinuousClock.now
-        guard let snapshot = session.projectSnapshot() else { return }
+        guard var snapshot = session.projectSnapshot() else { return }
+        // Only the copy has it: the document and its history wait for the panel's OK.
+        if let panel = held.panel, let index = snapshot.manifest.layers.firstIndex(where: { $0.id == panel.id }) {
+            var manifest = snapshot.manifest
+            manifest.layers[index].adjustment = panel.adjustment
+            snapshot = ProjectSnapshot(manifest: manifest, images: snapshot.images, masks: snapshot.masks, animations: snapshot.animations)
+        }
         lastHold = began.duration(to: .now)
         let record = RecoveryRecord(name: tab.title, width: snapshot.manifest.width, height: snapshot.manifest.height,
                                     layerCount: snapshot.manifest.layers.count, original: session.projectURL,
@@ -130,7 +140,7 @@ final class ProjectAutosave {
         case .success:
             // Saved or closed as it finished: the copy is already on its way out.
             guard !task.isCancelled, isOpen(id) else { return }
-            copied[id] = revision
+            copied[id] = held
             said = []
             problem = nil
         case .failure(let error as RecoveryProblem): say(error, about: tab)
@@ -225,7 +235,7 @@ final class ProjectAutosave {
             let tab = workspace.openRecovered(snapshot, record: record, original: original)
             recovered = recovered.filter { $0.id != copy.id }
             // Should that fail, the copy stays where it is and is offered again next time.
-            if (try? await store.adopt(copy, as: tab.id)) != nil { copied[tab.id] = tab.session.history.currentRevision }
+            if (try? await store.adopt(copy, as: tab.id)) != nil { copied[tab.id] = Held(tab.session) }
             return nil
         } catch { return error.localizedDescription }
     }

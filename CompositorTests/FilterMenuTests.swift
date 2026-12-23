@@ -4,11 +4,7 @@ import Testing
 
 @MainActor
 struct FilterMenuTests {
-    private let defaults: UserDefaults
-
-    init() throws {
-        defaults = try #require(UserDefaults(suiteName: "FilterMenuTests-\(UUID())"))
-    }
+    private let defaults = HeldDefaults()
 
     @Test func bothMenusRememberTheSameChoices() {
         let settings = FilterMenuSettings(defaults: defaults)

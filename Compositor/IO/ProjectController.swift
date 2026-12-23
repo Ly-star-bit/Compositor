@@ -15,6 +15,8 @@ final class ProjectController {
     var recoveredOriginal: URL?
     /// Tests assign this to answer without an alert.
     var confirmsReplacing: ((URL) async -> ReplacingOriginal)?
+    /// Likewise for the question whether to save.
+    var answersSaving: (() async -> NSApplication.ModalResponse)?
     var canStart: Bool {
         session.canStartProjectOperation && workspace?.isManaging != true
     }
@@ -484,9 +486,20 @@ final class ProjectController {
     }
 
     func confirmQuit() async -> Bool {
+        var answer: NSApplication.ModalResponse?
+        // What a layer's Camera Raw panel holds is unsaved work, asked about while the panel is open: Cancel leaves it as it
+        // was. Either other answer is its OK too, so nothing is gone should another project's question call the quit off.
+        if session.holdsCameraRawWork {
+            await finishWriting()
+            let panel = session.filterEdit
+            answer = await askToSave()
+            guard answer != .alertSecondButtonReturn else { return false }
+            // The panel can be closed, and another filter opened, under the question.
+            if session.filterEdit === panel { await session.commitFilter() }
+        }
         guard begin() else { return false }
         defer { session.isProjectBusy = false }
-        return await confirmReplacement()
+        return await confirmReplacement(answer)
     }
 
     /// What the close prompt calls the document: the saved project, or before that the name its tab shows (the image
@@ -496,19 +509,25 @@ final class ProjectController {
             ?? workspace?.tabs.first { $0.controller === self }?.defaultName ?? DefaultName.untitled
     }
 
-    private func confirmReplacement() async -> Bool {
+    /// `answer`: what was already answered, when the question has been asked.
+    private func confirmReplacement(_ answer: NSApplication.ModalResponse? = nil) async -> Bool {
         // A save still writing finishes before the project can be closed or replaced, so its file is never cut short.
         await finishWriting()
         guard session.isModified, session.document != nil else { return true }
+        let response = if let answer { answer } else { await askToSave() }
+        if response == .alertFirstButtonReturn { return await saveCurrent() }
+        return response == .alertThirdButtonReturn
+    }
+
+    private func askToSave() async -> NSApplication.ModalResponse {
+        if let answersSaving { return await answersSaving() }
         let alert = NSAlert()
         alert.messageText = String(localized: "Save changes to \(savePromptName)?")
         alert.informativeText = String(localized: "Your changes will be lost if you don’t save them.")
         alert.addButton(withTitle: String(localized: "Save"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.addButton(withTitle: String(localized: "Don’t Save"))
-        let response = await show(alert)
-        if response == .alertFirstButtonReturn { return await saveCurrent() }
-        return response == .alertThirdButtonReturn
+        return await show(alert)
     }
 
     func showError(_ title: String, error: Error) async {
