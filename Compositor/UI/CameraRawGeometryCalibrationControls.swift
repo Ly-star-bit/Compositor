@@ -65,7 +65,7 @@ struct CameraRawGeometryControls: View {
                                 range: ClosedRange<Double> = CameraRawGeometrySettings.toneRange, help: LocalizedStringResource) -> some View {
         RawSliderRow(title: title, value: raw.geometry[keyPath: key], range: range, help: help,
                      set: { newValue in update { $0.cameraRaw.geometry[keyPath: key] = newValue } },
-                     reset: { update { $0.cameraRaw.geometry[keyPath: key] = 0 } })
+                     reset: { update { $0.cameraRaw.geometry[keyPath: key] = 0 } }, target: key)
     }
 
     private func update(_ change: (inout FilterSettings) -> Void) {
@@ -112,7 +112,7 @@ struct CameraRawCalibrationControls: View {
     private func calibrationSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawCalibrationSettings, Double>, help: LocalizedStringResource) -> some View {
         RawSliderRow(title: title, value: raw.calibration[keyPath: key], range: CameraRawCalibrationSettings.toneRange, help: help,
                      set: { newValue in update { $0.cameraRaw.calibration[keyPath: key] = newValue } },
-                     reset: { update { $0.cameraRaw.calibration[keyPath: key] = 0 } })
+                     reset: { update { $0.cameraRaw.calibration[keyPath: key] = 0 } }, target: key)
     }
 
     private func update(_ change: (inout FilterSettings) -> Void) {

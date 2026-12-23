@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+/// Draws `content` on its own, so that what it alone reads doesn't have the view around it made again.
+private struct OnItsOwn<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
 /// Camera Raw Filter's adjustment column: the histogram, then Light, Color, Color Grading, Effects, Curve,
 /// Color Mixer, Detail, Optics, Geometry, and Calibration.
 struct CameraRawControls: View {
@@ -15,7 +21,8 @@ struct CameraRawControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            histogram
+            // The histogram changes with every preview: nothing else in the panel need be made again for it.
+            OnItsOwn { histogram }
             CameraRawCompareBar(session: session)
             CameraRawPresetBar(session: session)
             CameraRawLayerBar(session: session)
@@ -374,7 +381,7 @@ struct CameraRawControls: View {
                             defaultValue: resetValue, help: help,
                             set: { assign(key, $0, clipping: nil) },
                             drag: { assign(key, ($0 * step).rounded() / step, clipping: clipping) },
-                            reset: { reset(key, to: resetValue) })
+                            reset: { reset(key, to: resetValue) }, target: key)
     }
 
     private func setWhiteBalance(_ mode: CameraRawWhiteBalance) {

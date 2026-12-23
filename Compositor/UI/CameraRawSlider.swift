@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The colored tracks used by Camera Raw's color sliders. Plain sliders keep the system track.
-enum CameraRawSliderTrack {
+enum CameraRawSliderTrack: Equatable {
     case plain
     case temperature
     case tint
@@ -183,10 +183,28 @@ struct RawSliderRow: View {
     /// A value from the slider; nil rounds it to the row's steps and sets it.
     var drag: ((Double) -> Void)? = nil
     let reset: () -> Void
+    /// What `set`, `drag` and `reset` change. A row that looks as it did and changes the same thing isn't made again, so a
+    /// panel of sixty rows keeps up with the one being dragged. Nil, for a row whose callbacks hold something that can
+    /// change unseen: made again every time.
+    var target: AnyHashable? = nil
 
-    var body: some View {
+    var body: some View { Content(row: self).equatable() }
+
+    private struct Content: View, @MainActor Equatable {
+        let row: RawSliderRow
+
+        static func == (old: Content, new: Content) -> Bool {
+            let a = old.row, b = new.row
+            return a.target != nil && a.target == b.target && a.value == b.value && a.range == b.range && a.decimals == b.decimals
+                && a.track == b.track && a.defaultValue == b.defaultValue
+        }
+
+        var body: some View { row.content }
+    }
+
+    private var content: some View {
         let step = pow(10, Double(decimals))
-        VStack(spacing: 2) {
+        return VStack(spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title).foregroundStyle(.secondary)
                     .help(help)

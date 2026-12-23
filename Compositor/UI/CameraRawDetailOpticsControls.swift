@@ -47,7 +47,7 @@ struct CameraRawDetailControls: View {
         return RawSliderRow(title: title, value: raw.detail[keyPath: key], range: range, decimals: decimals, defaultValue: reset, help: help,
                             set: { assignDetail(key, $0, maskingPreview: false) },
                             drag: { assignDetail(key, ($0 * step).rounded() / step, maskingPreview: maskingPreview) },
-                            reset: { assignDetail(key, reset, maskingPreview: false) })
+                            reset: { assignDetail(key, reset, maskingPreview: false) }, target: key)
     }
 
     private func slider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawDetailSettings, Double>, range: ClosedRange<Double>,
@@ -156,7 +156,7 @@ struct CameraRawOpticsControls: View {
                          let stepped = range.lowerBound < 0 ? rawValue : rawValue.rounded()
                          update { $0.cameraRaw.optics[keyPath: key] = stepped }
                      },
-                     reset: { update { $0.cameraRaw.optics[keyPath: key] = reset } })
+                     reset: { update { $0.cameraRaw.optics[keyPath: key] = reset } }, target: key)
     }
 
     private func hueRange(_ title: LocalizedStringResource, low: WritableKeyPath<CameraRawOpticsSettings, Double>,

@@ -182,7 +182,7 @@ struct CameraRawCurveControls: View {
         RawSliderRow(title: title, value: raw.curve[keyPath: key], range: range, defaultValue: reset, help: help,
                      set: { value in update { $0.curve[keyPath: key] = value } },
                      drag: { value in update { $0.curve[keyPath: key] = value } },
-                     reset: { update { $0.curve[keyPath: key] = reset } })
+                     reset: { update { $0.curve[keyPath: key] = reset } }, target: key)
     }
 
     /// Parametric: pressing along the bottom takes the nearest divider; anywhere else, the tonal region under the pointer,
@@ -309,7 +309,7 @@ struct CameraRawMixerControls: View {
         return RawSliderRow(title: title, value: raw.mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
                             set: { value in update { $0.mixer[keyPath: key][index] = value } },
                             drag: { value in update { $0.mixer[keyPath: key][index] = value } },
-                            reset: { update { $0.mixer[keyPath: key][index] = 0 } })
+                            reset: { update { $0.mixer[keyPath: key][index] = 0 } }, target: [AnyHashable(key), index])
     }
 
     private func familySlider(_ index: Int) -> some View {
@@ -319,7 +319,7 @@ struct CameraRawMixerControls: View {
         return RawSliderRow(title: "\(name)", value: raw.mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
                             set: { value in update { $0.mixer[keyPath: key][index] = value } },
                             drag: { value in update { $0.mixer[keyPath: key][index] = value } },
-                            reset: { update { $0.mixer[keyPath: key][index] = 0 } })
+                            reset: { update { $0.mixer[keyPath: key][index] = 0 } }, target: [AnyHashable(key), index])
     }
 
     private var mixerKey: WritableKeyPath<CameraRawMixerSettings, [Double]> {
@@ -396,7 +396,7 @@ struct CameraRawMixerControls: View {
                             help: help,
                             set: { value in updatePoint { $0[keyPath: key] = value } },
                             drag: { value in updatePoint { $0[keyPath: key] = value } },
-                            reset: { updatePoint { $0[keyPath: key] = reset } })
+                            reset: { updatePoint { $0[keyPath: key] = reset } }, target: [AnyHashable(key), index])
     }
 
     private func updatePoint(_ change: (inout CameraRawPointColor) -> Void) {

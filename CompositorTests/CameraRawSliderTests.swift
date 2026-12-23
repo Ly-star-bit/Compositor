@@ -1,9 +1,54 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Compositor
 
 @MainActor
 struct CameraRawSliderTests {
+    @Observable final class Picked {
+        var one = 0
+        var other = 0
+        var written: [Int: Double] = [:]
+    }
+
+    /// A row like the mixer's, for whichever of two things is picked: both look the same.
+    private struct PickedRow: View {
+        let picked: Picked
+        var body: some View {
+            let one = picked.one
+            let _ = picked.other
+            RawSliderRow(title: "Hue", value: 0, range: -100...100, help: "Hue", set: { picked.written[one] = $0 }, reset: {}, target: one)
+        }
+    }
+
+    /// A row that looks as it did isn't made again, unless what it changes is another thing: a number typed after picking
+    /// the second goes to the second.
+    @Test func aRowThatLooksTheSameChangesWhatIsPickedNow() async throws {
+        let picked = Picked()
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: PickedRow(picked: picked))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func rest() async throws { try await Task.sleep(for: .milliseconds(200)) }
+        func fields(_ view: NSView) -> [NSTextField] { ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(fields) }
+        try await rest()
+        // Without a few redraws first the row is made again without being compared, and this can't fail.
+        for _ in 0..<3 { picked.other += 1; try await rest() }
+        picked.one = 1
+        try await rest()
+        let field = try #require(fields(host).first { $0.isEditable })
+        // Another suite's window may have the keyboard just then.
+        for _ in 0..<5 where !(window.firstResponder is NSTextView) || field.currentEditor() == nil {
+            window.makeFirstResponder(field)
+            try await rest()
+        }
+        let typing = try #require(window.firstResponder as? NSTextView)
+        typing.selectAll(nil)
+        for digit in "37" { typing.insertText(String(digit), replacementRange: typing.selectedRange()); try await rest() }
+        #expect(picked.written == [1: 37])
+    }
+
     @Test func colorTracksRunFromTheCoolOrMutedEndToTheWarmOrStrongEnd() throws {
         let temperature = try #require(CameraRawSliderTrack.temperature.colors)
         let cool = try #require(temperature.first)
