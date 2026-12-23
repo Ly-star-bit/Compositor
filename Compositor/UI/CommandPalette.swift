@@ -152,9 +152,13 @@ enum CommandPaletteSearch {
         return Dictionary(grouping: strings.keys.sorted()) { strings[$0] ?? "" }
     }()
 
+    /// The pinyin of names read before: the same menus head command after command, and the palette is opened again.
+    private static var read: [String: [String]] = [:]
+
     /// The pinyin of `text`, a syllable at a time, with words in other letters whole. Read word by word, which tells
     /// 调整 (tiaozheng) from 调色 (tiaose) where a character at a time can't.
     static func syllables(_ text: String) -> [String] {
+        if let known = read[text] { return known }
         let string = text as NSString
         let tokenizer = CFStringTokenizerCreate(nil, string, CFRange(location: 0, length: string.length), kCFStringTokenizerUnitWord,
                                                 Locale(identifier: "zh_Hans") as CFLocale)
@@ -173,6 +177,9 @@ enum CommandPaletteSearch {
             }
             if !rest.isEmpty { result.append(String(rest)) }
         }
+        // Names made at run time, such as what Undo would take back, come and go.
+        if read.count > 2000 { read.removeAll() }
+        read[text] = result
         return result
     }
 
