@@ -78,4 +78,47 @@ struct CommandPaletteTests {
         grid.perform() // Put it back.
         try await Task.sleep(for: .milliseconds(300))
     }
+
+    private func chinese(_ titles: [String]) -> [CommandPaletteEntry] {
+        let table = ["图像": ["Image"], "调整": ["Adjustments"], "曲线…": ["Curves…"], "色阶": ["Levels"], "滤镜": ["Filter"]]
+        return titles.map { CommandPaletteSearch.withOtherNames(entry($0), english: table) }
+    }
+
+    @Test func aChineseTitleIsFoundByItsPinyinAndItsEnglishName() {
+        let entries = chinese(["滤镜 › 高斯模糊…", "图像 › 调整 › 曲线…", "图像 › 调整 › 色阶…", "编辑 › 拷贝"])
+        func found(_ query: String) -> [String] { CommandPaletteSearch.rank(entries, query: query).map(\.title) }
+        for query in ["quxian", "qu xian", "qx", "curves", "Curves"] { #expect(found(query).first == "图像 › 调整 › 曲线…", "\(query)") }
+        #expect(found("sejie").first == "图像 › 调整 › 色阶…")
+        #expect(found("levels").first == "图像 › 调整 › 色阶…")
+        for query in ["gaosi", "mohu", "gsmh"] { #expect(found(query) == ["滤镜 › 高斯模糊…"], "\(query)") }
+        // 调 reads tiao here, and the menus on the way to a command find it too.
+        #expect(found("tiaozheng") == ["图像 › 调整 › 曲线…", "图像 › 调整 › 色阶…"])
+        // Not from the middle of a syllable.
+        #expect(found("uxian").isEmpty && found("aosi").isEmpty)
+    }
+
+    @Test func theTitleShownOutranksAnotherName() {
+        let entries = chinese(["图像 › 调整 › 曲线…", "窗口 › AI 面板"])
+        // "a" is in the second title itself, and in the first only in its English name.
+        #expect(CommandPaletteSearch.rank(entries, query: "a").map(\.title) == ["窗口 › AI 面板", "图像 › 调整 › 曲线…"])
+    }
+
+    @Test func aToolAnswersToTheNameItIsIdentifiedBy() {
+        var tool = entry("Tool › Lasso")
+        tool = CommandPaletteEntry(id: tool.id, title: "工具 › 套索", shortcut: nil, isEnabled: true, perform: {})
+        let entries = [CommandPaletteSearch.withOtherNames(tool, english: [:])]
+        for query in ["lasso", "taosuo", "ts"] { #expect(CommandPaletteSearch.rank(entries, query: query).count == 1, "\(query)") }
+    }
+
+    @Test func pinyinIsReadASyllableAtATime() {
+        #expect(CommandPaletteSearch.syllables("调整") == ["tiao", "zheng"])
+        #expect(CommandPaletteSearch.syllables("滤镜") == ["lv", "jing"])
+        #expect(CommandPaletteSearch.syllables("可选颜色") == ["ke", "xuan", "yan", "se"])
+        #expect(CommandPaletteSearch.syllables("导出为 PSD…") == ["dao", "chu", "wei", "psd"])
+    }
+
+    @Test func anEnglishTitleHasNoOtherNames() {
+        let named = CommandPaletteSearch.withOtherNames(entry("Filter › Gaussian Blur…"), english: [:])
+        #expect(named.english.isEmpty && named.pinyin.isEmpty)
+    }
 }

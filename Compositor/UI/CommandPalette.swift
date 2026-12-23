@@ -15,6 +15,12 @@ struct CommandPaletteEntry: Identifiable {
     /// turns it off.
     let isOn: Bool
     let perform: @MainActor () -> Void
+    /// What else a title in Chinese answers to, its English name and its pinyin a syllable at a time, worked out once as
+    /// the palette opens (see `CommandPaletteSearch.withOtherNames`).
+    var english = ""
+    var pinyin: [String] = []
+    /// Where the item's own name starts in `pinyin`, after the menus on the way to it.
+    var pinyinName = 0
 
     init(id: String, title: String? = nil, shortcut: String?, isEnabled: Bool, isOn: Bool = false,
          perform: @escaping @MainActor () -> Void) {
@@ -84,18 +90,96 @@ enum CommandPaletteSearch {
         return true
     }
 
-    /// The entries that match, best first, with enabled ones ahead of disabled; with no query, all of them in menu
-    /// order, enabled first.
+    /// The entries that match, best first, with enabled ones ahead of disabled, and among them those found by the title
+    /// shown ahead of those found by another name; with no query, all of them in menu order, enabled first.
     static func rank(_ entries: [CommandPaletteEntry], query: String) -> [CommandPaletteEntry] {
-        let scored = entries.enumerated().compactMap { index, entry in
-            score(query, in: entry.title).map { (entry, $0, index) }
+        let scored = entries.enumerated().compactMap { index, entry -> (entry: CommandPaletteEntry, shown: Bool, score: Int, index: Int)? in
+            if let score = score(query, in: entry.title) { return (entry, true, score, index) }
+            let english = entry.english.isEmpty ? nil : score(query, in: entry.english)
+            let other = [english, pinyinScore(query, of: entry)].compactMap { $0 }.max()
+            return other.map { (entry, false, $0, index) }
         }
         return scored.sorted { a, b in
-            if a.0.isEnabled != b.0.isEnabled { return a.0.isEnabled }
-            if query.isEmpty || a.1 == b.1 { return a.2 < b.2 }
-            return a.1 > b.1
-        }.map(\.0)
+            if a.entry.isEnabled != b.entry.isEnabled { return a.entry.isEnabled }
+            if a.shown != b.shown { return a.shown }
+            if query.isEmpty || a.score == b.score { return a.index < b.index }
+            return a.score > b.score
+        }.map(\.entry)
     }
+
+    // MARK: Other names
+
+    /// A Chinese title typed in pinyin, in full or by first letters: "quxian" or "qx" for 曲线. What's typed has to run
+    /// on from the start of a syllable: picked out of a long run of them, almost anything would match. A match in the
+    /// item's own name counts as a word of a title does, one only in the menus on the way to it for less.
+    private static func pinyinScore(_ query: String, of entry: CommandPaletteEntry) -> Int? {
+        let wanted = query.lowercased().filter { !$0.isWhitespace }, syllables = entry.pinyin
+        guard !wanted.isEmpty, !syllables.isEmpty else { return nil }
+        let full = syllables.indices.last { syllables[$0...].joined().hasPrefix(wanted) }
+        let initials = String(syllables.compactMap(\.first))
+        let letters = initials.range(of: wanted, options: .backwards)
+            .map { initials.distance(from: initials.startIndex, to: $0.lowerBound) }
+        guard let start = [full, letters].compactMap({ $0 }).max() else { return nil }
+        return (start >= entry.pinyinName ? 5 : 3) * 1_000_000 - entry.title.count / 4
+    }
+
+    /// `entry` answering to its English name and its pinyin too, when its title is in Chinese.
+    static func withOtherNames(_ entry: CommandPaletteEntry, english table: [String: [String]]) -> CommandPaletteEntry {
+        var entry = entry
+        guard isChinese(entry.title) else { return entry }
+        let parts = entry.title.components(separatedBy: " › ")
+        // Tools and the panels' buttons are identified by their English names already; menu items by their titles.
+        entry.english = isChinese(entry.id) ? parts.map { english($0, table) }.joined(separator: " › ") : entry.id
+        let sounds = parts.map { syllables($0) }
+        entry.pinyin = sounds.flatMap { $0 }
+        entry.pinyinName = sounds.dropLast().reduce(0) { $0 + $1.count }
+        return entry
+    }
+
+    private static func isChinese(_ text: String) -> Bool { text.unicodeScalars.contains { $0.properties.isIdeographic } }
+
+    private static func english(_ name: String, _ table: [String: [String]]) -> String {
+        if let found = table[name] { return found.joined(separator: " ") }
+        if name.hasSuffix("…"), let found = table[String(name.dropLast())] { return found.map { $0 + "…" }.joined(separator: " ") }
+        return name
+    }
+
+    /// The app's Chinese strings turned round, each Chinese one to the English it stands for.
+    static let englishNames: [String: [String]] = {
+        guard let url = Bundle.main.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil,
+                                        localization: "zh-Hans"),
+              let strings = NSDictionary(contentsOf: url) as? [String: String] else { return [:] }
+        return Dictionary(grouping: strings.keys.sorted()) { strings[$0] ?? "" }
+    }()
+
+    /// The pinyin of `text`, a syllable at a time, with words in other letters whole. Read word by word, which tells
+    /// 调整 (tiaozheng) from 调色 (tiaose) where a character at a time can't.
+    static func syllables(_ text: String) -> [String] {
+        let string = text as NSString
+        let tokenizer = CFStringTokenizerCreate(nil, string, CFRange(location: 0, length: string.length), kCFStringTokenizerUnitWord,
+                                                Locale(identifier: "zh_Hans") as CFLocale)
+        var result: [String] = []
+        while !CFStringTokenizerAdvanceToNextToken(tokenizer).isEmpty {
+            let range = CFStringTokenizerGetCurrentTokenRange(tokenizer)
+            let word = string.substring(with: NSRange(location: range.location, length: range.length))
+            guard isChinese(word),
+                  let latin = CFStringTokenizerCopyCurrentTokenAttribute(tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String
+            else { result.append(word.lowercased()); continue }
+            // Typed without tone marks, and ü as v, which the transcription writes already.
+            var rest = Substring(latin.folding(options: .diacriticInsensitive, locale: nil).lowercased().filter(\.isLetter))
+            while !rest.isEmpty, let found = rest.range(of: syllable, options: [.regularExpression, .anchored]) {
+                result.append(String(rest[found]))
+                rest = rest[found.upperBound...]
+            }
+            if !rest.isEmpty { result.append(String(rest)) }
+        }
+        return result
+    }
+
+    /// One syllable: its consonant, if it has one, and its vowels. A final n, g or r belongs to the next syllable when a
+    /// vowel follows it ("fangan" is fan gan).
+    private static let syllable = "(zh|ch|sh|[bpmfdtnlgkhjqxrzcsyw])?"
+        + "((iang|iong|uang|ueng|ang|eng|ing|ong|ian|uan|van|an|en|er|in|un|vn)(?![aeiouv])|iao|uai|ai|ei|ao|ou|ia|ie|iu|ua|uo|ui|ue|ve|[aoeiuv])"
 }
 
 /// The menu bar as palette entries: every item that does something, with its path ("Layer › Rename Layer…"), its
@@ -281,7 +365,9 @@ final class CommandPaletteModel {
     var query = "" { didSet { if query != oldValue { selection = 0 } } }
     var selection = 0
 
-    init(entries: [CommandPaletteEntry]) { self.entries = entries }
+    init(entries: [CommandPaletteEntry]) {
+        self.entries = entries.map { CommandPaletteSearch.withOtherNames($0, english: CommandPaletteSearch.englishNames) }
+    }
 
     var results: [CommandPaletteEntry] { CommandPaletteSearch.rank(entries, query: query) }
     var selected: CommandPaletteEntry? {
