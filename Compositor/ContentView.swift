@@ -271,8 +271,12 @@ struct ContentView: View {
         .onChange(of: session.hasDocument) { _, open in
             if open { session.canvasFocusRequest += 1 }
         }
-        // The histogram panel is a view to leave on, so it comes back with the editor when it was left open.
-        .onAppear { if let workspace = applicationDelegate?.workspace { HistogramPanels.restore(workspace) } }
+        // The Histogram and History panels are views to leave on, so they come back with the editor when they were left open.
+        .onAppear {
+            guard let workspace = applicationDelegate?.workspace else { return }
+            HistogramPanels.restore(workspace)
+            HistoryPanels.restore(workspace)
+        }
         // A folder brings in the images directly inside it.
         .fileImporter(isPresented: $session.showsImporter,
                       allowedContentTypes: UTType.importableImages + [.quickTimeMovie, .mpeg4Movie, .folder], allowsMultipleSelection: true) { result in
@@ -316,9 +320,7 @@ private struct EffectsEditingWatcher: View {
                 .onChange(of: session.document?.layers) { _, layers in
                     if let editing = session.effectsEditing,
                        layers?.first(where: { $0.id == editing.layerID })?.effects?.contains(editing.kind) != true {
-                        if let picker = session.colorPicker, case .effect = picker.target { session.closeColorPicker(commit: false) }
-                        session.effectsEditing = nil
-                        session.effectsEditingOriginal = nil
+                        session.closeEffectsPanel()
                     }
                 }
         }
@@ -451,38 +453,38 @@ private struct EditorStatusBar: View {
                 : String(localized: "Click corners · Click start, double-click or Enter to close · Delete removes corner · Escape cancel")
         case .brush:
             session.brushMode == .erase
-                ? String(localized: "Drag to erase · [ ] size · Shift-[ ] hardness · 1–0 opacity · Escape cancel · Space to pan")
-                : String(localized: "Drag to paint · [ ] size · Shift-[ ] hardness · 1–0 opacity · Escape cancel · Space to pan")
+                ? String(localized: "Drag to erase · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 opacity · Escape cancel · Space to pan")
+                : String(localized: "Drag to paint · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 opacity · Escape cancel · Space to pan")
         case .blur:
             session.blurMode == .blur
-                ? String(localized: "Drag to soften · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Drag to soften · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.blurMode == .smudge
-                ? String(localized: "Drag to smudge · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Drag to smudge · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 // Liquify holds still what's outside a selection, so the hint says so first.
                 : (session.selection != nil ? String(localized: "Outside the selection is frozen") + " · " : "")
                 + (session.brushSettings.liquify == .bloat
-                ? String(localized: "Hold to swell pixels out from the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Hold to swell pixels out from the brush’s center · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .pucker
-                ? String(localized: "Hold to draw pixels in toward the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Hold to draw pixels in toward the brush’s center · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .twirlClockwise
-                ? String(localized: "Hold to twirl pixels clockwise around the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Hold to twirl pixels clockwise around the brush’s center · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .twirlCounterclockwise
-                ? String(localized: "Hold to twirl pixels counterclockwise around the brush’s center · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Hold to twirl pixels counterclockwise around the brush’s center · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .reconstruct
-                ? String(localized: "Drag or hold to put pixels back where they were before Liquify moved them · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Drag or hold to put pixels back where they were before Liquify moved them · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .smooth
-                ? String(localized: "Drag or hold to even out the kinks Liquify left · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Drag or hold to even out the kinks Liquify left · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .freezeMask
-                ? String(localized: "Paint red over what Liquify should leave alone · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Paint red over what Liquify should leave alone · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .thawMask
-                ? String(localized: "Paint the red away, so Liquify can move it again · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                ? String(localized: "Paint the red away, so Liquify can move it again · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
                 : session.brushSettings.liquify == .pushLeft
-                ? String(localized: "Drag to push pixels to the left of the brush’s way: dragging down pushes them right · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan")
-                : String(localized: "Drag to push pixels · [ ] size · Shift-[ ] hardness · 1–0 strength · Space to pan"))
+                ? String(localized: "Drag to push pixels to the left of the brush’s way: dragging down pushes them right · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan")
+                : String(localized: "Drag to push pixels · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan"))
         case .cloneStamp:
-            String(localized: "Option-click to set the source · Drag to clone · [ ] size · Shift-[ ] hardness · 1–0 opacity · Space to pan")
+            String(localized: "Option-click to set the source · Drag to clone · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 opacity · Space to pan")
         case .spotHealing:
-            String(localized: "Drag over blemishes to heal · [ ] size · Shift-[ ] hardness · Escape cancel · Space to pan")
+            String(localized: "Drag over blemishes to heal · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · Escape cancel · Space to pan")
         case .type:
             String(localized: "Drag a text box · Click text to edit · Drag box handles to resize · ⌘Return finish · Escape cancel")
         case .shape:
@@ -496,6 +498,8 @@ private struct EditorStatusBar: View {
         case .crop:
             session.cropPerspective
                 ? String(localized: "Drag each corner onto the edge of something square · Drag inside to move · Enter apply · Escape cancel")
+                : session.cropStraightens
+                ? String(localized: "Drag along something that should be level or upright · Escape cancel · Space to pan")
                 : String(localized: "Drag to crop · Enter apply · Escape cancel · Space to pan")
         case .move:
             String(localized: "Drag to move · Handles to resize · Circle to rotate · 1–0 layer opacity · Space to pan")

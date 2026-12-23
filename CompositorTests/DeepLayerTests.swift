@@ -139,6 +139,36 @@ struct DeepLayerTests {
         #expect(flat.bitsPerComponent == 8, "an ordinary export is unchanged")
     }
 
+    /// 16 bits per channel, ticked for a TIFF as for a PNG: every value of the document, from the dialog and from a preset.
+    @Test func sixteenBitTIFFKeepsThePrecision() async throws {
+        let (session, url) = try await importedSession()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let snapshot = try #require(session.projectSnapshot())
+        func file(_ settings: ExportSettings, cmyk: CMYKProfile? = nil) async throws -> (image: CGImage, properties: [CFString: Any]) {
+            let rasters = try await ImageExporter.shared.rasters(snapshot, for: [settings])
+            let data = try await ImageExporter.shared.file(settings, from: rasters, cmyk: cmyk).data
+            let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+            return (try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)),
+                    try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]))
+        }
+        var settings = ExportSettings(format: .tiff)
+        #expect(try await file(settings).image.bitsPerComponent == 8, "only when it's asked for")
+        settings.sixteenBit = true
+        let deep = try await file(settings)
+        #expect(deep.image.bitsPerComponent == 16)
+        #expect((deep.properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFCompression] as? Int == 5)
+        let before = try row(try await ImageExporter.shared.render(snapshot, sixteenBit: true).image)
+        #expect(try row(deep.image) == before, "value for value")
+        settings.size = ExportSize(rule: .percent, value: 50)
+        let half = try await file(settings).image
+        #expect(half.bitsPerComponent == 16 && half.width == Self.width / 2)
+        // A printer's inks have 8 bits, whatever was ticked before.
+        settings.size = ExportSize()
+        settings.cmyk = true
+        #expect(!settings.writesSixteenBits)
+        if let profile = CMYK.chosen { #expect(try await file(settings, cmyk: profile).image.bitsPerComponent == 8) }
+    }
+
     @Test func hueSaturationKeepsSixteenBitPixels() async throws {
         let (session, url) = try await importedSession()
         defer { try? FileManager.default.removeItem(at: url) }

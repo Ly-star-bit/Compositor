@@ -413,7 +413,8 @@ nonisolated struct CameraRawScope: Equatable, Sendable {
         if image.bitsPerPixel == 32, image.bitsPerComponent == 8, image.alphaInfo == .premultipliedLast,
            info.intersection(.byteOrderMask).rawValue == 0 || info.contains(.byteOrder32Big),
            let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) {
-            measure(bytes, image.bytesPerRow)
+            // Held to the end: a painted layer's bytes stay only while its data does.
+            withExtendedLifetime(data) { measure(bytes, image.bytesPerRow) }
         } else {
             guard let context = try? BrushRaster.context(width: image.width, height: image.height, mask: false),
                   let data = context.data else { return nil }

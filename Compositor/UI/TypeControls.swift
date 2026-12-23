@@ -57,12 +57,34 @@ struct TypeControls: View {
                     }
                     Divider().frame(height: 18)
                     HStack(spacing: 2) {
+                        ForEach([false, true], id: \.self) { vertical in
+                            let selected = session.currentTextStyle.isVertical == vertical
+                            Button { session.setTextVertical(vertical) } label: {
+                                HStack(spacing: 1) {
+                                    Image(systemName: "character")
+                                    Image(systemName: vertical ? "arrow.down" : "arrow.right").imageScale(.small)
+                                }
+                                .frame(width: 34, height: 26)
+                                .background(selected ? CompositorAppearance.ink.opacity(0.14) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 4))
+                                .contentShape(RoundedRectangle(cornerRadius: 4))
+                            }
+                            .buttonStyle(.plain)
+                            .help(vertical ? String(localized: "Vertical text, in columns from right to left") : String(localized: "Horizontal text"))
+                            .accessibilityLabel(vertical ? String(localized: "Vertical text") : String(localized: "Horizontal text"))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    HStack(spacing: 2) {
                         ForEach(TextAlignment.allCases, id: \.self) { alignment in
                             let selected = session.currentTextStyle.alignment == alignment
+                            let vertical = session.currentTextStyle.isVertical
                             Button {
                                 session.changeTextStyle { $0.alignment = alignment }
                             } label: {
                                 Image(systemName: alignment == .left ? "text.alignleft" : alignment == .center ? "text.aligncenter" : "text.alignright")
+                                    // Turned a quarter, the lines are the columns, from right to left.
+                                    .rotationEffect(.degrees(vertical ? 90 : 0))
                                     .frame(width: 30, height: 26)
                                     .background(selected ? CompositorAppearance.ink.opacity(0.14) : .clear,
                                                 in: RoundedRectangle(cornerRadius: 4))
@@ -70,8 +92,8 @@ struct TypeControls: View {
                                     .contentShape(RoundedRectangle(cornerRadius: 4))
                             }
                             .buttonStyle(.plain)
-                            .help(Self.alignTitle(alignment))
-                            .accessibilityLabel(Self.alignTitle(alignment))
+                            .help(Self.alignTitle(alignment, vertical: vertical))
+                            .accessibilityLabel(Self.alignTitle(alignment, vertical: vertical))
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
@@ -91,7 +113,9 @@ struct TypeControls: View {
                         .frame(width: 52)
                         .arrowSteps(value: { Double(session.currentTextStyle.lineHeight) },
                                     change: { stepped in session.changeTextStyle { $0.leading = CGFloat(max(0, stepped)) } })
-                        .help("Line height, baseline to baseline. Empty or 0 is Auto: 120% of the font size.")
+                        .help(session.currentTextStyle.isVertical
+                              ? String(localized: "Column width, middle to middle. Empty or 0 is Auto: 120% of the font size.")
+                              : String(localized: "Line height, baseline to baseline. Empty or 0 is Auto: 120% of the font size."))
                 }
             }.scrollIndicators(.never)
             if session.textDraft != nil {
@@ -106,11 +130,11 @@ struct TypeControls: View {
         .onChange(of: session.colorPicker?.color) { _, _ in session.previewTextColor() }
     }
 
-    private static func alignTitle(_ alignment: TextAlignment) -> String {
+    private static func alignTitle(_ alignment: TextAlignment, vertical: Bool) -> String {
         switch alignment {
-        case .left: String(localized: "Align left")
-        case .center: String(localized: "Align center")
-        case .right: String(localized: "Align right")
+        case .left: vertical ? String(localized: "Align top") : String(localized: "Align left")
+        case .center: vertical ? String(localized: "Align middle") : String(localized: "Align center")
+        case .right: vertical ? String(localized: "Align bottom") : String(localized: "Align right")
         }
     }
 }
@@ -145,8 +169,26 @@ enum FontMenuFaces {
     }
 
     /// Whether a face's name holds every word of the search, in any case.
-    static func matches(_ name: String, _ query: String) -> Bool {
-        query.split(whereSeparator: \.isWhitespace).allSatisfy { name.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    static func matches(_ name: String, _ query: String) -> Bool { holds(FontFaceNames.folded(name), words(query)) }
+
+    private static func words(_ query: String) -> [String] {
+        FontFaceNames.folded(query).split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+    private static func holds(_ names: String, _ words: [String]) -> Bool { words.allSatisfy { strstr(names, $0) != nil } }
+
+    /// `names`, sorted, in the order they're listed: those with a name in the app's language first, by that name, as macOS
+    /// sorts Chinese and Japanese ahead of the rest in those languages.
+    static func listed(_ names: [String]) -> [String] {
+        let own = names.compactMap { name in FontNames.of(name).isLocalized ? (name, FontNames.of(name).shown) : nil }
+        guard !own.isEmpty else { return names }
+        return own.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map(\.0) + names.filter { !FontNames.of($0).isLocalized }
+    }
+
+    /// The faces of `names` a search finds by any of their names, those of a family it names first: "黑体" is a family's
+    /// name, and what other families call their black face.
+    static func found(_ query: String, in names: [String]) -> [String] {
+        let words = words(query), found = names.filter { holds(FontNames.of($0).all, words) }
+        return found.filter { holds(FontNames.of($0).families, words) } + found.filter { !holds(FontNames.of($0).families, words) }
     }
 
     /// The faces of `name`'s family, by PostScript name, including families macOS doesn't list.
@@ -159,7 +201,7 @@ enum FontMenuFaces {
 
 /// Keep the installed-font catalog out of SwiftUI's per-keystroke view updates.
 /// The closed control needs only the current name; the list is built when it opens (see `FontListPanel`).
-private struct TypeFontPicker: NSViewRepresentable {
+struct TypeFontPicker: NSViewRepresentable {
     @Binding var fontName: String
     /// The open list trying faces on the text: the one highlighted, putting the text back, or keeping it.
     enum PreviewStep { case show(String), revert, keep }
@@ -170,7 +212,7 @@ private struct TypeFontPicker: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSPopUpButton {
         let button = FixedWidthPopUpButton(frame: .zero, pullsDown: false)
-        if !fontName.isEmpty { button.addItem(withTitle: fontName) }
+        if !fontName.isEmpty { Self.show(fontName, in: button) }
         button.borderShape = .capsule
         // A long font name is cut off at its end rather than widening the control or scrolling its start away.
         button.cell?.lineBreakMode = .byTruncatingTail
@@ -190,9 +232,18 @@ private struct TypeFontPicker: NSViewRepresentable {
         guard !context.coordinator.isOpen else { return }
         if fontName.isEmpty { Self.showMultiple(in: button); return }
         Self.hideMultiple(in: button)
-        guard button.titleOfSelectedItem != fontName else { return }
-        if button.item(withTitle: fontName) == nil { button.addItem(withTitle: fontName) }
-        button.selectItem(withTitle: fontName)
+        Self.show(fontName, in: button)
+    }
+
+    /// The face the control names: its item shows the name the font list does, and holds the PostScript name.
+    static func show(_ face: String, in button: NSPopUpButton) {
+        guard button.selectedItem?.representedObject as? String != face else { return }
+        if button.indexOfItem(withRepresentedObject: face) < 0 {
+            let item = NSMenuItem(title: FontNames.of(face).shown, action: nil, keyEquivalent: "")
+            item.representedObject = face
+            button.menu?.addItem(item)
+        }
+        button.selectItem(at: button.indexOfItem(withRepresentedObject: face))
     }
 
     /// Selected letters in more than one face: the control says so, with an item of its own, which isn't a font.
@@ -280,26 +331,28 @@ private struct TypeFontPicker: NSViewRepresentable {
         @MainActor private static var styledNames: [String: NSAttributedString] = [:]
         @MainActor private static var preparing = false
         @MainActor static func styledName(_ name: String) -> NSAttributedString? {
-            if styledNames[name] == nil { styledNames[name] = makeStyledName(name) }
+            if styledNames[name] == nil { styledNames[name] = makeStyledName(name, showing: FontNames.of(name).shown) }
             let styled = styledNames[name]!
             return styled.length == 0 ? nil : styled
         }
         @MainActor static func prepareStyledNames() {
             guard !preparing, styledNames.isEmpty else { return }
             preparing = true
-            let names = NSFontManager.shared.availableFonts
-            Task.detached(priority: .utility) {
-                let made = Made(names: Dictionary(uniqueKeysWithValues: names.map { ($0, makeStyledName($0)) }))
-                await MainActor.run { styledNames.merge(made.names) { current, _ in current } }
+            Task {
+                let names = await FontNames.prepare(NSFontManager.shared.availableFonts)
+                let made = await Task.detached(priority: .utility) {
+                    Made(names: Dictionary(uniqueKeysWithValues: names.map { ($0.key, makeStyledName($0.key, showing: $0.value.shown)) }))
+                }.value
+                styledNames.merge(made.names) { current, _ in current }
             }
         }
         /// Finished strings, never changed after they're made, handed over to the main thread.
         private struct Made: @unchecked Sendable { let names: [String: NSAttributedString] }
-        nonisolated private static func makeStyledName(_ name: String) -> NSAttributedString {
+        nonisolated private static func makeStyledName(_ name: String, showing shown: String) -> NSAttributedString {
             guard let font = NSFont(name: name, size: NSFont.systemFontSize),
-                  name.unicodeScalars.filter({ $0.properties.isAlphabetic }).allSatisfy({ font.coveredCharacterSet.contains($0) })
+                  shown.unicodeScalars.filter({ $0.properties.isAlphabetic }).allSatisfy({ font.coveredCharacterSet.contains($0) })
             else { return NSAttributedString() }
-            return NSAttributedString(string: name, attributes: [.font: font])
+            return NSAttributedString(string: shown, attributes: [.font: font])
         }
     }
 }

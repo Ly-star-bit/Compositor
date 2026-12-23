@@ -41,6 +41,15 @@ nonisolated final class MetalDispersion: @unchecked Sendable {
         var outputOrigin: SIMD2<Float> = .zero
         var inputOrigin: SIMD2<Float> = .zero
         var rowSign: Float = 1
+        /// Where the output's first pixel lies in the picture's, when it's part of one: the grain goes by it.
+        var cut: SIMD2<Float> = .zero
+
+        /// These for the picture at another size.
+        func scaled(by factor: CGFloat) -> Parameters {
+            var scaled = self
+            scaled.center *= Float(factor); scaled.distance *= Float(factor); scaled.blur *= Float(factor); scaled.reach *= Float(factor)
+            return scaled
+        }
     }
 
     private init() throws {
@@ -66,41 +75,129 @@ nonisolated final class MetalDispersion: @unchecked Sendable {
         return CGFloat(parameters.distance) * farthest / CGFloat(max(parameters.reach, 1))
     }
 
-    /// Disperses `pixels` (8-bit premultiplied RGBA, rows top-down) in place.
-    func run(_ pixels: CGContext, _ parameters: Parameters) throws {
+    /// How large the parts are that a picture too large for the GPU's textures is worked out in, and how far from a pixel
+    /// the split then reaches at most, so everything a part reads fits one: twice as far as its sliders take it.
+    static let partSide = 2_048
+    static let farthest: CGFloat = 3_500
+
+    /// Part of a picture, in its pixels.
+    struct Part: Equatable {
+        /// What comes out.
+        let output: CGRect
+        /// What the streaks are made over: the output padded by the spectrum's reach. Without blur, the output.
+        let streaks: CGRect
+        /// The picture's pixels read.
+        let source: CGRect
+    }
+
+    /// `parameters` reaching at most `farthest` from any point of `rect`. Radial's grow with the distance from the center,
+    /// past any size on a canvas made many times larger since.
+    static func limited(_ parameters: Parameters, over rect: CGRect) -> Parameters {
+        var limited = parameters
+        let across = spread(parameters, over: rect)
+        if across > farthest { limited.distance *= Float(farthest / across) }
+        // Each streak runs half its length either way.
+        var streak = parameters
+        streak.distance = parameters.blur
+        let along = spread(streak, over: rect.insetBy(dx: -farthest, dy: -farthest)) / 2
+        if along > farthest { limited.blur *= Float(farthest / along) }
+        return limited
+    }
+
+    /// How many times smaller the canvas works a split out: 1, until zoomed so far in that it reaches more than `farthest`
+    /// pixels of the screen, and what a frame reads would be larger than a texture. Its pixels are then many to one of the
+    /// document's.
+    static func reduction(_ parameters: Parameters, over rect: CGRect, farthest: CGFloat = farthest) -> CGFloat {
+        let across = spread(parameters, over: rect)
+        var streak = parameters
+        streak.distance = parameters.blur / 2
+        return max(1, max(across, spread(streak, over: rect.insetBy(dx: -across, dy: -across))) / farthest)
+    }
+
+    /// What to work out at a time of a picture `width` × `height`: all of it, or where a texture would be longer than
+    /// `longest`, parts at most `side` across. And the parameters to do it with.
+    static func parts(width: Int, height: Int, _ parameters: Parameters, longest: Int = DocumentLimits.maxTextureSide,
+                      side: Int = partSide) -> (parts: [Part], parameters: Parameters) {
+        let whole = CGRect(x: 0, y: 0, width: width, height: height)
+        func padding(_ parameters: Parameters) -> CGFloat { parameters.smear > 1 ? spread(parameters, over: whole).rounded(.up) + 2 : 0 }
+        let padded = whole.insetBy(dx: -padding(parameters), dy: -padding(parameters))
+        if max(padded.width, padded.height) <= CGFloat(longest) {
+            return ([Part(output: whole, streaks: padded, source: whole)], parameters)
+        }
+        let parameters = limited(parameters, over: whole), pad = padding(parameters)
+        var read = parameters
+        if parameters.smear > 1 { read.distance = parameters.blur / 2 }
+        let reach = spread(read, over: whole.insetBy(dx: -pad, dy: -pad)).rounded(.up) + 2
+        let parts = LensSize.parts(of: height, longest: CGFloat(side)).flatMap { rows in
+            LensSize.parts(of: width, longest: CGFloat(side)).map { columns in
+                let output = CGRect(x: columns.lowerBound, y: rows.lowerBound, width: columns.count, height: rows.count)
+                let streaks = output.insetBy(dx: -pad, dy: -pad)
+                return Part(output: output, streaks: streaks, source: streaks.insetBy(dx: -reach, dy: -reach).intersection(whole))
+            }
+        }
+        return (parts, parameters)
+    }
+
+    /// Disperses `pixels` (8-bit premultiplied RGBA, rows top-down) in place. `longest`, `side`: as `parts` takes them, for
+    /// the tests.
+    func run(_ pixels: CGContext, _ parameters: Parameters, longest: Int = DocumentLimits.maxTextureSide, side: Int = partSide) throws {
         guard let data = pixels.data else { throw ExportError.render }
-        let width = pixels.width, height = pixels.height
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
-        descriptor.usage = [.shaderRead, .shaderWrite]
-        descriptor.storageMode = .shared
-        guard let source = device.makeTexture(descriptor: descriptor), let destination = device.makeTexture(descriptor: descriptor),
+        let (parts, parameters) = Self.parts(width: pixels.width, height: pixels.height, parameters, longest: longest, side: side)
+        guard parts.count > 1 else { return try run(parts[0], of: parts, pixels, from: data, parameters) }
+        // The parts read pixels that others have been written over.
+        let length = pixels.bytesPerRow * pixels.height
+        guard let picture = malloc(length) else { throw ExportError.render }
+        defer { free(picture) }
+        memcpy(picture, data, length)
+        for part in parts { try autoreleasepool { try run(part, of: parts, pixels, from: picture, parameters) } }
+    }
+
+    private func run(_ part: Part, of parts: [Part], _ pixels: CGContext, from picture: UnsafeRawPointer, _ parameters: Parameters) throws {
+        func descriptor(_ format: MTLPixelFormat, _ rect: CGRect) -> MTLTextureDescriptor {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: Int(rect.width), height: Int(rect.height),
+                                                                      mipmapped: false)
+            descriptor.usage = [.shaderRead, .shaderWrite]
+            descriptor.storageMode = .shared
+            return descriptor
+        }
+        func corner(_ rect: CGRect) -> SIMD2<Float> { SIMD2(Float(rect.minX), Float(rect.minY)) }
+        func offset(_ rect: CGRect) -> Int { Int(rect.minY) * pixels.bytesPerRow + Int(rect.minX) * 4 }
+        guard let data = pixels.data, let source = device.makeTexture(descriptor: descriptor(.rgba8Unorm, part.source)),
+              let destination = device.makeTexture(descriptor: descriptor(.rgba8Unorm, part.output)),
               let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder()
         else { throw ExportError.render }
-        let region = MTLRegionMake2D(0, 0, width, height)
-        source.replace(region: region, mipmapLevel: 0, withBytes: data, bytesPerRow: pixels.bytesPerRow)
+        source.replace(region: MTLRegionMake2D(0, 0, source.width, source.height), mipmapLevel: 0,
+                       withBytes: picture + offset(part.source), bytesPerRow: pixels.bytesPerRow)
+        var first = parameters
+        first.inputOrigin = corner(part.source)
+        // A side cut through the picture is never read past.
+        first.sides |= (part.source.minX > 0 ? 1 : 0) | (part.source.maxX < CGFloat(pixels.width) ? 2 : 0)
+            | (part.source.minY > 0 ? 4 : 0) | (part.source.maxY < CGFloat(pixels.height) ? 8 : 0)
         if parameters.smear > 1 {
             // The streaks into a half-float copy padded by the spectrum's reach, then the spectrum from it.
-            let pad = Self.spread(parameters, over: CGRect(x: 0, y: 0, width: width, height: height)).rounded(.up) + 2
-            let padded = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width + Int(pad) * 2,
-                                                                  height: height + Int(pad) * 2, mipmapped: false)
-            padded.usage = [.shaderRead, .shaderWrite]
+            let padded = descriptor(.rgba16Float, part.streaks)
             padded.storageMode = .private
             guard let streaks = device.makeTexture(descriptor: padded) else { encoder.endEncoding(); throw ExportError.render }
-            var first = parameters
-            first.outputOrigin = SIMD2(-Float(pad), -Float(pad))
+            first.outputOrigin = corner(part.streaks)
+            first.cut = corner(part.streaks) - corner(parts[0].streaks)
             encode(source, into: streaks, first, pipeline: smear, with: encoder)
             guard let second = command.makeComputeCommandEncoder() else { throw ExportError.render }
             var last = parameters
-            last.inputOrigin = SIMD2(-Float(pad), -Float(pad))
+            last.outputOrigin = corner(part.output)
+            last.inputOrigin = corner(part.streaks)
+            last.cut = corner(part.output)
             last.sides = 15
             encode(streaks, into: destination, last, pipeline: spectrum, with: second)
         } else {
-            encode(source, into: destination, parameters, with: encoder)
+            first.outputOrigin = corner(part.output)
+            first.cut = corner(part.output)
+            encode(source, into: destination, first, with: encoder)
         }
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else { throw command.error ?? ExportError.render }
-        destination.getBytes(data, bytesPerRow: pixels.bytesPerRow, from: region, mipmapLevel: 0)
+        destination.getBytes(data + offset(part.output), bytesPerRow: pixels.bytesPerRow,
+                             from: MTLRegionMake2D(0, 0, destination.width, destination.height), mipmapLevel: 0)
     }
 
     /// Runs the dispersion from `source` into `destination` in `encoder`'s command buffer, which the caller commits.
@@ -123,11 +220,17 @@ nonisolated final class MetalDispersion: @unchecked Sendable {
     }
 
     /// The dispersion of `image` as a Core Image image, for the canvas's GPU drawing: the parameters in `image`'s own
-    /// coordinates. The result reaches `margin` past `image`.
-    static func apply(to image: CIImage, _ parameters: Parameters, margin: CGFloat) -> CIImage? {
+    /// coordinates. The result reaches `margin` past `image`. `farthest`: as `reduction` takes it, for the tests.
+    static func apply(to image: CIImage, _ parameters: Parameters, margin: CGFloat, farthest: CGFloat = farthest) -> CIImage? {
         guard shared != nil, !image.extent.isInfinite, !image.extent.isEmpty else { return nil }
-        let data = withUnsafeBytes(of: parameters) { Data($0) }
         let extent = image.extent.insetBy(dx: -margin, dy: -margin)
+        let reduction = reduction(parameters, over: extent, farthest: farthest)
+        if reduction > 1 {
+            let small = image.samplingLinear().transformed(by: CGAffineTransform(scaleX: 1 / reduction, y: 1 / reduction))
+            return apply(to: small.cropped(to: small.extent.integral), parameters.scaled(by: 1 / reduction), margin: margin / reduction, farthest: .infinity)?
+                .samplingLinear().transformed(by: CGAffineTransform(scaleX: reduction, y: reduction)).cropped(to: extent)
+        }
+        let data = withUnsafeBytes(of: parameters) { Data($0) }
         guard parameters.smear > 1 else {
             return try? DispersionKernel.apply(withExtent: extent, inputs: [image], arguments: ["parameters": data, "margin": margin])
         }
@@ -163,6 +266,7 @@ struct Parameters {
     float2 outputOrigin;
     float2 inputOrigin;
     float rowSign;
+    float2 cut;
 };
 
 // The image at `q`, clear past a side that isn't the canvas's edge, its edge carried on past one that is.
@@ -189,7 +293,7 @@ kernel void disperse(texture2d<float, access::sample> image [[texture(0)]],
     uint n = max(p.spectral, 1u), m = max(p.smear, 1u);
     // Each pixel's samples sit a little apart from its neighbors', so where they're spread wide a hard edge fans into a
     // smooth spectrum with a fine grain, rather than a row of separate copies.
-    float jitter = fract(sin(dot(float2(pixel), float2(12.9898, 78.233))) * 43758.5453);
+    float jitter = fract(sin(dot(float2(pixel) + p.cut, float2(12.9898, 78.233))) * 43758.5453);
     float3 color = 0, alpha = 0, total = 0;
     for (uint i = 0; i < n; i++) {
         // −1 is the blue end, 0 green, 1 red: red lands ahead along the split, blue behind.
@@ -224,7 +328,7 @@ kernel void smear(texture2d<float, access::sample> image [[texture(0)]],
     float2 axis = p.radial ? (at - p.center) / max(p.reach, 1.0) : p.direction;
     float2 streak = axis * p.blur;
     uint m = max(p.smear, 1u);
-    float jitter = fract(sin(dot(float2(pixel), float2(12.9898, 78.233))) * 43758.5453);
+    float jitter = fract(sin(dot(float2(pixel) + p.cut, float2(12.9898, 78.233))) * 43758.5453);
     float4 sum = 0;
     for (uint j = 0; j < m; j++) {
         float u = (float(j) + jitter) / float(m) - 0.5;
@@ -244,7 +348,7 @@ kernel void spectrum(texture2d<float, access::sample> image [[texture(0)]],
     float2 axis = p.radial ? (at - p.center) / max(p.reach, 1.0) : p.direction;
     float2 spread = axis * p.distance;
     uint n = max(p.spectral, 1u);
-    float jitter = fract(sin(dot(float2(pixel), float2(12.9898, 78.233))) * 43758.5453);
+    float jitter = fract(sin(dot(float2(pixel) + p.cut, float2(12.9898, 78.233))) * 43758.5453);
     float3 color = 0, alpha = 0, total = 0;
     for (uint i = 0; i < n; i++) {
         float t = n == 1 ? 0.0 : (float(i) + jitter) / float(n) * 2.0 - 1.0;

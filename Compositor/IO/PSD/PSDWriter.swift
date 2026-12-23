@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 
 /// Writes a document as a layered Photoshop `.psd`, from Adobe's *Photoshop File Formats Specification*, for handing
 /// work to people on Photoshop or After Effects. Pixel layers keep their names, places, opacity, visibility, blend
@@ -49,10 +50,40 @@ nonisolated enum PSDWriter {
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
+    /// The most a `.psd` holds, as Adobe has it: Photoshop neither saves nor opens a larger one, and past 4 GB the lengths
+    /// in it don't fit their fields.
+    static let maxBytes = Int(Int32.max)
+
+    /// A document that would come to more than that. Nothing of it is written.
+    struct TooLarge: LocalizedError, Equatable {
+        let sixteenBit: Bool
+        var errorDescription: String? {
+            sixteenBit
+                ? String(localized: "A Photoshop file holds up to 2 GB, and this document needs more. Convert its 16-bit layers to 8-bit, merge some layers, or export a TIFF, which is flattened.")
+                : String(localized: "A Photoshop file holds up to 2 GB, and this document needs more. Merge some layers, or export a TIFF, which is flattened.")
+        }
+    }
+
+    /// How long the layer and mask section is, from the layers' records and what their channels come to: the numbers that
+    /// go into the file, and what's checked before it's written.
+    struct SectionSize: Equatable {
+        let records: Int, channels: Int
+        /// The layers alone, padded to an even length.
+        var layers: Int { records + channels + (records + channels) % 2 }
+        /// With the layers' own length before them and an empty global mask after.
+        var section: Int { 4 + layers + 4 }
+    }
+
+    /// The least the flattened picture can take: raw at 16 bits, and at 8 every row packed to nothing but runs.
+    static func leastComposite(width: Int, height: Int, sixteenBit: Bool) -> Int {
+        sixteenBit ? 2 + width * height * 8 : 2 + 4 * height * (2 + 2 * ((width + 127) / 128))
+    }
+
     /// The file: `composite` is the document flattened (as `ImageExporter.render` draws it), at 16 bits a channel when
     /// `sixteenBit`. Without `keepsAdjustments` every adjustment layer is left out; the flattened picture has them all
-    /// either way.
-    static func write(_ snapshot: ProjectSnapshot, composite: CGImage, sixteenBit: Bool, keepsAdjustments: Bool = true) throws -> Data {
+    /// either way. Throws `TooLarge` for more than `limit` bytes, as early as that's known.
+    static func write(_ snapshot: ProjectSnapshot, composite: CGImage, sixteenBit: Bool, keepsAdjustments: Bool = true,
+                      limit: Int = maxBytes) throws -> Data {
         let width = snapshot.manifest.width, height = snapshot.manifest.height
         guard (1...DocumentLimits.maxSide).contains(width), (1...DocumentLimits.maxSide).contains(height) else {
             throw ExportError.tooLarge
@@ -62,7 +93,10 @@ nonisolated enum PSDWriter {
         // The layers' channels are made first, as their sizes go before them. Everything after goes straight into the
         // file, each piece let go once it's in, so a large document holds about one copy of its pixels on the way:
         // an iPad has little memory to spare.
-        var records = try layerRecords(snapshot, sixteenBit: sixteenBit, keepsAdjustments: keepsAdjustments)
+        func check(_ bytes: Int) throws { if bytes > limit { throw TooLarge(sixteenBit: sixteenBit) } }
+        let least = leastComposite(width: width, height: height, sixteenBit: sixteenBit)
+        try check(least)
+        var records = try layerRecords(snapshot, sixteenBit: sixteenBit, keepsAdjustments: keepsAdjustments, limit: limit - least)
         var file = PSDBytes()
         // At most what's coming, so the file doesn't grow by copying itself; pages it never fills cost nothing.
         let layerBytes = records.reduce(0) { $0 + $1.channels.reduce(0) { $0 + $1.data.count } + 1024 }
@@ -72,7 +106,10 @@ nonisolated enum PSDWriter {
         file.u16(4); file.u32(height); file.u32(width); file.u16(depth * 8); file.u16(3)
         file.u32(0) // no color mode data
         file.data(resources(resolution: snapshot.manifest.resolution ?? 72), lengthPrefixed: true)
-        writeLayerSection(&records, into: &file)
+        let head = layerInfo(records)
+        let size = SectionSize(records: head.count, channels: records.reduce(0) { $0 + $1.channels.reduce(0) { $0 + $1.data.count } })
+        try check(file.bytes.count + 4 + size.section + least)
+        writeLayerSection(&records, head: head, size: size, into: &file)
         // The flattened image: every plane's rows counted first, then the planes, R, G, B and A, a plane at a time.
         try autoreleasepool {
             try withPixels(of: composite, sixteenBit: sixteenBit) { pixels in
@@ -84,6 +121,7 @@ nonisolated enum PSDWriter {
                     let packed = (0..<4).map { channel in
                         PackBits.rows(straightPlane(pixels, channel: channel, sixteenBit: false), width: width, height: height)
                     }
+                    try check(file.bytes.count + packed.reduce(0) { $0 + $1.reduce(0) { $0 + 2 + $1.count } })
                     for plane in packed { for row in plane { file.u16(row.count) } }
                     for plane in packed { for row in plane { file.data(row) } }
                 }
@@ -127,7 +165,8 @@ nonisolated enum PSDWriter {
     }
 
     /// The layers' records, bottom first, as Photoshop orders them, each with its channels made.
-    private static func layerRecords(_ snapshot: ProjectSnapshot, sixteenBit: Bool, keepsAdjustments: Bool) throws -> [Record] {
+    /// Stops once their channels alone come to more than `limit`, rather than hold them all first.
+    private static func layerRecords(_ snapshot: ProjectSnapshot, sixteenBit: Bool, keepsAdjustments: Bool, limit: Int) throws -> [Record] {
         let layers = snapshot.manifest.layers
         let children = Dictionary(grouping: layers, by: \.parentID)
         var records: [Record] = []
@@ -159,21 +198,21 @@ nonisolated enum PSDWriter {
             }
         }
         try visit(nil, depth: 0)
+        let total = OSAllocatedUnfairLock(initialState: 0)
         // Each layer's surface is no larger than the canvas.
         let made = try ParallelWork.map(drawn, pixels: snapshot.manifest.width * snapshot.manifest.height * (sixteenBit ? 2 : 1),
                                         cancels: true) {
-            try record(for: $0.layer, snapshot: snapshot, sixteenBit: sixteenBit)
+            let made = try record(for: $0.layer, snapshot: snapshot, sixteenBit: sixteenBit)
+            let bytes = made.channels.reduce(0) { $0 + $1.data.count }
+            guard total.withLock({ $0 += bytes; return $0 }) <= limit else { throw TooLarge(sixteenBit: sixteenBit) }
+            return made
         }
         for (place, record) in zip(drawn, made) { records[place.index] = record }
         return records
     }
 
-    /// The layer and mask section, from `records`: their lengths filled in once what they count is written, and each
-    /// record's channels let go once they're in the file.
-    private static func writeLayerSection(_ records: inout [Record], into file: inout PSDBytes) {
-        let sectionLength = file.placeholder()
-        let infoLength = file.placeholder()
-        let infoStart = file.bytes.count
+    /// The layers' records, all that comes before their channels.
+    private static func layerInfo(_ records: [Record]) -> Data {
         var info = PSDBytes()
         info.i16(-records.count)
         for record in records {
@@ -214,15 +253,20 @@ nonisolated enum PSDWriter {
             }
             info.data(extra.bytes, lengthPrefixed: true)
         }
-        file.data(info.bytes)
+        return info.bytes
+    }
+
+    /// The layer and mask section, each record's channels let go once they're in the file.
+    private static func writeLayerSection(_ records: inout [Record], head: Data, size: SectionSize, into file: inout PSDBytes) {
+        file.u32(size.section)
+        file.u32(size.layers)
+        file.data(head)
         for index in records.indices {
             for channel in records[index].channels { file.data(channel.data) }
             records[index].channels = []
         }
-        if (file.bytes.count - infoStart) % 2 == 1 { file.zeros(1) }
-        file.fill(infoLength, with: file.bytes.count - infoStart)
+        file.zeros(size.layers - size.records - size.channels)
         file.u32(0) // no global layer mask
-        file.fill(sectionLength, with: file.bytes.count - sectionLength - 4)
     }
 
     // MARK: Layers
@@ -540,17 +584,6 @@ nonisolated struct PSDBytes {
     mutating func data(_ data: Data, lengthPrefixed: Bool = false) {
         if lengthPrefixed { u32(data.count) }
         bytes.append(data)
-    }
-    /// Room for a length that's known once what it counts is written: where to `fill` it in.
-    mutating func placeholder() -> Int {
-        let offset = bytes.count
-        u32(0)
-        return offset
-    }
-    /// The length at `offset`, left by `placeholder`.
-    mutating func fill(_ offset: Int, with value: Int) {
-        let start = bytes.startIndex + offset
-        for index in 0..<4 { bytes[start + index] = UInt8(truncatingIfNeeded: value >> (24 - 8 * index)) }
     }
     /// An additional layer information block, padded to an even length.
     mutating func block(_ key: String, _ body: Data) {

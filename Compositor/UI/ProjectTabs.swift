@@ -178,7 +178,9 @@ struct ProjectTabStrip: View {
             if let state = reorder { reorder?.targetIndex = state.nearestSlot() }
         case .ended:
             // Busy by the time the drag ends (a reload from disk, say): the tabs just go back where they were.
-            if let state = reorder, state.id == id, workspace.canSwitch { commitReorder(state) }
+            if let state = reorder { if state.id == id, workspace.canSwitch { commitReorder(state) } }
+            // It never left its place: as a click there, that says what is in the way.
+            else if !workspace.canSwitch { workspace.select(id) }
             reorder = nil
         }
     }
@@ -289,7 +291,7 @@ private struct OverflowTabsPill: View {
         .background(EditorToolbarPillStyle.inactiveTabFill, in: Capsule())
         // A SwiftUI Menu draws its own label, chevron first; this keeps the pill reading "3 more tabs ⌄".
         .overlay(OverflowMenuAnchor(label: label) {
-            guard workspace.canSwitch else { return [] }
+            guard workspace.canSwitchNow() else { return [] }
             return hiddenIDs.compactMap { id in
                 workspace.tabs.first { $0.id == id }.map { tab in
                     ((tab.session.isModified ? "• " : "") + tab.title, { workspace.select(tab.id) })
@@ -382,7 +384,8 @@ private struct ProjectTabButton: View {
                 .frame(height: 28)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).disabled(!workspace.canSwitch && !active)
+            // Dimmed while it can't be switched to, but a click still arrives: it says why.
+            .buttonStyle(.plain).opacity(workspace.canSwitch || active ? 1 : 0.5)
             // A press that moves more than a few points reorders the tab instead of selecting it; either way
             // it selects, same as dragging a tab in Safari or Chrome.
             // Measured in the window, not the tab: the tab moves with the pointer, and measuring from a space that
@@ -398,7 +401,7 @@ private struct ProjectTabButton: View {
                         .frame(width: 16, height: 28)
                         .padding(.trailing, 5)
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain).help("Close \(tab.title)").disabled(!workspace.canSwitch)
+                }.buttonStyle(.plain).help("Close \(tab.title)").opacity(workspace.canSwitch ? 1 : 0.5)
                     .accessibilityLabel("Close \(tab.title)")
             }
         }

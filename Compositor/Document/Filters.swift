@@ -336,9 +336,15 @@ nonisolated enum PixelFilter {
         ])
     }
 
+    /// How much smaller `addGlow` works: as far as its blur allows, but never less than a pixel across. A picture a few
+    /// pixels wide and very tall squeezed to a sliver can hang the GPU, as it did Lens Effects' (`LensSize`).
+    static func glowShrink(sigma: Double, width: Int, height: Int) -> Double {
+        max(1, min((sigma / 4).rounded(.down), Double(min(width, height))))
+    }
+
     /// Blur the light at a fraction of its size, then add it back within the layer's original alpha.
     static func addGlow(to result: CGContext, from source: CIImage, sigma: Double, amount: Double) throws {
-        let shrink = max(1, (sigma / 4).rounded(.down))
+        let shrink = glowShrink(sigma: sigma, width: result.width, height: result.height)
         let blurred = source.clampedToExtent()
             .transformed(by: CGAffineTransform(scaleX: 1 / shrink, y: 1 / shrink))
             .applyingGaussianBlur(sigma: sigma / shrink)
@@ -516,7 +522,7 @@ nonisolated enum PixelFilter {
         case .rgbSplit: image = try rgbSplit(job, settings: settings)
         case .lensEffects:
             let side = job.lensSide ?? CGFloat(max(job.image.width, job.image.height))
-            image = try render(settings.lens.apply(to: CIImage(cgImage: job.image), side: side), job: job)
+            image = try settings.lens.apply(to: job.image, side: side) { try render($0, width: $1, height: $2, job: job) }
         case .rimLight:
             image = try render(RimLighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.rimLight), job: job)
         case .relight:
@@ -689,7 +695,10 @@ nonisolated enum PixelFilter {
 
     /// A Core Image filter's result, at 16 bits for a 16-bit layer's pixels.
     private static func render(_ image: CIImage, job: FilterJob) throws -> CGImage {
-        let width = job.image.width, height = job.image.height
+        try render(image, width: job.image.width, height: job.image.height, job: job)
+    }
+
+    private static func render(_ image: CIImage, width: Int, height: Int, job: FilterJob) throws -> CGImage {
         if job.sixteenBit { return try DeepLayer.render(image, width: width, height: height, hdr: DeepLayer.isHDR(job.image)) }
         return try PixelAdjust.render(image, width: width, height: height, isMask: false)
     }
@@ -1423,18 +1432,25 @@ extension EditorSession {
         }
     }
 
-    /// Puts a large preview into its texture before it's shown, so no frame waits for that: 25 ms for 24 megapixels. An
-    /// adjustment layer's goes there by its canvas (`CameraRawPictures`).
+    /// An adjustment layer's preview goes into its texture by its canvas (`CameraRawPictures`).
     private func sendPreview(_ image: CGImage, of edit: FilterEdit, at placement: LayerTransform?) async {
-        guard adjustmentEditingID == nil, filterEdit === edit, image.width * image.height > 2_500_000, let renderer = GPUCanvasRenderer.shared else { return }
-        let transform = placement ?? edit.transform
+        guard adjustmentEditingID == nil, filterEdit === edit else { return }
+        await sendPreview(image, at: placement ?? edit.transform)
+    }
+    private func releasePreview(of edit: FilterEdit) {
+        guard adjustmentEditingID == nil else { return }
+        releasePreview(edit.preparedPreview, madeFrom: edit.previewSource)
+    }
+    /// Puts a large preview into its texture before it's shown, so no frame waits for that: 25 ms for 24 megapixels.
+    func sendPreview(_ image: CGImage, at transform: LayerTransform) async {
+        guard image.width * image.height > 2_500_000, let renderer = GPUCanvasRenderer.shared else { return }
         let factor = transform.size.width * viewport.pointsPerPixel * viewport.backingScale / CGFloat(image.width)
         await renderer.send(image, level: transform.sampling == .nearest ? 0 : DownsampleCache.level(for: factor))
     }
-    /// Lets go of the textures of the preview `edit` has up, which nothing draws once another is or the panel closes: kept
-    /// as long as other pictures' are, the last ones of a drag came to gigabytes.
-    private func releasePreview(of edit: FilterEdit) {
-        guard adjustmentEditingID == nil, let image = edit.preparedPreview, image !== edit.previewSource else { return }
+    /// Lets go of the textures of a panel's preview, which nothing draws once another is up or the panel closes: kept as
+    /// long as other pictures' are, the last ones of a drag came to gigabytes.
+    func releasePreview(_ image: CGImage?, madeFrom source: CGImage) {
+        guard let image, image !== source else { return }
         GPUCanvasRenderer.shared?.release(image)
     }
 

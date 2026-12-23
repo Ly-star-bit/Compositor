@@ -47,6 +47,38 @@ nonisolated struct RawDevelopSettings: Equatable, Sendable {
         lensCorrection = asShotLensCorrection
         highlightRecovery = asShotHighlightRecovery
     }
+
+    /// These settings for another photo, which came out of its camera as `asShot`. What was left as this photo's camera
+    /// had it stays as the other's had it (its white balance, its noise reduction), and so does what its file doesn't
+    /// offer; the lens profile is in each file, so a correction turned on here is each lens's own.
+    func onAnotherPhoto(_ asShot: RawDevelopSettings) -> RawDevelopSettings {
+        var result = asShot
+        result.exposure = exposure
+        result.boost = boost
+        if temperature != asShotTemperature || tint != asShotTint {
+            result.temperature = temperature
+            result.tint = tint
+        }
+        if noiseReduction != asShotNoiseReduction, asShot.supportsNoiseReduction { result.noiseReduction = noiseReduction }
+        if lensCorrection != asShotLensCorrection, asShot.supportsLensCorrection { result.lensCorrection = lensCorrection }
+        if highlightRecovery != asShotHighlightRecovery, asShot.supportsHighlightRecovery { result.highlightRecovery = highlightRecovery }
+        return result
+    }
+}
+
+/// The RAW files of one opening or import: how many are still to come after the one whose sheet is up, and the settings
+/// to develop them with once the sheet was told to use them for the rest.
+@MainActor final class RawSeries {
+    private(set) var waiting: Int
+    var settings: RawDevelopSettings?
+
+    init(_ urls: [URL]) {
+        waiting = urls.reduce(0) { count, url in
+            count + (ImageFolder.matches(url) ? ImageFolder.images(in: url) : [url]).count(where: RawImporter.matches)
+        }
+    }
+    /// The next of them has its turn.
+    func reach() { waiting = max(0, waiting - 1) }
 }
 
 nonisolated enum RawImporter {

@@ -39,7 +39,8 @@ extension EditorSession {
 
     /// Image › Split Channels: the active layer becomes a folder of four grayscale layers, Red, Green, Blue and Alpha
     /// (Red on top), in its place and at its size, the names Export As › Channel Pack fills its channels from. The
-    /// layer's mask and effects aren't carried over.
+    /// layer's mask and effects aren't carried over. Layers clipped to it go into the folder too, clipped to Red, so
+    /// they still show only over it.
     func splitChannels() {
         guard canSplitChannels, let document, let layer = activeLayer, let image = layer.asset?.image,
               let index = document.layers.firstIndex(where: { $0.id == layer.id }) else { return }
@@ -58,8 +59,18 @@ extension EditorSession {
                 child.parentID = group.id
                 return child
             }
-            layers.insert(contentsOf: children, at: index + 1)
-            guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil else { return }
+            let clipped = layers.filter { $0.maskSourceID == layer.id && $0.parentID == layer.parentID }.map { above in
+                var above = above
+                above.parentID = group.id
+                above.maskSourceID = children.last?.id
+                return above
+            }
+            layers.removeAll { above in clipped.contains { $0.id == above.id } }
+            layers.insert(contentsOf: children + clipped, at: (layers.firstIndex { $0.id == group.id } ?? index) + 1)
+            // What was clipped to it from elsewhere, or along with it to a layer below, which no folder can be, is released.
+            Self.releaseDetachedClipping(in: &layers)
+            let records = layers.map(\.hierarchyRecord)
+            guard (try? LayerHierarchy.validate(records)) != nil, (try? LiveMaskGraph.validate(records)) != nil else { return }
             beginEdit("Split Channels")
             self.document?.layers = layers
             activeLayerID = children.last?.id

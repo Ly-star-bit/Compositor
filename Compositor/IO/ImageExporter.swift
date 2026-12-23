@@ -23,12 +23,13 @@ actor ImageExporter {
     /// for a 16-bit PNG. Layers, clipping stacks and adjustment layers come through at full precision; effects and
     /// blend modes that need their own surface pass through 8 bits on the way.
     /// `hdr` (with `sixteenBit`): flattened in half floats instead, keeping HDR layers' light brighter than white, for an
-    /// EXR.
+    /// EXR. Without it that light is cut off at white once the adjustments over it have worked on it, as on the canvas.
     func render(_ snapshot: ProjectSnapshot, sixteenBit: Bool = false, hdr: Bool = false) throws -> ExportRaster {
         let width = snapshot.manifest.width, height = snapshot.manifest.height
         guard (1...DocumentLimits.maxSide).contains(width), (1...DocumentLimits.maxSide).contains(height),
               width * height <= DocumentLimits.maxSurfacePixels else { throw ExportError.tooLarge }
-        return ExportRaster(image: try SnapshotCompositor.composite(snapshot, sixteenBit: sixteenBit, hdr: hdr),
+        return ExportRaster(image: hdr ? try SnapshotCompositor.composite(snapshot, sixteenBit: sixteenBit, hdr: true)
+                                : try SnapshotCompositor.shown(snapshot, sixteenBit: sixteenBit),
                             resolution: snapshot.manifest.resolution ?? 72, photo: snapshot.manifest.photo)
     }
 
@@ -37,7 +38,7 @@ actor ImageExporter {
     /// Editing goes on while a project is saved, so half the cores are left to it: with all of them taken, a stroke stuttered.
     func quickLookImages(_ snapshot: ProjectSnapshot) -> QuickLookImages? {
         guard snapshot.manifest.width * snapshot.manifest.height <= 50_000_000,
-              let image = try? SnapshotCompositor.composite(snapshot, cores: ProcessInfo.processInfo.activeProcessorCount / 2),
+              let image = try? SnapshotCompositor.shown(snapshot, cores: ProcessInfo.processInfo.activeProcessorCount / 2),
               let preview = try? scaledJPEG(image, longSide: 1024) else { return nil }
         return QuickLookImages(preview: preview)
     }
@@ -169,14 +170,7 @@ actor ImageExporter {
               width * height <= DocumentLimits.maxSurfacePixels else { throw ExportError.tooLarge }
         try Task.checkCancellation()
         return try autoreleasepool {
-            // A 16-bit flattening stays 16-bit, an HDR one HDR.
-            let deep = raster.image.bitsPerComponent > 8, hdr = DeepLayer.isHDR(raster.image)
-            guard let space = hdr ? DeepLayer.hdrSpace : CGColorSpace(name: CGColorSpace.sRGB),
-                  let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: deep ? 16 : 8,
-                                          bytesPerRow: width * (deep ? 8 : 4), space: space,
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                              | (deep ? CGBitmapInfo.byteOrder16Little.rawValue : 0)
-                                              | (hdr ? CGBitmapInfo.floatComponents.rawValue : 0)) else { throw ExportError.render }
+            let context = try Self.context(like: raster.image, width: width, height: height)
             context.interpolationQuality = .high
             context.draw(raster.image, in: CGRect(x: 0, y: 0, width: width, height: height))
             guard let image = context.makeImage() else { throw ExportError.render }
@@ -184,6 +178,18 @@ actor ImageExporter {
             resized.image = image
             return resized
         }
+    }
+
+    /// An empty picture to draw a flattening into again: a 16-bit one stays 16-bit, an HDR one HDR.
+    nonisolated static func context(like image: CGImage, width: Int, height: Int) throws -> CGContext {
+        let deep = image.bitsPerComponent > 8, hdr = DeepLayer.isHDR(image)
+        guard let space = hdr ? DeepLayer.hdrSpace : CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: deep ? 16 : 8,
+                                      bytesPerRow: width * (deep ? 8 : 4), space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                                          | (deep ? CGBitmapInfo.byteOrder16Little.rawValue : 0)
+                                          | (hdr ? CGBitmapInfo.floatComponents.rawValue : 0)) else { throw ExportError.render }
+        return context
     }
 
     private func encode(_ image: CGImage, type: UTType, properties: CFDictionary? = nil) throws -> Data {
@@ -200,73 +206,98 @@ actor ImageExporter {
     func jpeg(_ raster: ExportRaster, options: JPEGOptions, cmyk: CMYKProfile? = nil) throws -> JPEGResult {
         try Task.checkCancellation()
         return try autoreleasepool {
-            let image = raster.image
-            guard let context = CGContext(data: nil, width: image.width, height: image.height,
-                bitsPerComponent: 8, bytesPerRow: image.width * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw ExportError.render }
-            let matte = CGColor(colorSpace: context.colorSpace!, components: [options.red, options.green, options.blue, 1])!
-            context.setFillColor(matte)
-            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-            context.fill(bounds)
-            context.draw(image, in: bounds)
-            guard var flattened = context.makeImage() else { throw ExportError.render }
-            if let cmyk { flattened = try CMYK.convert(flattened, to: cmyk, over: matte) }
+            let picture = try jpegPicture(raster, options: options, cmyk: cmyk)
             try Task.checkCancellation()
-            var properties = raster.properties
-            properties[kCGImageDestinationLossyCompressionQuality] = min(1, max(0, options.quality))
-            let data = try encode(flattened, type: .jpeg, properties: properties as CFDictionary)
+            let data = try jpegData(picture, quality: options.quality)
             try Task.checkCancellation()
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            return JPEGResult(data: data, preview: try Self.readBack(data, longSide: max(raster.image.width, raster.image.height)))
+        }
+    }
+    /// What a JPEG is made from at any quality: the picture over the background, in the printer's inks if it's for one.
+    func jpegPicture(_ raster: ExportRaster, options: JPEGOptions, cmyk: CMYKProfile?) throws -> ExportRaster {
+        let image = raster.image
+        guard let context = CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw ExportError.render }
+        let matte = CGColor(colorSpace: context.colorSpace!, components: [options.red, options.green, options.blue, 1])!
+        context.setFillColor(matte)
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        context.fill(bounds)
+        context.draw(image, in: bounds)
+        guard var flattened = context.makeImage() else { throw ExportError.render }
+        if let cmyk { flattened = try CMYK.convert(flattened, to: cmyk, over: matte) }
+        var picture = raster
+        picture.image = flattened
+        return picture
+    }
+    func jpegData(_ picture: ExportRaster, quality: Double) throws -> Data {
+        var properties = picture.properties
+        properties[kCGImageDestinationLossyCompressionQuality] = min(1, max(0, quality))
+        return try encode(picture.image, type: .jpeg, properties: properties as CFDictionary)
+    }
+    /// A JPEG or WebP file as it decodes, for the dialog. `longSide`: the picture's own.
+    static func readBack(_ data: Data, longSide: Int) throws -> CGImage {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw ExportError.encode }
+        let isWebP = CGImageSourceGetType(source) as String? == UTType.webP.identifier
+        guard let preview = isWebP ? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+                : CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     // Full size, so the dialog's 100% view shows the real artifacts; capped to keep memory in bounds.
-                    kCGImageSourceThumbnailMaxPixelSize: min(max(image.width, image.height), 8192),
+                    kCGImageSourceThumbnailMaxPixelSize: min(longSide, 8192),
                     kCGImageSourceShouldCacheImmediately: true,
                     kCGImageSourceCreateThumbnailWithTransform: true
                   ] as CFDictionary) else { throw ExportError.encode }
-            return JPEGResult(data: data, preview: preview)
-        }
+        return preview
     }
 
     /// As WebP (libwebp's encoder), transparency kept: lossy at `quality` below 1, lossless at 1. WebP holds no
     /// resolution, so none is written. The preview is the file read back, so the dialog shows its artifacts.
     func webp(_ raster: ExportRaster, quality: Double) throws -> (data: Data, preview: CGImage) {
         try Task.checkCancellation()
+        let data = try autoreleasepool { try webpData(webpPixels(raster), quality: quality) }
+        try Task.checkCancellation()
+        return (data, try Self.readBack(data, longSide: max(raster.image.width, raster.image.height)))
+    }
+    /// What a WebP is made from at any quality: straight color, as WebP takes it.
+    nonisolated struct WebPPixels {
+        let bytes: [UInt8]
+        let width: Int
+        let height: Int
+        let photo: [CFString: Any]
+    }
+    func webpPixels(_ raster: ExportRaster) throws -> WebPPixels {
         let image = raster.image, width = image.width, height = image.height
         guard width <= Int(WEBP_MAX_DIMENSION), height <= Int(WEBP_MAX_DIMENSION) else { throw ExportError.webPTooLarge }
-        let data: Data = try autoreleasepool {
-            let rowBytes = width * 4
-            var pixels = [UInt8](repeating: 0, count: rowBytes * height)
-            try pixels.withUnsafeMutableBytes { bytes in
-                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                                              bytesPerRow: rowBytes, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ExportError.render }
-                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-                // WebP takes straight color, Core Graphics draws premultiplied.
-                var buffer = vImage_Buffer(data: bytes.baseAddress, height: vImagePixelCount(height),
-                                           width: vImagePixelCount(width), rowBytes: rowBytes)
-                guard vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, vImage_Flags(kvImageNoFlags)) == kvImageNoError else {
-                    throw ExportError.render
-                }
+        let rowBytes = width * 4
+        var pixels = [UInt8](repeating: 0, count: rowBytes * height)
+        try pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: rowBytes, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ExportError.render }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            // WebP takes straight color, Core Graphics draws premultiplied.
+            var buffer = vImage_Buffer(data: bytes.baseAddress, height: vImagePixelCount(height),
+                                       width: vImagePixelCount(width), rowBytes: rowBytes)
+            guard vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, vImage_Flags(kvImageNoFlags)) == kvImageNoError else {
+                throw ExportError.render
             }
-            try Task.checkCancellation()
-            var output: UnsafeMutablePointer<UInt8>?
-            let size = pixels.withUnsafeBufferPointer { pixels in
-                quality >= 1
-                    ? WebPEncodeLosslessRGBA(pixels.baseAddress, Int32(width), Int32(height), Int32(rowBytes), &output)
-                    : WebPEncodeRGBA(pixels.baseAddress, Int32(width), Int32(height), Int32(rowBytes),
-                                     Float(min(1, max(0, quality)) * 100), &output)
-            }
-            defer { WebPFree(output) }
-            guard size > 0, let output else { throw ExportError.encode }
-            return WebPMetadata.adding(raster.photoProperties, to: Data(bytes: output, count: size), width: width, height: height)
         }
+        return WebPPixels(bytes: pixels, width: width, height: height, photo: raster.photoProperties)
+    }
+    func webpData(_ pixels: WebPPixels, quality: Double) throws -> Data {
         try Task.checkCancellation()
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let preview = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        else { throw ExportError.encode }
-        return (data, preview)
+        let width = pixels.width, height = pixels.height, rowBytes = width * 4
+        var output: UnsafeMutablePointer<UInt8>?
+        let size = pixels.bytes.withUnsafeBufferPointer { bytes in
+            quality >= 1
+                ? WebPEncodeLosslessRGBA(bytes.baseAddress, Int32(width), Int32(height), Int32(rowBytes), &output)
+                : WebPEncodeRGBA(bytes.baseAddress, Int32(width), Int32(height), Int32(rowBytes),
+                                 Float(min(1, max(0, quality)) * 100), &output)
+        }
+        defer { WebPFree(output) }
+        guard size > 0, let output else { throw ExportError.encode }
+        return WebPMetadata.adding(pixels.photo, to: Data(bytes: output, count: size), width: width, height: height)
     }
 
     /// The picture over a solid color, as a page with that background shows it.

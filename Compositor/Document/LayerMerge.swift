@@ -12,7 +12,9 @@ extension EditorSession {
             for id in selectedLayerIDs { picked.formUnion(descendantIDs(of: id)) }
             let ordered = layers.filter { picked.contains($0.id) }
             guard ordered.contains(where: { !$0.isGroup }),
-                  let top = ordered.last(where: { selectedLayerIDs.contains($0.id) }) else { return nil }
+                  var top = ordered.last(where: { selectedLayerIDs.contains($0.id) }) else { return nil }
+            // Inside a folder merged with it, the result goes where the folder is: the folder won't be there to hold it.
+            while let folder = ordered.first(where: { $0.id == top.parentID }) { top = folder }
             return (ordered.map(\.id), picked, top.name, top.parentID, top.id, "Merge Layers")
         }
         if active.isGroup {
@@ -48,25 +50,40 @@ extension EditorSession {
     private func mergeSelection() async {
         commitTransform()
         finishOpacityEdit()
+        // What an open effects panel is trying out would be made part of the pixels.
+        finishEffectsEditing(commit: false)
         guard let plan = mergePlan(), let document else { return }
         let layers = document.layers
         let kept = Set(plan.ids)
+        func isOutside(_ id: UUID?) -> Bool { id.map { !kept.contains($0) } ?? true }
+        // Layers all clipped to one base outside the merge leave the result clipped to it in their place.
+        let bases = Set(layers.filter { kept.contains($0.id) && !$0.isGroup && isOutside($0.maskSourceID) }.map(\.maskSourceID))
+        let base = bases.count == 1 ? bases.first ?? nil : nil
         // Only the merged layers, cut loose from anything outside the merge.
-        let subset = layers.filter { kept.contains($0.id) }.map { layer -> ImageLayer in
+        var subset = layers.filter { kept.contains($0.id) }.map { layer -> ImageLayer in
             var copy = layer
-            if let parent = copy.parentID, !kept.contains(parent) { copy.parentID = nil }
-            if let source = copy.maskSourceID, !kept.contains(source) { copy.maskSourceID = nil }
+            if isOutside(copy.parentID) { copy.parentID = nil }
+            if base != nil || copy.adjustment != nil, isOutside(copy.maskSourceID) { copy.maskSourceID = nil }
             return copy
         }
         // At 16 bits with a 16-bit layer among them, and with an HDR one keeping light brighter than white too.
+        let sixteenBit = subset.contains { $0.asset?.deep != nil }, hdr = subset.contains { $0.asset?.isHDR == true }
+        // With only some of them clipped to one, the clipping goes into the pixels, and the base is there only to mask.
+        var masking = Set<UUID>()
+        while let id = subset.lazy.compactMap(\.maskSourceID).first(where: { !kept.contains($0) && !masking.contains($0) }) {
+            guard var source = layers.first(where: { $0.id == id }) else { return }
+            source.parentID = nil
+            subset.insert(source, at: 0)
+            masking.insert(id)
+        }
         guard let snapshot = shownSnapshot(of: subset),
-              let (asset, placed) = await composited(snapshot, of: document, name: plan.name,
-                                                     sixteenBit: subset.contains { $0.asset?.deep != nil },
-                                                     hdr: subset.contains { $0.asset?.isHDR == true }) else { return }
+              let (asset, placed) = await composited(snapshot, of: document, name: plan.name, sixteenBit: sixteenBit, hdr: hdr,
+                                                     masking: masking) else { return }
         var merged = ImageLayer(asset: asset, origin: placed.origin)
         merged.transform = placed
         merged.name = plan.name
         merged.parentID = plan.parent
+        merged.maskSourceID = base
         var next = layers.filter { !plan.removed.contains($0.id) }
         // Layers clipped to anything that was merged now clip to the result.
         for i in next.indices where next[i].maskSourceID.map(plan.removed.contains) == true { next[i].maskSourceID = merged.id }
@@ -82,13 +99,14 @@ extension EditorSession {
 
     /// `snapshot`, of `document`'s layers, composited off the main thread and trimmed to what is there: a pixel layer's
     /// asset and where it goes. `sixteenBit` draws it at 16 bits from each 16-bit layer's own pixels, and the asset is a
-    /// 16-bit layer's (`DeepLayer`). Nil, `brushError` saying why, when it can't be made or the layers changed meanwhile.
+    /// 16-bit layer's (`DeepLayer`). `masking`: layers left out but for what they mask. Nil, `brushError` saying why, when it
+    /// can't be made or the layers changed meanwhile.
     private func composited(_ snapshot: ProjectSnapshot, of document: CanvasDocument, name: String, sixteenBit: Bool,
-                            hdr: Bool) async -> (ImportedImage, LayerTransform)? {
+                            hdr: Bool, masking: Set<UUID> = []) async -> (ImportedImage, LayerTransform)? {
         let canvas = LayerTransform(origin: .zero, size: document.size)
         isProjectBusy = true
         let made: Result<(ImportedImage, LayerTransform), Error> = await Task.detached(priority: .userInitiated) {
-            Result { try Self.trimmedAsset(try SnapshotCompositor.composite(snapshot, sixteenBit: sixteenBit, hdr: hdr),
+            Result { try Self.trimmedAsset(try SnapshotCompositor.composite(snapshot, sixteenBit: sixteenBit, hdr: hdr, masking: masking),
                                            canvas: canvas, name: name, sixteenBit: sixteenBit) }
         }.value
         isProjectBusy = false

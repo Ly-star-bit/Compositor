@@ -174,7 +174,7 @@ extension EditorSession {
         if previewAdjustmentEditing(preview: preview) { return }
         if !preview || settings.isIdentity {
             edit.previewTask?.cancel(); edit.previewTask = nil; edit.pending = nil
-            edit.preparedPreview = nil; brushRevision += 1
+            showLevelsPreview(nil, of: edit)
             return
         }
         edit.pending = edit.previewJob
@@ -192,17 +192,27 @@ extension EditorSession {
                     try LevelsFilter.run(LevelsJob(image: normal, settings: job.settings, selection: job.selection, mapping: job.mapping))
                 })
             }.value
-            guard let self, let edit, self.levels === edit, !Task.isCancelled else { return }
+            if let self, let edit, self.levels === edit, !Task.isCancelled, let result { await self.sendPreview(result, at: edit.transform) }
+            guard let self, let edit, self.levels === edit, !Task.isCancelled else {
+                if let result, result !== job.image { GPUCanvasRenderer.shared?.release(result) }
+                return
+            }
             edit.previewTask = nil
-            if edit.preview, !edit.settings.isIdentity { edit.preparedPreview = result; self.brushRevision += 1 }
+            if edit.preview, !edit.settings.isIdentity { self.showLevelsPreview(result, of: edit) }
             self.renderLevelsPreview(edit)
         }
+    }
+    private func showLevelsPreview(_ image: CGImage?, of edit: LevelsEdit) {
+        releasePreview(edit.preparedPreview, madeFrom: edit.previewSource)
+        edit.preparedPreview = image
+        brushRevision += 1
     }
     func cancelLevels() {
         if finishAdjustmentEditing(commit: false) { return }
         guard let edit = levels, !edit.committing else { return }
         edit.previewTask?.cancel(); edit.histogramTask?.cancel()
-        levels = nil; brushRevision += 1
+        showLevelsPreview(nil, of: edit)
+        levels = nil
     }
     func commitLevels() async {
         if finishAdjustmentEditing(commit: true) { return }
@@ -211,7 +221,7 @@ extension EditorSession {
         edit.committing = true
         edit.previewTask?.cancel(); edit.histogramTask?.cancel()
         isProjectBusy = true
-        defer { levels = nil; isProjectBusy = false; brushRevision += 1 }
+        defer { showLevelsPreview(nil, of: edit); levels = nil; isProjectBusy = false }
         let job = LevelsJob(image: edit.original.image, settings: edit.settings, selection: edit.selection, mapping: edit.mapping)
         let deep: CGImage?
         do { deep = try DeepLayer.flattened(edit.original) } catch { brushError = error.localizedDescription; return }

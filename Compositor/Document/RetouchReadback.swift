@@ -65,7 +65,7 @@ extension AutoPortraitOptions {
             let lit = own.filter { $0.value.opacity > 0.0005 }
             /// The opacity `part` has at `strength` with its amount at `amount`.
             func opacity(_ part: AutoPortraitPart, _ strength: Double, _ amount: Double) -> Double {
-                min(1, max(0, part.share * result.style.reach * strength / 100 * amount / 100))
+                min(1, max(0, part.full(result.style, strength: strength) * amount / 100))
             }
             if lit.isEmpty {
                 // Every part at nothing is the strength at nothing; the only one that was on is that one switched off.
@@ -73,9 +73,9 @@ extension AutoPortraitOptions {
             } else {
                 // The strength most of the parts agree on; where none do, the most any of them asks, so all fit under it.
                 var candidates: [Double] = isItsOwn ? [base.strength] : []
-                for (part, layer) in lit where layer.opacity < 0.9995 {
+                for (part, layer) in lit where layer.opacity < 0.9995 && part.followsStrength {
                     for amount in Set([base.amount(part), 100]) where amount > 0 {
-                        let strength = tidy(layer.opacity / (part.share * result.style.reach * amount / 100) * 100)
+                        let strength = tidy(layer.opacity / (part.full(result.style, strength: 100) * amount / 100) * 100)
                         if strength <= 100.5 { candidates.append(min(100, strength)) }
                     }
                 }
@@ -85,7 +85,7 @@ extension AutoPortraitOptions {
                     }.count
                 }
                 func rank(_ strength: Double) -> (Int, Int, Double) { (votes(strength), isItsOwn && strength == base.strength ? 1 : 0, strength) }
-                result.strength = candidates.max { rank($0) < rank($1) } ?? 100
+                result.strength = candidates.max { rank($0) < rank($1) } ?? (lit.contains { $0.key.followsStrength } ? 100 : base.strength)
             }
             for (part, layer) in own {
                 if lit.isEmpty { continue }
@@ -98,7 +98,7 @@ extension AutoPortraitOptions {
                 } else if isNear(full, layer.opacity) {
                     result.amounts[part] = nil
                 } else {
-                    result.amounts[part] = tidy(layer.opacity / (part.share * result.style.reach * result.strength / 100) * 100)
+                    result.amounts[part] = tidy(layer.opacity / part.full(result.style, strength: result.strength) * 100)
                 }
             }
         }

@@ -299,7 +299,7 @@ import Testing
         let watching = batch.$done.sink { if $0 == 1 { batch.cancel() } }
         // No face in it: each photo is reported, and the next one is still tried.
         await batch.run(files: files, recipe: PortraitRecipe(name: "x", faceShape: ["eyeSize": 30]), into: folder, format: .png, everyone: .man,
-                        people: [files[0]: .child, files[1]: nil], workspace: workspace)
+                        people: [files[0]: .child, files[1]: nil], atMost: 1, workspace: workspace)
         #expect(batch.done == 1 && batch.failures.count == 1 && !batch.isRunning && workspace.tabs.count == tabs)
         watching.cancel()
         await batch.run(files: files, recipe: PortraitRecipe(name: "x", faceShape: ["eyeSize": 30]), into: folder, format: .png, workspace: workspace)

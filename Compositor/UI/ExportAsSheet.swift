@@ -53,8 +53,11 @@ struct ExportAsSheet: View {
         self.finish = finish
         let unavailable = (format == .exr && hdrRaster == nil) || ((format == .channelPack || format == .psd) && snapshot == nil)
         let last = choices.last
-        _export = State(initialValue: ExportSettings(format: unavailable ? .png : format, quality: choices.quality,
-                                                     size: last?.settings.size ?? ExportSize(), suffix: last?.settings.suffix ?? ""))
+        var settings = ExportSettings(format: unavailable ? .png : format, quality: choices.quality,
+                                      size: last?.settings.size ?? ExportSize(), suffix: last?.settings.suffix ?? "")
+        settings.watermark = last?.settings.watermark ?? ExportWatermark()
+        settings.limit = last?.settings.limit ?? ExportFileLimit()
+        _export = State(initialValue: settings)
         let presets = Set(last?.presets ?? []).intersection(choices.presets.map(\.id))
         _ticked = State(initialValue: presets)
         _includesSettings = State(initialValue: last?.includesSettings != false || presets.isEmpty)
@@ -78,12 +81,15 @@ struct ExportAsSheet: View {
         let data: Data
         let preview: CGImage
         var durations: [TimeInterval] = []
+        /// The quality and the size a limit on the file's size came to, and whether the file is over it all the same.
+        var limited: ExportedFile?
+        var pixels: (width: Int, height: Int) { limited.map { ($0.width, $0.height) } ?? (settings.width, settings.height) }
     }
     private var settings: Settings {
         // The suffix is only the file's name.
         var export = export
         export.suffix = ""
-        export.sixteenBit = export.sixteenBit && format == .png && deepRaster != nil
+        export.sixteenBit = export.writesSixteenBits && deepRaster != nil
         export.keepsAdjustments = export.keepsAdjustments || format != .psd
         return Settings(export: export, width: width, height: height,
                         cmyk: cmyk && takesCMYK ? profile : nil, channels: format == .channelPack ? channels : [])
@@ -107,8 +113,11 @@ struct ExportAsSheet: View {
     @State private var zoom: Double?
     @Environment(\.displayScale) private var displayScale
     private var shownZoom: Double {
-        zoom ?? JPEGPreview.fitZoom(width: width, height: height, in: JPEGPreview.frame, displayScale: displayScale)
+        zoom ?? JPEGPreview.fitZoom(width: shownPixels.width, height: shownPixels.height, in: JPEGPreview.frame, displayScale: displayScale)
     }
+
+    /// The file's own pixels, which a limit on its size may have made fewer.
+    private var shownPixels: (width: Int, height: Int) { isReady ? result?.pixels ?? (width, height) : (width, height) }
 
     /// What the button exports, and what the next dialog starts from.
     private var choice: LastExport {
@@ -162,7 +171,7 @@ struct ExportAsSheet: View {
                 Color(white: 0.12)
                 if let result {
                     JPEGPreview(image: result.settings.format == .gif ? gifPreviewImage ?? result.preview : result.preview,
-                                pixelWidth: result.settings.width, pixelHeight: result.settings.height, zoom: $zoom)
+                                pixelWidth: result.pixels.width, pixelHeight: result.pixels.height, zoom: $zoom)
                 }
                 if !isReady && error == nil {
                     ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
@@ -222,18 +231,34 @@ struct ExportAsSheet: View {
                     GridRow {
                         Text("Quality")
                         HStack {
-                            AppSlider(value: $export.quality, in: 0...1, step: 0.01).frame(width: 300)
+                            // Under a limit it's what was found, shown and not chosen.
+                            AppSlider(value: export.isLimited ? .constant(foundQuality ?? export.quality) : $export.quality, in: 0...1, step: 0.01)
+                                .frame(width: format == .webp ? 155 : format == .jpeg ? 170 : 300).disabled(export.isLimited)
                             // WebP at 100% is lossless: every pixel kept, as in a PNG.
-                            Text(format == .webp && export.quality >= 1 ? "Lossless" : "\(Int((export.quality * 100).rounded()))%")
+                            Text(export.isLimited ? foundQuality.map { "\(Int(($0 * 100).rounded()))%" } ?? "—"
+                                 : format == .webp && export.quality >= 1 ? String(localized: "Lossless") : "\(Int((export.quality * 100).rounded()))%")
                                 .monospacedDigit().frame(width: format == .webp ? 60 : 45, alignment: .trailing)
+                            if format.takesLimit { limitControls.padding(.leading, 10) }
                         }
-                        .help(format == .webp ? "At 100%, WebP is lossless: every pixel is kept, as in a PNG." : "")
+                        .help(format == .webp && !export.isLimited ? "At 100%, WebP is lossless: every pixel is kept, as in a PNG." : "")
+                    }
+                    if export.isLimited {
+                        GridRow {
+                            Color.clear.frame(width: 0, height: 0)
+                            HStack(spacing: 10) {
+                                Toggle("Make the picture smaller if needed", isOn: $export.limit.shrinks).toggleStyle(.checkbox).fixedSize()
+                                    .help("Rather than take the quality below \(ExportFileLimit.lowestKept)%, the picture is made with fewer pixels until the file fits")
+                                limitNote
+                            }
+                        }
                     }
                 }
-                if format == .png, deepRaster != nil {
+                if format.takesSixteenBits, deepRaster != nil {
                     GridRow {
                         Text("Depth")
-                        Toggle("16 bits per channel", isOn: $export.sixteenBit)
+                        // CMYK is written at 8 bits a channel.
+                        Toggle("16 bits per channel", isOn: Binding(get: { export.writesSixteenBits }, set: { export.sixteenBit = $0 }))
+                            .disabled(takesCMYK && cmyk)
                             .toggleStyle(.checkbox)
                             .help("Keep the 16-bit layers' full precision, in a file about twice the size")
                     }
@@ -285,6 +310,10 @@ struct ExportAsSheet: View {
                         Text("Frames")
                         Text(gifSummary).foregroundStyle(.secondary)
                     }
+                }
+                // A Photoshop file and packed channels hold the document's own layers, and nothing is drawn over those.
+                if format.takesWatermark {
+                    WatermarkRows(watermark: $export.watermark, session: session) { error = $0 }
                 }
                 GridRow {
                     Text("Suffix")
@@ -354,7 +383,7 @@ struct ExportAsSheet: View {
                 try await Task.sleep(for: .milliseconds(200))
                 if requested.format == .gif, let snapshot {
                     let encoded = try await GIFExporter.shared.encode(snapshot, width: requested.width, height: requested.height,
-                        options: requested.export.gif) { completed, total in
+                        options: requested.export.gif, watermark: requested.export.watermark) { completed, total in
                             await MainActor.run {
                                 if settings == requested { gifProgress = (completed, total) }
                             }
@@ -379,9 +408,9 @@ struct ExportAsSheet: View {
                     result = Encoded(settings: requested, data: packed.data, preview: packed.preview)
                     return
                 }
-                let (data, preview) = try await ImageExporter.shared.file(requested.export, from: rasters, cmyk: requested.cmyk)
+                let file = try await ImageExporter.shared.file(requested.export, from: rasters, cmyk: requested.cmyk)
                 try Task.checkCancellation()
-                result = Encoded(settings: requested, data: data, preview: preview)
+                result = Encoded(settings: requested, data: file.data, preview: file.preview, limited: requested.export.isLimited ? file : nil)
             } catch is CancellationError {
                 // A newer setting superseded this preview.
             } catch {
@@ -500,6 +529,42 @@ struct ExportAsSheet: View {
         }
     }
 
+    /// The quality that keeps the file under its limit, once it's known.
+    private var foundQuality: Double? { isReady ? result?.limited?.quality : nil }
+
+    /// "Limit file size 500 KB", beside the quality it takes the place of.
+    private var limitControls: some View {
+        HStack(spacing: 6) {
+            Toggle("Limit file size", isOn: $export.limit.isOn).toggleStyle(.checkbox).fixedSize()
+                .help("Finds the highest quality that keeps the file under this size")
+            if export.limit.isOn {
+                TextField("", value: limitValue, format: .number.grouping(.never).precision(.fractionLength(0...2)))
+                    .frame(width: 52).multilineTextAlignment(.trailing)
+                    .arrowSteps(value: { export.limit.value }, change: { limitValue.wrappedValue = $0 })
+                    .accessibilityLabel("Largest file size")
+                Menu(export.limit.unit.rawValue) {
+                    ForEach(ExportFileLimit.Unit.allCases, id: \.self) { unit in
+                        Toggle(unit.rawValue, isOn: Binding(get: { export.limit.unit == unit }, set: { if $0 { export.limit.unit = unit } }))
+                    }
+                }
+                .menuStyle(.button).buttonStyle(.bordered).fixedSize()
+            }
+        }
+    }
+    private var limitValue: Binding<Double> {
+        Binding(get: { export.limit.value }, set: { export.limit.value = ExportFileLimit.clamped($0) })
+    }
+    /// What the limit came to beyond the quality: that it can't be kept, or how much smaller the picture is.
+    @ViewBuilder private var limitNote: some View {
+        if isReady, let made = result?.limited {
+            if made.isOverLimit {
+                Text("Too large even at the lowest quality").foregroundStyle(.orange).lineLimit(1)
+            } else if made.width != width || made.height != height {
+                Text("Now \(String(made.width)) × \(String(made.height)) px").foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            }
+        }
+    }
+
     private var rasters: ExportRasters { ExportRasters(raster: raster, deepRaster: deepRaster, hdrRaster: hdrRaster) }
 
     /// The size's rule, with the everyday percentages a click away.
@@ -538,7 +603,7 @@ struct ExportAsSheet: View {
         DialogColorSwatch.closePicker(session)
         if format == .channelPack, let snapshot { Self.channelChoices[snapshot.manifest.documentID] = channels }
         let made = isReady ? result?.data : nil
-        let request = ExportRequest(outputs: outputs.map { .init(settings: $0, data: $0.makesSameFile(as: export) ? made : nil) }, folder: folder)
+        let request = ExportRequest(outputs: outputs.map { .init(settings: $0, data: $0.makesSameFile(as: export) ? made : nil, isOverLimit: result?.limited?.isOverLimit == true) }, folder: folder)
         choices.last = choice
         finish(request)
     }

@@ -46,7 +46,9 @@ final class CanvasTextView: NSTextView {
         if event.modifierFlags.contains(.option), [123, 124, 125, 126].contains(event.keyCode),
            let session = editor?.canvas?.session {
             let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
-            switch event.keyCode {
+            // Vertical text turns them with it: up and down the tracking, right and left the leading.
+            let turned: [UInt16: UInt16] = [126: 123, 125: 124, 124: 126, 123: 125]
+            switch session.currentTextStyle.isVertical ? turned[event.keyCode] ?? event.keyCode : event.keyCode {
             case 123: session.changeTextStyle { $0.tracking -= step }
             case 124: session.changeTextStyle { $0.tracking += step }
             // Up closes the lines up, down opens them out, counting from whatever Auto works out to.
@@ -65,12 +67,16 @@ final class CanvasTextView: NSTextView {
         NSCursor.setHiddenUntilMouseMoves(false)
     }
     override func mouseExited(with event: NSEvent) { NSCursor.setHiddenUntilMouseMoves(false) }
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        editor?.composingChanged()
+    }
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
     // The editor sets the cursor for the whole box — the I-beam over the text, resize arrows over the edges.
     override func resetCursorRects() {}
 }
 
-final class InlineTextEditor: NSView, NSTextViewDelegate {
+final class InlineTextEditor: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     weak var canvas: CanvasView?
     let textView = CanvasTextView(frame: .zero)
     fileprivate var draftID: UUID?
@@ -115,7 +121,12 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
         // The selection shows through to the text the canvas draws beneath it, also while another window (the color
         // picker previewing the selected letters) has focus, where AppKit would otherwise paint it solid gray.
         textView.selectedTextAttributes = [.backgroundColor: NSColor.selectedTextBackgroundColor.withAlphaComponent(0.45)]
+        // So do the letters an input method is composing, which the canvas draws too (see `composed`).
+        textView.markedTextAttributes?[.foregroundColor] = NSColor.clear
         textView.textContainer?.replaceLayoutManager(SeeThroughSelectionLayout())
+        // Vertical text's columns, placed as the layer's pixels have them.
+        textView.layoutManager?.delegate = VerticalText.columns
+        textView.textStorage?.delegate = self
         textView.setAccessibilityLabel(String(localized: "Canvas text"))
         // Both backed by layers from the start. Left to AppKit, the text surface's layer is first placed in the
         // canvas's own layer tree and only moved inside this view a frame later; with a flipped layer, whose
@@ -134,27 +145,29 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
         guard let canvas, let document = canvas.session.document else { return }
         let fresh = draftID != draft.id
         draftID = draft.id
-        let style = draft.style
+        let style = draft.style, shown = composed(style)
         let layer = document.layers.first { $0.id == draft.layerID }
         // Point text has no box: it is as big as what has been typed, growing as it is typed.
         if let boxSize = style.boxSize {
             logicalSize = boxSize
         } else {
-            if measuredStyle != style {
-                measuredSize = EditorSession.textBoxSize(style)
-                measuredStyle = style
+            if measuredStyle != shown {
+                measuredSize = EditorSession.textBoxSize(shown)
+                measuredStyle = shown
             }
             logicalSize = measuredSize
         }
-        var transform = draft.transform ?? LayerTransform(origin: draft.origin, size: logicalSize)
+        var transform = draft.transform ?? draft.box(logicalSize)
         // Point text already on a layer grows as it is typed too, keeping whatever scale the layer was given.
         if style.boxSize == nil, draft.transform != nil, let asset = layer?.asset, asset.image.width > 0 {
             let factor = transform.size.width / CGFloat(asset.image.width)
             // A rotated layer turns about its center, so growing it swings its corner away and the text drifts as it
-            // is typed. The top-left corner is put back where it was, which is where the commit leaves it too.
-            let anchor = transform.point(.zero)
+            // is typed. The top-left corner is put back where it was, which is where the commit leaves it too: vertical
+            // text's top-right one, as it grows to the left.
+            let corner = style.fixedCorner(on: transform)
+            let anchor = transform.point(corner)
             transform.size = CGSize(width: logicalSize.width * factor, height: logicalSize.height * factor)
-            let moved = transform.point(.zero)
+            let moved = transform.point(corner)
             transform.origin.x += anchor.x - moved.x
             transform.origin.y += anchor.y - moved.y
         }
@@ -162,6 +175,11 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
         let scale = canvas.session.viewport.pointsPerPixel
         let anchor = canvas.session.viewport.viewPoint(from: transform.point(.zero), documentSize: document.size)
         let geometry = Geometry(transform: transform, logicalSize: logicalSize, anchor: anchor, scale: scale)
+        let orientation: NSLayoutManager.TextLayoutOrientation = style.isVertical ? .vertical : .horizontal
+        if textView.layoutOrientation != orientation {
+            textView.setLayoutOrientation(orientation)
+            shownGeometry = nil
+        }
         if fresh || shownGeometry != geometry {
             // AppKit's frame rotation participates in both drawing and event-coordinate conversion.
             frameRotation = 0
@@ -193,11 +211,14 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
             var attributes = EditorSession.textAttributes(style)
             attributes[.foregroundColor] = NSColor.clear
             if !textView.hasMarkedText() {
+                textView.textStorage?.beginEditing()
                 textView.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: textView.string.utf16.count))
                 for run in style.fontRuns ?? [] where EditorSession.containsTextRun(run.location, run.length, in: textView.string.utf16.count) {
                     let font = NSFont(name: run.fontName, size: style.fontSize) ?? NSFont.systemFont(ofSize: style.fontSize)
                     textView.textStorage?.addAttribute(.font, value: font, range: NSRange(location: run.location, length: run.length))
                 }
+                if style.isVertical, let storage = textView.textStorage { VerticalText.turnLetters(in: storage) }
+                textView.textStorage?.endEditing()
                 textView.setSelectedRange(NSRange(location: min(selection.location, textView.string.utf16.count),
                     length: min(selection.length, max(0, textView.string.utf16.count - selection.location))))
             }
@@ -223,6 +244,33 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
                 }
             }
         }
+    }
+
+    /// Vertical text's Latin letters and digits lie on their sides as they are typed, as the canvas draws them, also while
+    /// an input method is still composing them, which `textDidChange` doesn't hear of.
+    nonisolated func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorageEditActions,
+                                 range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters), textStorage.layoutManagers.first?.textContainers.first?.layoutOrientation == .vertical else { return }
+        VerticalText.turnLetters(in: textStorage)
+    }
+
+    /// `style` with the letters an input method is composing in their place, colored and set as they will be once chosen.
+    /// The draft gets them only then: until it does this is what the canvas shows, and what the box is as big as.
+    func composed(_ style: LayerTextStyle) -> LayerTextStyle {
+        guard textView.hasMarkedText() else { return style }
+        let marked = textView.markedRange(), content = textView.string
+        let replaced = style.content.utf16.count - (content.utf16.count - marked.length)
+        guard marked.location != NSNotFound, replaced >= 0, marked.location + replaced <= style.content.utf16.count else { return style }
+        var result = style
+        result.replaceCharacters(in: NSRange(location: marked.location, length: replaced), withLength: marked.length)
+        result.content = content
+        return result.isValid ? result : style
+    }
+
+    /// An input method's letters changed, which `textDidChange` doesn't hear of.
+    func composingChanged() {
+        guard !synchronizing, let canvas, canvas.session.textDraft?.id == draftID else { return }
+        canvas.synchronizeDisplay()
     }
 
     func textDidChange(_ notification: Notification) {
@@ -284,6 +332,16 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        if textView.layoutOrientation == .vertical {
+            // The surface is turned a quarter: its lines run down from the frame's upper right, to the left, and mirrored
+            // from whichever corner that makes. About the box's middle, as the canvas mirrors its letters.
+            let frame = textView.frame
+            layer.anchorPoint = .zero
+            layer.bounds = CGRect(origin: .zero, size: CGSize(width: frame.height, height: frame.width))
+            layer.position = CGPoint(x: mirror.x ? bounds.width - frame.maxX : frame.maxX, y: mirror.y ? bounds.height - frame.minY : frame.minY)
+            layer.setAffineTransform(CGAffineTransform(a: 0, b: mirror.y ? -1 : 1, c: mirror.x ? 1 : -1, d: 0, tx: 0, ty: 0))
+            return
+        }
         guard mirror.x || mirror.y else {
             if !layer.affineTransform().isIdentity { layer.setAffineTransform(.identity) }
             return
@@ -324,6 +382,8 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
     override func mouseMoved(with event: NSEvent) { showCursor(at: convert(event.locationInWindow, from: nil)) }
     override func cursorUpdate(with event: NSEvent) { showCursor(at: convert(event.locationInWindow, from: nil)) }
     override func mouseExited(with event: NSEvent) { NSCursor.setHiddenUntilMouseMoves(false) }
+    /// The I-beam, lying down for vertical text.
+    private var textCursor: NSCursor { textView.layoutOrientation == .vertical ? .iBeamCursorForVerticalLayout : .iBeam }
     private func showCursor(at point: CGPoint) {
         guard bounds.insetBy(dx: -edgeReach, dy: -edgeReach).contains(point) else {
             NSCursor.setHiddenUntilMouseMoves(false)
@@ -331,7 +391,7 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
             return
         }
         guard resize == nil, canvas?.session.colorPicker == nil else { return }
-        guard let index = handle(at: point) else { NSCursor.iBeam.set(); return }
+        guard let index = handle(at: point) else { textCursor.set(); return }
         handleCursor(index).set()
     }
 
@@ -362,7 +422,7 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
         } else if let canvas, canvas.bounds.contains(canvas.convert(event.locationInWindow, from: nil)) {
             pointerOnCanvas = true
             guard resize == nil, canvas.session.colorPicker == nil else { return }
-            NSCursor.iBeam.set()
+            textCursor.set()
         } else if pointerOnCanvas {
             pointerOnCanvas = false
             NSCursor.setHiddenUntilMouseMoves(false)
@@ -443,15 +503,14 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
     override func mouseDown(with event: NSEvent) {
         guard let canvas, let document = canvas.session.document, let draft = canvas.session.textDraft,
               let handle = handle(at: convert(event.locationInWindow, from: nil)) else { return }
-        let transform = shownTransform ?? draft.transform ?? LayerTransform(origin: draft.origin, size: logicalSize)
+        let transform = shownTransform ?? draft.transform ?? draft.box(logicalSize)
         let pixel = canvas.session.viewport.documentPoint(from: canvas.convert(event.locationInWindow, from: nil), documentSize: document.size)
         // Dragging a handle turns point text into a box of the size it has right now, which then holds the text and
         // wraps it, rather than scaling the text. Its scale and rotation are whatever the layer already had.
         var fixed = draft
         if fixed.style.boxSize == nil {
             fixed.style.boxSize = logicalSize
-            fixed.transform = transform
-            fixed.origin = transform.origin
+            fixed.place(transform)
             canvas.session.textDraft = fixed
         }
         resize = (handle, fixed, transform, pixel)
@@ -483,8 +542,7 @@ final class InlineTextEditor: NSView, NSTextViewDelegate {
         transform.origin.x += anchor.x - current.x
         transform.origin.y += anchor.y - current.y
         guard transform.isValid else { return }
-        draft.origin = transform.origin
-        draft.transform = transform
+        draft.place(transform)
         canvas.session.textDraft = draft
         canvas.synchronizeDisplay()
     }

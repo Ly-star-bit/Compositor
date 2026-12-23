@@ -22,7 +22,8 @@ struct CropTests {
         session.selectTool(.crop)
         session.cropRatioChoice = "9:20"
         session.changeCropRatio()
-        #expect(session.cropRect == CGRect(x: 0, y: -700, width: 900, height: 2000))
+        // The largest of that ratio inside the canvas, in its middle.
+        #expect(session.cropRect == CGRect(x: 315, y: 0, width: 270, height: 600))
         session.cropRatioChoice = "Canvas"
         #expect(session.cropRatio == 1.5)
         session.cropRatioChoice = "Free"
@@ -35,10 +36,135 @@ struct CropTests {
         session.changeCropRatio()
         let rect = try #require(session.cropRect)
         #expect(CropGeometry.valid(rect))
-        #expect(rect.width == 1 && rect.height == 30000)
+        #expect(rect.width == 1 && rect.height == 600)
         session.cropRatioChoice = "30000:1"
         session.changeCropRatio()
-        #expect(session.cropRect?.size == CGSize(width: 30000, height: 1))
+        #expect(session.cropRect?.size == CGSize(width: 900, height: 1))
+    }
+
+    @Test func aRatioFillsAnUntouchedCanvasAndKeepsATouchedFrameInside() throws {
+        let session = EditorSession()
+        session.createDocument(width: 900, height: 600)
+        session.selectTool(.crop)
+        func choose(_ ratio: String) { session.cropRatioChoice = ratio; session.changeCropRatio() }
+        // One after another, each is the largest there is, and not cut from the one before.
+        for (ratio, size) in [("1:1", (600, 600)), ("2:3", (400, 600)), ("16:9", (900, 506)), ("3:2", (900, 600)), ("4:5", (480, 600)), ("5:4", (750, 600))] {
+            choose(ratio)
+            let frame = try #require(session.cropRect)
+            #expect(frame.size == CGSize(width: size.0, height: size.1), "\(ratio): \(frame)")
+            #expect(abs(frame.midX - 450) <= 0.5 && abs(frame.midY - 300) <= 0.5, "\(ratio): \(frame)")
+        }
+        // One drawn near an edge keeps its width while it can, and doesn't leave the picture.
+        session.cropRect = CGRect(x: 600, y: 400, width: 300, height: 200)
+        choose("1:1")
+        #expect(session.cropRect == CGRect(x: 600, y: 300, width: 300, height: 300))
+        choose("1:4")
+        #expect(session.cropRect?.size == CGSize(width: 150, height: 600))
+        // One taken past the canvas on purpose may go on past it.
+        session.cropRect = CGRect(x: -100, y: 0, width: 1000, height: 600)
+        choose("1:1")
+        #expect(session.cropRect == CGRect(x: -100, y: -200, width: 1000, height: 1000))
+    }
+
+    @Test func theFramesSizeCanBeTyped() throws {
+        let session = EditorSession()
+        session.createDocument(width: 900, height: 600)
+        session.selectTool(.crop)
+        session.resizeCrop(width: 300)
+        #expect(session.cropRect == CGRect(x: 300, y: 0, width: 300, height: 600))
+        session.resizeCrop(height: 200)
+        #expect(session.cropRect == CGRect(x: 300, y: 200, width: 300, height: 200))
+        // With a ratio, either side takes the other along.
+        session.cropRatioChoice = "3:2"
+        session.changeCropRatio()
+        session.resizeCrop(height: 300)
+        #expect(session.cropRect == CGRect(x: 225, y: 150, width: 450, height: 300))
+        // Near an edge, a size there's room for stays on the picture; a larger one is meant to go past it.
+        session.cropRatioChoice = "Free"
+        session.cropRect = CGRect(x: 700, y: 0, width: 200, height: 100)
+        session.resizeCrop(width: 400)
+        #expect(session.cropRect == CGRect(x: 500, y: 0, width: 400, height: 100))
+        session.resizeCrop(width: 1100)
+        #expect(session.cropRect == CGRect(x: 150, y: 0, width: 1100, height: 100))
+        for typed in [0, -5, .nan, .infinity] as [CGFloat] {
+            session.resizeCrop(width: typed)
+            let frame = try #require(session.cropRect)
+            #expect(CropGeometry.valid(frame))
+        }
+    }
+
+    @Test func theLastRatioComesBackWithTheTool() throws {
+        let session = EditorSession()
+        session.createDocument(width: 900, height: 600)
+        session.selectTool(.crop)
+        #expect(session.cropRatioChoice == "Free" && session.cropRect == CGRect(x: 0, y: 0, width: 900, height: 600))
+        session.cropRatioChoice = "4:5"
+        session.changeCropRatio()
+        session.selectTool(.move)
+        session.selectTool(.crop)
+        #expect(session.cropRatioChoice == "4:5" && session.cropRect == CGRect(x: 210, y: 0, width: 480, height: 600))
+        // Perspective isn't a ratio, and a selection is cropped to as it is; neither is taken for the last one.
+        session.cropRatioChoice = "Perspective"
+        session.changeCropRatio()
+        session.selectTool(.move)
+        session.document?.selection = DocumentSelection(path: CGPath(rect: CGRect(x: 10, y: 20, width: 100, height: 50), transform: nil))
+        session.selectTool(.crop)
+        #expect(session.cropRatioChoice == "Free" && session.cropRect == CGRect(x: 10, y: 20, width: 100, height: 50))
+        session.selectTool(.move)
+        session.document?.selection = nil
+        // Another tab, whose picture is upright, starts with it too.
+        let other = EditorSession()
+        other.takeToolOptions(of: session)
+        other.createDocument(width: 600, height: 900)
+        other.selectTool(.crop)
+        #expect(other.cropRatioChoice == "4:5" && other.cropRect == CGRect(x: 0, y: 75, width: 600, height: 750))
+        // So does an output size, with its pixels.
+        other.cropRatioChoice = "Output Size"
+        other.changeCropRatio()
+        other.setCropOutput(width: 1000, height: 1000)
+        let third = EditorSession()
+        third.takeToolOptions(of: other)
+        third.createDocument(width: 900, height: 600)
+        third.selectTool(.crop)
+        #expect(third.cropRatioChoice == "Output Size" && third.cropOutput == CGSize(width: 1000, height: 1000))
+        #expect(third.cropRect == CGRect(x: 150, y: 0, width: 600, height: 600))
+    }
+
+    @Test func anOutputSizeIsCroppedToItsRatioAndResampledToExactlyThosePixels() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 900, height: 600)
+        let context = try BrushRaster.context(width: 900, height: 600, mask: false)
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 900, height: 600))
+        // A red square in the middle, to be found again at its new size.
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 375, y: 225, width: 150, height: 150))
+        let image = try #require(context.makeImage())
+        session.insert(ImportedImage(image: image, thumbnail: image, name: "Photo"))
+        let before = try #require(session.document)
+        session.selectTool(.crop)
+        session.cropRatioChoice = "Output Size"
+        session.changeCropRatio()
+        // It starts as the frame is, and changes nothing until a size is typed.
+        #expect(session.cropOutput == CGSize(width: 900, height: 600) && session.cropRect == CGRect(x: 0, y: 0, width: 900, height: 600))
+        session.setCropOutput(width: 300)
+        session.setCropOutput(height: 400)
+        #expect(session.cropRect == CGRect(x: 225, y: 0, width: 450, height: 600))
+        await session.commitCrop()
+        #expect(session.document?.size == CGSize(width: 300, height: 400))
+        let output = try await ImageExporter.shared.pngData(try #require(session.projectSnapshot()))
+        let bitmap = try #require(NSBitmapImageRep(data: output))
+        #expect(bitmap.pixelsWide == 300 && bitmap.pixelsHigh == 400)
+        // Two thirds as large, the square goes from 100 to 200 across and 150 to 250 down.
+        for (x, y, isRed) in [(103, 153, true), (196, 246, true), (96, 200, false), (204, 200, false), (150, 146, false), (150, 254, false)] {
+            let color = try #require(bitmap.colorAt(x: x, y: y))
+            #expect((color.redComponent > 0.8) == isRed && color.alphaComponent == 1, "\(x), \(y): \(color)")
+        }
+        // Whatever comes back later, an AI result say, finds its place through both steps at once.
+        let move = try #require(session.document?.place.move(since: before.place))
+        #expect(abs(move.point(CGPoint(x: 375, y: 225)).x - 100) < 0.01 && abs(move.point(CGPoint(x: 375, y: 225)).y - 150) < 0.01)
+        session.undo()
+        #expect(session.document == before)
     }
 
     @Test func dragGeometrySupportsReverseRatioMoveAndEveryHandle() {

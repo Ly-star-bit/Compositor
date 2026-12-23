@@ -122,6 +122,8 @@ struct ToolRailStack: View {
                 else {
                     Image(systemName: tool == .marquee && session.marqueeKind == .ellipse ? "circle.dashed" : session.symbol(for: tool))
                         .font(.system(size: 17))
+                        // Type's letters stay letters: in Chinese the symbol is drawn as the word 格式, as wide as two buttons.
+                        .environment(\.locale, Locale(identifier: "en"))
                         // The hand turned so its thumb is on the left, as a left hand grabbing the canvas.
                         .scaleEffect(x: tool == .hand ? -1 : 1, y: 1)
                 }

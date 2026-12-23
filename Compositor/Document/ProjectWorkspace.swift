@@ -25,6 +25,8 @@ final class ProjectWorkspace {
     @ObservationIgnored weak var window: NSWindow?
     /// Filter settings go from one tab to the next.
     @ObservationIgnored private let filterMemory = FilterMemory()
+    /// What the undo steps of every tab may keep between them.
+    @ObservationIgnored let undoBudget = UndoBudget()
     /// Copies of unsaved work, once the app has started them (`startAutosave`).
     @ObservationIgnored private(set) var autosave: ProjectAutosave?
     var current: ProjectTab { tabs.first { $0.id == selectedID } ?? tabs[0] }
@@ -33,12 +35,19 @@ final class ProjectWorkspace {
         return !isManaging && s.canStartProjectOperation && s.hueSaturation == nil && s.filterEdit == nil
             && s.gradientEdit == nil && s.pixelMove == nil && s.colorPicker == nil
     }
+    /// `canSwitch`, for something asked for by hand: when it can't be, the status bar says what is in the way.
+    func canSwitchNow() -> Bool {
+        if canSwitch { return true }
+        if !current.session.sayPanelIsOpen() { current.session.say(String(localized: "Finish what’s in progress first.")) }
+        return false
+    }
     init() {
         let first = ProjectTab(name: DefaultName.untitled)
         defer { attach(first) }
         first.session.skipsInitialClipboardCanvasSize = true
         tabs = [first]; selectedID = first.id
         first.controller.workspace = self
+        undoBudget.inUse = { [weak self] in self?.tabs.first { $0.id == self?.selectedID }?.session.history }
     }
     /// A new tab's name: "Untitled" if no tab shows it, otherwise the lowest "Untitled N" free, as Finder and Safari
     /// number them. Counting up for ever, closing the last tab made Untitled 2, then 3, and on.
@@ -51,19 +60,24 @@ final class ProjectWorkspace {
     func canClose(_ tab: ProjectTab) -> Bool {
         !(tabs.count == 1 && tab.session.document == nil && tab.session.projectURL == nil)
     }
+    /// `after`: the tab that was in use, when it has just closed. `inFront`: it's the one shown.
     @discardableResult
-    func addTab(reuseEmpty: Bool = true) -> ProjectTab {
+    func addTab(reuseEmpty: Bool = true, after closed: ProjectTab? = nil, inFront: Bool = true) -> ProjectTab {
         if reuseEmpty, tabs.count == 1, current.session.document == nil { return current }
         let tab = ProjectTab(name: freeUntitledName)
         tab.controller.workspace = self; tab.controller.window = window
-        attach(tab)
-        tabs.append(tab); selectedID = tab.id
+        attach(tab, after: closed ?? current)
+        tabs.append(tab)
+        if inFront { selectedID = tab.id }
         return tab
     }
     /// Gives `tab` the way to open a Photoshop file's artboards, each as a document in a tab of its own: the first in
-    /// `tab` while it's still empty, the rest in new tabs named for them. And the filter settings the tabs share.
-    private func attach(_ tab: ProjectTab) {
+    /// `tab` while it's still empty, the rest in new tabs named for them. And the filter settings and undo budget the tabs
+    /// share, and the tools' options as they are in `other`, the tab in use.
+    private func attach(_ tab: ProjectTab, after other: ProjectTab? = nil) {
         tab.session.filterMemory = filterMemory
+        undoBudget.share(with: tab.session.history)
+        if let other { tab.session.takeToolOptions(of: other.session) }
         tab.session.opensArtboard = { [weak self, weak tab] document, name in
             guard let self, let tab else { return }
             let target: ProjectTab
@@ -73,7 +87,7 @@ final class ProjectWorkspace {
             } else {
                 target = ProjectTab(name: name)
                 target.controller.workspace = self; target.controller.window = window
-                attach(target)
+                attach(target, after: current)
                 tabs.append(target)
             }
             selectedID = target.id
@@ -91,20 +105,20 @@ final class ProjectWorkspace {
         tabs.insert(tab, at: target)
     }
     func select(_ id: UUID) {
-        guard id != selectedID, canSwitch, tabs.contains(where: { $0.id == id }) else { return }
+        guard id != selectedID, tabs.contains(where: { $0.id == id }), canSwitchNow() else { return }
         current.session.commitTransform()
         selectedID = id
         current.controller.window = window
         current.controller.resumeExternalChangeCheck()
     }
     func newCanvas() {
-        guard canSwitch else { return }
+        guard canSwitchNow() else { return }
         current.session.commitTransform()
         _ = addTab(reuseEmpty: false)
     }
     @discardableResult
     func open(_ suppliedURL: URL? = nil) async -> Bool {
-        guard canSwitch else { return false }
+        guard canSwitchNow() else { return false }
         isManaging = true
         defer { isManaging = false }
         let urls = suppliedURL.map { [$0] } ?? []
@@ -130,7 +144,7 @@ final class ProjectWorkspace {
         }
         // Load into an unattached session, so a failed open never leaves a broken tab.
         let tab = ProjectTab(name: url.deletingPathExtension().lastPathComponent)
-        attach(tab)
+        attach(tab, after: current)
         tab.controller.window = window
         guard await tab.controller.open(url) else { return false }
         if tabs.count == 1, current.session.document == nil { tabs.removeAll() }
@@ -151,7 +165,7 @@ final class ProjectWorkspace {
         let isTaken = original.map { url in tabs.contains { $0.session.projectURL?.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() } } ?? false
         let original = isTaken ? nil : original
         let tab = ProjectTab(name: record.original == nil || original != nil ? record.name : String(localized: "\(record.name) (Recovered)"))
-        attach(tab)
+        attach(tab, after: current)
         tab.controller.window = window
         tab.controller.installRecovered(snapshot, original: original, digest: record.originalDigest.map(ProjectDigest.init))
         // A first save is offered the image's name and folder, or the lost project's.
@@ -164,7 +178,7 @@ final class ProjectWorkspace {
     }
     func close(_ id: UUID) async {
         await current.session.healingLanded()
-        guard canSwitch, let tab = tabs.first(where: { $0.id == id }), canClose(tab) else { return }
+        guard let tab = tabs.first(where: { $0.id == id }), canClose(tab), canSwitchNow() else { return }
         isManaging = true
         defer { isManaging = false }
         tab.controller.window = window
@@ -173,8 +187,8 @@ final class ProjectWorkspace {
     }
     func removeTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        tabs.remove(at: index)
-        if tabs.isEmpty { _ = addTab(reuseEmpty: false) }
+        let closed = tabs.remove(at: index)
+        if tabs.isEmpty { _ = addTab(reuseEmpty: false, after: closed) }
         else if selectedID == id { selectedID = tabs[min(index, tabs.count-1)].id }
     }
     /// The order Quit (and closing the window) asks about unsaved projects: the tab on screen first,
@@ -189,7 +203,8 @@ final class ProjectWorkspace {
     /// Readies the project on screen for quitting or closing, rather than refusing over what's in progress. Edits on
     /// the canvas (a gradient waiting for Apply, pixels being moved) are applied, as switching tools does; an open dialog
     /// (a filter, Levels, Hue/Saturation, the color picker…) is cancelled, as its Cancel button would, so nothing is
-    /// applied that wasn't OK'd. A layer's Camera Raw panel with changes in it was asked about before (`confirmQuit`).
+    /// applied that wasn't OK'd. A layer's Camera Raw panel with changes in it was asked about before (`confirmQuit`), and
+    /// the effects panel's changes are asked about with the project's.
     func settlePendingEdits() async {
         let session = current.session
         current.controller.cancelGridSettings()
@@ -202,7 +217,11 @@ final class ProjectWorkspace {
         session.finishAdjustmentEditing(commit: false)
         session.cancelColorRange()
         session.selectionAmountOperation = nil
-        if session.colorPicker != nil { session.closeColorPicker(commit: false) }
+        if let picker = session.colorPicker {
+            // The effects panel's picker has been changing what the panel holds.
+            if case .effect = picker.target { session.closeColorPicker(commit: true) } else { session.closeColorPicker(commit: false) }
+        }
+        if !session.holdsEffectsWork { session.finishEffectsEditing(commit: false) }
     }
     func confirmQuit() async -> Bool {
         guard !isManaging, finishTextEditing() else { return false }
@@ -223,7 +242,8 @@ final class ProjectWorkspace {
     }
     func closeWindow(_ window: NSWindow) async {
         guard await confirmQuit() else { return }
-        tabs.removeAll(); _ = addTab(reuseEmpty: false)
+        let closed = current
+        tabs.removeAll(); _ = addTab(reuseEmpty: false, after: closed)
         window.close()
     }
 
@@ -243,9 +263,11 @@ final class ProjectWorkspace {
         guard await takeTurn() else { return }
         defer { isManaging = false }
         var failures: [String] = []
+        let raws = RawSeries(urls)
         for (index, url) in urls.enumerated() {
-            // Files with a tab each take turns: one waits until Camera Raw, opened on the one before, is done with.
-            if destination == nil, index > 0 { isManaging = false; guard await takeTurn() else { return } }
+            // Files with a tab each take turns: one waits until Camera Raw, opened on the one before, is done with. So
+            // does a layer.
+            if index > 0, destination == nil || current.session.filterEdit != nil { isManaging = false; guard await takeTurn() else { return } }
             if url.pathExtension.lowercased() == "comp" { _ = await loadProject(url); continue }
             let tab: ProjectTab
             if let destination {
@@ -253,7 +275,7 @@ final class ProjectWorkspace {
                 tab = existing
             } else { tab = addTab() }
             selectedID = tab.id
-            await tab.session.importImages([url], at: point)
+            await tab.session.importImages([url], at: point, raws: raws)
             // A document begun from this image is named after it until it's saved, as an opened project is.
             if tab.session.sourceImageURL == url { tab.defaultName = url.deletingPathExtension().lastPathComponent }
             // Its sheet was cancelled, or it couldn't be read: no empty tab is left, and why is said on the one shown.
@@ -277,10 +299,10 @@ final class ProjectWorkspace {
             }
         }
         if !layers.isEmpty { await copyLayers(layers, into: destination) }
-        for provider in providers where !provider.hasItemConformingToTypeIdentifier(Self.layerType) {
-            // Centered on the canvas, as File › Import places it, wherever it was let go.
-            await ImageFileDrop.importProviders([provider], into: current.session, at: nil, workspace: self, destination: destination)
-        }
+        // Together, so RAW files know of each other. Centered on the canvas, as File › Import places them, wherever they
+        // were let go.
+        let files = providers.filter { !$0.hasItemConformingToTypeIdentifier(Self.layerType) }
+        if !files.isEmpty { await ImageFileDrop.importProviders(files, into: current.session, at: nil, workspace: self, destination: destination) }
     }
     static let layerType = "com.compositor.layer-row"
     /// Cmd-V with a whole layer copied: pastes it complete — a copy above it in its own project, or brought over as
@@ -311,7 +333,7 @@ final class ProjectWorkspace {
     func copyLayers(_ ids: [UUID], into destination: UUID?) async {
         guard let id = ids.first, canSwitch, let sourceTab = tabs.first(where: { $0.session.document?.layers.contains(where: { $0.id == id }) == true }),
               sourceTab.session.canEditLayers, let snapshot = sourceTab.session.projectSnapshot(),
-              let sourceDocument = sourceTab.session.document else { return }
+              let sourceDocument = sourceTab.session.settledDocument else { return }
         if let destination, destination == sourceTab.id { return }
         let target: ProjectTab
         if let destination {

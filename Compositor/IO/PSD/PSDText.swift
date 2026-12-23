@@ -7,7 +7,7 @@ import Foundation
 /// version, a 2×3 transform, a text descriptor, and a warp descriptor.
 /// The engine dictionary inside `EngineData` supplies the font, size, color,
 /// tracking, leading and alignment. Anything this model cannot represent
-/// (vertical text, shear, uneven scale) stays a raster.
+/// (shear, uneven scale) stays a raster, and so does vertical text that wouldn't look as it does (`PSDVerticalText`).
 nonisolated enum PSDText {
     struct Source: Sendable {
         var style: LayerTextStyle
@@ -48,8 +48,10 @@ nonisolated enum PSDText {
               let yy = reader.f64(), let tx = reader.f64(), let ty = reader.f64(),
               [xx, xy, yx, yy, tx, ty].allSatisfy(\.isFinite) else { return nil }
         guard reader.u16() == 50, let text = reader.descriptor(versioned: true) else { return nil }
-        if let orientation = text.enumeration("Ornt"), orientation == "Vrtc" { return nil }
         guard let placed = placement(xx: xx, xy: xy, yx: yx, yy: yy, tx: tx, ty: ty) else { return nil }
+        let isVertical = text.enumeration("Ornt") == "Vrtc"
+        // Vertical text is placed by the pixels Photoshop drew, which are compared upright.
+        guard !isVertical || (abs(placed.rotation) < 0.01 && !placed.flipY) else { return nil }
 
         var notes: [String] = []
         if reader.remaining >= 2, reader.u16() == 1, let warp = reader.descriptor(versioned: true),
@@ -64,6 +66,7 @@ nonisolated enum PSDText {
 
         var style = LayerTextStyle()
         style.content = content
+        style.isVertical = isVertical
         if let engine {
             applyStyle(&style, engine: engine, pixelScale: placed.pixelScale, notes: &notes)
         } else {
@@ -81,7 +84,7 @@ nonisolated enum PSDText {
             var boxed = style
             boxed.boxSize = CGSize(width: frame.width + pad * 2, height: frame.height + pad * 2)
             // A paragraph frame the model cannot store is dropped entirely: importing as point
-            // text would lose the wrap without saying so. Vertical text already falls back the same way.
+            // text would lose the wrap without saying so.
             guard boxed.isValid else { return nil }
             style = boxed
             anchor = placed.map(CGPoint(x: bounds.minX, y: bounds.minY))
@@ -92,9 +95,15 @@ nonisolated enum PSDText {
                       flipY: placed.flipY, anchorIsFrame: anchorIsFrame)
     }
 
+    /// The text drawn by the app and where it goes. `drawn` is the picture of it in the file, at `bounds` on the document.
     @MainActor
-    static func render(_ source: Source) throws -> (image: CGImage, transform: LayerTransform) {
+    static func render(_ source: Source, drawn: CGImage? = nil, bounds: CGRect = .zero) throws -> (image: CGImage, transform: LayerTransform) {
         let image = try EditorSession.textImage(source.style)
+        if source.style.isVertical {
+            guard let drawn, let transform = PSDVerticalText.placement(of: image, over: drawn, bounds: bounds, fontSize: source.style.fontSize),
+                  transform.isValid else { throw ProjectError.invalid }
+            return (image, transform)
+        }
         let size = CGSize(width: image.width, height: image.height)
         let anchor = source.anchorIsFrame
             ? CGPoint(x: LayerTextStyle.padding, y: LayerTextStyle.padding)
@@ -149,8 +158,8 @@ nonisolated enum PSDText {
         guard points.isFinite, points > 0 else { return }
         style.fontSize = CGFloat(min(2000, max(1, points * pixelScale)))
         let fonts = array(walk(engine, "ResourceDict", "FontSet"))
-        let index = Int((number(walk(data, "Font")) ?? 0).rounded())
-        if fonts.indices.contains(index), let name = string(walk(fonts[index], "Name")), !name.isEmpty {
+        // A damaged file's numbers can be ones no Int holds.
+        if let index = Int(exactly: (number(walk(data, "Font")) ?? 0).rounded()), fonts.indices.contains(index), let name = string(walk(fonts[index], "Name")), !name.isEmpty {
             style.fontName = name
         }
         let values = array(walk(data, "FillColor", "Values"))
@@ -177,7 +186,7 @@ nonisolated enum PSDText {
         }
         let paragraphs = array(walk(engine, "EngineDict", "ParagraphRun", "RunArray"))
         let justification = number(walk(paragraphs.first ?? engine, "ParagraphSheet", "Properties", "Justification"))
-        switch Int((justification ?? 0).rounded()) {
+        switch Int(exactly: (justification ?? 0).rounded()) {
         case 1: style.alignment = .right
         case 2: style.alignment = .center
         case 0: style.alignment = .left
@@ -331,6 +340,7 @@ private nonisolated func dictionary(in data: Data, at start: Int) -> Engine? {
 private nonisolated struct EngineCursor {
     let bytes: [UInt8]
     var index = 0
+    private var depth = 0
 
     init(data: Data) { bytes = [UInt8](data) }
 
@@ -357,7 +367,9 @@ private nonisolated struct EngineCursor {
     }
 
     mutating func parseDictionary() -> Engine? {
-        guard take("<<") else { return nil }
+        guard take("<<"), depth < PSDDescriptorReader.deepest else { return nil }
+        depth += 1
+        defer { depth -= 1 }
         var items: [String: Engine] = [:]
         while true {
             skipWhitespace()
@@ -373,7 +385,9 @@ private nonisolated struct EngineCursor {
     }
 
     mutating func parseArray() -> Engine? {
-        guard take("[") else { return nil }
+        guard take("["), depth < PSDDescriptorReader.deepest else { return nil }
+        depth += 1
+        defer { depth -= 1 }
         var items: [Engine] = []
         while true {
             skipWhitespace()
@@ -539,7 +553,7 @@ nonisolated extension Dictionary where Key == String, Value == PSDDescriptorValu
             return nil
         }
         guard let left = side("Left"), let top = side("Top "), let right = side("Rght"), let bottom = side("Btom"),
-              [left, top, right, bottom].allSatisfy(\.isFinite) else { return nil }
+              [left, top, right, bottom, right - left, bottom - top].allSatisfy(\.isFinite) else { return nil }
         return CGRect(x: left, y: top, width: right - left, height: bottom - top)
     }
 }
@@ -549,6 +563,12 @@ nonisolated struct PSDDescriptorReader {
     let data: Data
     var offset = 0
     var remaining: Int { data.count - offset }
+    /// How far records are read inside one another, here and in the text engine's dictionary: several times what Photoshop
+    /// writes. A damaged file's could go on until the stack ran out.
+    static let deepest = 100
+    private var depth = 0
+
+    init(data: Data) { self.data = data }
 
     mutating func descriptor(versioned: Bool) -> [String: PSDDescriptorValue]? {
         if versioned, u32() != 16 { return nil }
@@ -562,6 +582,9 @@ nonisolated struct PSDDescriptorReader {
     }
 
     mutating func value(_ type: String) -> PSDDescriptorValue? {
+        guard depth < Self.deepest else { return nil }
+        depth += 1
+        defer { depth -= 1 }
         switch type {
         case "doub":
             guard let number = f64() else { return nil }

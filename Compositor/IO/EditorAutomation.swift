@@ -123,6 +123,19 @@ final class EditorAutomation {
         }
     }
 
+    /// New text whose layer has its upper-left corner at `corner`, in lines or in columns.
+    static func textDraft(_ style: LayerTextStyle, corner: CGPoint, direction: Any?, documentID: UUID) throws -> TextDraft {
+        var draft = TextDraft(documentID: documentID, layerID: nil, origin: corner, style: style)
+        switch direction.map({ $0 as? String ?? "" }) ?? "horizontal" {
+        case "horizontal": break
+        case "vertical":
+            draft.style.isVertical = true
+            draft.origin.x += EditorSession.textBoxSize(draft.style).width // columns are placed by their upper-right corner
+        default: throw Failure("Use horizontal or vertical for direction.")
+        }
+        return draft
+    }
+
     private func authorize(in window: NSWindow?) async throws {
         if MCPAccess.current == .undecided {
             guard NSApp.modalWindow == nil, window?.attachedSheet == nil else {
@@ -267,8 +280,8 @@ final class EditorAutomation {
             }
             style.fontSize = fontSize
             style.red = color.red; style.green = color.green; style.blue = color.blue
-            let origin = CGPoint(x: try number(args, "x"), y: try number(args, "y"))
-            guard session.applyText(TextDraft(documentID: document.id, layerID: nil, origin: origin, style: style)),
+            let corner = CGPoint(x: try number(args, "x"), y: try number(args, "y"))
+            guard session.applyText(try Self.textDraft(style, corner: corner, direction: args["direction"], documentID: document.id)),
                   session.document?.layers.count == document.layers.count + 1 else { throw Failure("Compositor couldn’t create the text layer.") }
         case "add_shape":
             guard document.layers.count < 10_000 else { throw Failure("The document has reached its layer limit.") }

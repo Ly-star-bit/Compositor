@@ -2,7 +2,8 @@ import AppKit
 
 /// Canvas-only previews. Full-resolution export continues to use LayerEffectsRenderer.render on its worker.
 /// A single worker and a fixed pixel budget keep slider drags off the UI thread. A preview superseded before it
-/// starts is skipped; one already rendering finishes and is shown, so a drag keeps the canvas moving.
+/// starts is skipped; one already rendering finishes and is shown, so a drag keeps the canvas moving. Once nothing has
+/// changed for a moment, effects drawn from fewer pixels than the screen shows are made again from as many (`sharpen`).
 @MainActor
 final class EffectsPreviewCache {
     nonisolated private final class Request: @unchecked Sendable {
@@ -13,6 +14,7 @@ final class EffectsPreviewCache {
         let placement: LayerTransform?
         let transform: LayerTransform
         let effects: LayerEffects
+        /// The longest side of what is made, its margins included; 8 more than it, for rounding.
         let sideLimit: Int
         /// Made from a color or filter preview's pixels (see `preview`).
         var followsPreview = false
@@ -72,13 +74,37 @@ final class EffectsPreviewCache {
     /// A result handed in from elsewhere — the effects warped with a distortion as it is applied — shown until the
     /// worker has rendered the layer's new pixels, so the effects don't blink off for a frame.
     private var seeds: [UUID: Result] = [:]
+    /// The request a seed stands in for: other settings on the same pixels don't look like it.
+    private var seeded: [UUID: UUID] = [:]
     private var sideLimit = 1536
+
+    /// Effects as sharp as the screen shows them, and those being made. Never among `recent`: each can be the size of a
+    /// photo.
+    private var sharp: [UUID: (request: Request, result: Result)] = [:]
+    private var sharpening: [UUID: Request] = [:]
+    /// Screen pixels per document pixel, and how many pixels each layer's sharp effects may take.
+    private var scale: CGFloat = 0
+    private(set) var shares: [UUID: CGFloat] = [:]
+    /// When the canvas will have been still long enough, and when it last drew.
+    private var rests = ContinuousClock.now
+    private var drawn = ContinuousClock.now
+    /// Pixels held as sharp effects by every canvas together: about 190 MB, and as much again as textures. One photo of
+    /// 24 megapixels is drawn whole from it, three at 80% of their size, six at 57%.
+    nonisolated static let sharpBudget = 48_000_000
+    nonisolated static let restTime = Duration.milliseconds(200)
+    private static let caches = NSHashTable<EffectsPreviewCache>.weakObjects()
+
+    init() { Self.caches.add(self) }
+
+    var sharpPixels: Int { sharp.values.reduce(0) { $0 + $1.result.image.width * $1.result.image.height } }
 
     /// Shows `image` at `placement` for a layer until a fresh preview is ready.
     func seed(_ id: UUID, image: CGImage, placement: LayerTransform) {
         // Whatever is being rendered is for the pixels this replaces, and landing later would drop the seed.
         entries.removeValue(forKey: id)?.request.cancel()
+        soften(id)
         seeds[id] = Result(image: image, inset: 0, placement: placement)
+        seeded[id] = nil
     }
 
     /// Effects for a layer being painted, from the pixels the stroke has so far. Keyed by the stroke's revision:
@@ -88,38 +114,127 @@ final class EffectsPreviewCache {
         (entries[id]?.result ?? seeds[id]).map { ($0.image, $0.inset, $0.placement) }
     }
 
-    func prepare(layers: [ImageLayer]) {
+    /// `scale`: screen pixels per document pixel, to sharpen the effects at rest for (0 never does). `canvases`: how many
+    /// draw this document side by side, each with a cache of its own.
+    func prepare(layers: [ImageLayer], visible: Set<UUID> = [], scale: CGFloat = 0, canvases: Int = 1) {
         let ids = Set(layers.filter { $0.effects?.visible.isEmpty == false }.map(\.id))
         for id in Array(entries.keys) where !ids.contains(id) { entries.removeValue(forKey: id)?.request.cancel() }
         for id in Array(seeds.keys) where !ids.contains(id) { seeds.removeValue(forKey: id) }
+        for id in Set(sharp.keys).union(sharpening.keys) where !ids.contains(id) || !visible.contains(id) { soften(id) }
         for id in Array(recent.keys) where !ids.contains(id) { recent.removeValue(forKey: id) }
         // Share a ~64 MiB output budget across all effect layers. Do not evict visible layers in a
         // redraw cycle: that would repeatedly rebuild evicted previews when more layers are visible.
         sideLimit = min(1536, max(32, Int(sqrt(Double(16_777_216) / Double(max(1, ids.count))))))
+        drawn = .now
+        if scale != self.scale { self.scale = scale; rests = .now + Self.restTime }
+        shares = [:]
+        guard scale > 0 else { return }
+        for layer in layers where ids.contains(layer.id) && visible.contains(layer.id) {
+            guard let image = layer.asset?.image, let effects = layer.effects?.visible else { continue }
+            let size = Self.grown(image, effects), step = Self.step(image, layer.transform, scale: scale)
+            if step * max(size.width, size.height) > CGFloat(sideLimit - 8) { shares[layer.id] = size.width * size.height * step * step }
+        }
+        let share = CGFloat(Self.sharpBudget / max(1, canvases)) / max(1, shares.values.reduce(0, +))
+        if share < 1 { shares = shares.mapValues { $0 * share } }
+    }
+
+    nonisolated private static func grown(_ image: CGImage, _ effects: LayerEffects) -> CGSize {
+        let margin = LayerEffectsRenderer.margin(for: effects) * 2
+        return CGSize(width: CGFloat(image.width) + margin, height: CGFloat(image.height) + margin)
+    }
+    /// How much of an image's own size the screen has pixels for, at most all of it. In halves, as the canvas reduces a
+    /// picture (`DownsampleCache`): the effects are drawn as the layer is without them, and a zoom seldom asks for others.
+    nonisolated private static func step(_ image: CGImage, _ transform: LayerTransform, scale: CGFloat) -> CGFloat {
+        let shown = max(transform.size.width / CGFloat(image.width), transform.size.height / CGFloat(image.height)) * scale
+        guard shown.isFinite, shown > 0, shown < 1 else { return 1 }
+        return pow(2, log2(shown).rounded(.up))
+    }
+    /// The side limit that is sharp on the screen, within the layer's share; nil where the ordinary one is.
+    private func sharpLimit(_ request: Request, of id: UUID) -> Int? {
+        guard let share = shares[id] else { return nil }
+        let size = Self.grown(request.image, request.effects), longest = max(size.width, size.height)
+        let factor = min(Self.step(request.image, request.transform, scale: scale), sqrt(share / (size.width * size.height)), 16_000 / longest)
+        let limit = Int((factor * longest).rounded(.up)) + 8
+        return limit > request.sideLimit ? limit : nil
+    }
+
+    /// Lets go of a layer's sharp effects, made or being made.
+    private func soften(_ id: UUID) {
+        sharpening.removeValue(forKey: id)?.cancel()
+        if let old = sharp.removeValue(forKey: id) { GPUCanvasRenderer.shared?.release(old.result.image) }
+    }
+
+    /// Makes `request`'s effects again from as many pixels as the screen shows, once the canvas has been still a moment.
+    private func sharpen(_ request: Request, of id: UUID, completion: @escaping @MainActor @Sendable () -> Void) {
+        guard let limit = sharpLimit(request, of: id) else { return soften(id) }
+        // More than the screen shows does as well, unless others go short for it.
+        if let held = sharp[id]?.request.sideLimit, held >= limit,
+           held <= limit + 1 || held <= limit * 2 && Self.caches.allObjects.reduce(0, { $0 + $1.sharpPixels }) <= Self.sharpBudget {
+            sharpening.removeValue(forKey: id)?.cancel()
+            return
+        }
+        guard sharpening[id]?.sideLimit != limit else { return }
+        sharpening[id]?.cancel()
+        let wanted = Request(image: request.image, mask: request.mask, maskSource: request.maskSource, placement: request.placement,
+                             transform: request.transform, effects: request.effects, sideLimit: limit)
+        sharpening[id] = wanted
+        Task { @MainActor [weak self] in
+            while let rests = self?.rests, rests > .now, !wanted.isCancelled { try? await Task.sleep(until: rests) }
+            // On the same worker, after whatever a slider still waits for there.
+            guard let result = await Self.sharpResult(wanted) else { return }
+            await GPUCanvasRenderer.shared?.send(result.image, level: 0)
+            guard let self, self.sharpening[id] === wanted else { GPUCanvasRenderer.shared?.release(result.image); return }
+            self.soften(id)
+            // Those of a tab that isn't shown go first.
+            for other in Self.caches.allObjects.filter({ $0 !== self }).sorted(by: { $0.drawn < $1.drawn }) {
+                let total = Self.caches.allObjects.reduce(result.image.width * result.image.height) { $0 + $1.sharpPixels }
+                guard total > Self.sharpBudget, other.drawn < self.drawn - .seconds(1) else { break }
+                for id in Array(other.sharp.keys) { other.soften(id) }
+            }
+            self.sharp[id] = (wanted, result)
+            self.seeds.removeValue(forKey: id)
+            completion()
+        }
+    }
+    nonisolated private static func sharpResult(_ request: Request) async -> Result? {
+        await withCheckedContinuation { done in
+            worker.async { done.resume(returning: request.begin() ? autoreleasepool { try? render(request) } : nil) }
+        }
     }
 
     /// `followsPreview`: the pixels are a color or filter preview changing as a slider moves, and the last effects
-    /// made from them stand in for the next ones rather than blinking off.
+    /// made from them stand in for the next ones rather than blinking off. `sharpens`: whether they may come from as many
+    /// pixels as the screen shows.
     func preview(for layer: ImageLayer, mask: CGImage?, transform: LayerTransform, maskPlacement: LayerTransform?,
-                 followsPreview: Bool = false,
+                 followsPreview: Bool = false, sharpens: Bool = false,
                  completion: @escaping @MainActor @Sendable () -> Void) -> (image: CGImage, inset: CGFloat, placement: LayerTransform?)? {
         guard let image = layer.asset?.image, let effects = layer.effects?.visible, !effects.isEmpty, effects.isValid else {
             entries.removeValue(forKey: layer.id)?.request.cancel()
+            soften(layer.id)
             return nil
         }
         let request = Request(image: image, mask: mask, maskSource: layer.mask?.enabledImage,
                               placement: maskPlacement, transform: transform, effects: effects, sideLimit: sideLimit)
         request.followsPreview = followsPreview
         if let entry = entries[layer.id], entry.request.matches(request) {
-            return entry.result.map { ($0.image, $0.inset, $0.placement) }
+            guard sharpens, entry.settled, entry.result != nil else { return entry.result.map { ($0.image, $0.inset, $0.placement) } }
+            sharpen(request, of: layer.id, completion: completion)
+            // A stroke's own effects, made at full size, stay up until these are ready.
+            if sharpening[layer.id] == nil || seeded[layer.id] != entry.request.id { seeds.removeValue(forKey: layer.id) }
+            return (sharp[layer.id]?.result ?? seeds[layer.id] ?? entry.result).map { ($0.image, $0.inset, $0.placement) }
         }
         let old = entries[layer.id]
+        soften(layer.id)
+        rests = .now + Self.restTime
+        // It stood in for what was just replaced.
+        if let old, seeded[layer.id] == old.request.id, old.settled { seeds.removeValue(forKey: layer.id) }
         // One already rendering is left to finish: during a drag it is newer than what is on screen. Cancelling it
         // and waiting again on every change kept the canvas still until the slider stopped.
         _ = old?.request.cancelIfWaiting()
         if let known = recent[layer.id]?.last(where: { $0.request.matches(request) }), let result = known.result {
             entries[layer.id] = known
             seeds.removeValue(forKey: layer.id)
+            if sharpens { sharpen(request, of: layer.id, completion: completion) }
             return (result.image, result.inset, result.placement)
         }
         // Keep effects visible during transforms and setting changes on the same pixels.
@@ -143,6 +258,7 @@ final class EffectsPreviewCache {
             return held
         } ?? seeds[layer.id]
         entries[layer.id] = Entry(request: request, result: previous)
+        if seeds[layer.id] != nil, seeded[layer.id] == nil { seeded[layer.id] = request.id }
         let layerID = layer.id
         Self.worker.async { [weak self] in
             guard request.begin() else { return }
@@ -162,7 +278,7 @@ final class EffectsPreviewCache {
                 self.entries[layerID]?.result = result
                 self.entries[layerID]?.settled = true
                 if let result {
-                    self.seeds.removeValue(forKey: layerID)
+                    if self.seeded[layerID] != request.id || self.shares[layerID] == nil { self.seeds.removeValue(forKey: layerID) }
                     var kept = (self.recent[layerID] ?? []).filter { !$0.request.matches(request) }
                     kept.append(Entry(request: request, result: result, settled: true))
                     self.recent[layerID] = Array(kept.suffix(Self.recentPerLayer))
@@ -200,11 +316,7 @@ final class EffectsPreviewCache {
         }
         let pixels = factor == 1 ? image : try resized(image, mask: false)
         let mask = try request.mask.map { factor == 1 ? $0 : try resized($0, mask: true) }
-        var effects = request.effects
-        effects.stroke?.size *= factor
-        effects.shadow?.distance *= factor
-        effects.shadow?.blur *= factor
-        let rendered = try LayerEffectsRenderer.render(pixels, mask: mask, effects: effects)
+        let rendered = try LayerEffectsRenderer.render(pixels, mask: mask, effects: request.effects.scaled(by: factor))
         return Result(image: rendered.image, inset: rendered.inset)
     }
 }

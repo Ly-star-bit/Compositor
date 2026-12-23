@@ -3,8 +3,9 @@ import CoreImage
 import Testing
 @testable import Compositor
 
-/// Spot Healing from all layers away from the main thread: the stroke ends at once and goes on showing until the healing
-/// lands, as one undo step, in the layer it was laid on and nowhere else; what lies under the layer is made ahead of time.
+/// Spot Healing away from the main thread, from all layers or this one alone: the stroke ends at once and goes on showing
+/// until the healing lands, as one undo step, in the layer it was laid on and nowhere else; what lies under the layer is
+/// made ahead of time.
 @MainActor
 struct SpotHealingBackgroundTests {
     private static let width = 260, height = 200
@@ -28,7 +29,8 @@ struct SpotHealingBackgroundTests {
     }
 
     /// A photo, a patch, what `between` adds and an empty layer to heal on, with a layer over them that isn't to be read.
-    private func session(_ between: String = "nothing", held: HeldImage? = nil) throws -> EditorSession {
+    /// `own`: the layer to heal on holds a picture, and is healed from that alone.
+    private func session(_ between: String = "nothing", held: HeldImage? = nil, own: Bool = false) throws -> EditorSession {
         let session = EditorSession()
         session.createDocument(width: Self.width, height: Self.height)
         session.insert(try asset(try noise(1), "Photo"))
@@ -47,6 +49,11 @@ struct SpotHealingBackgroundTests {
         if let held {
             let photo = try #require(session.document?.layers.first?.asset)
             session.document?.layers[0].asset = ImportedImage(image: held.image, thumbnail: photo.thumbnail, name: photo.name)
+        }
+        if own {
+            session.spotHealingSamplesAllLayers = false
+            let index = try #require(session.document?.layers.firstIndex { $0.id == empty })
+            session.document?.layers[index].asset = try asset(try noise(4), "Own")
         }
         return session
     }
@@ -143,11 +150,36 @@ struct SpotHealingBackgroundTests {
         #expect(session.activeLayer?.asset == nil)
     }
 
+    /// From this layer alone too: the stroke ends with nothing healed yet, goes on showing, and lands as one step where the
+    /// brush went and nowhere else.
+    @Test(arguments: SpotHealingMode.allCases) func theCanvasIsFreeWhileThisLayerHeals(_ mode: SpotHealingMode) async throws {
+        let session = try session(own: true), count = session.history.undoCount, before = try layer(session), spot = Self.spots[0]
+        session.spotHealingMode = mode
+        let own = try #require(session.activeLayer)
+        // Nothing lands before this lets go of the main thread.
+        lay(session, at: spot)
+        #expect(session.healing != nil && session.isProjectBusy && session.brushStroke == nil && session.history.undoCount == count)
+        #expect(session.activeLayer == own && session.strokeShown(on: own.id)?.patches.isEmpty == false)
+        #expect(!session.canEditLayers && !session.canStartProjectOperation)
+        await session.healingLanded()
+        #expect(!session.isProjectBusy && session.brushError == nil && session.strokeShown(on: own.id) == nil)
+        #expect(session.history.undoCount == count + 1 && session.history.undoName == "Spot Healing")
+        let after = try layer(session), reach = CGRect(x: spot.x - 14, y: spot.y - 14, width: 37, height: 30)
+        var changed = 0, strays = 0
+        for at in stride(from: 0, to: before.count, by: 4) where before[at..<at + 4] != after[at..<at + 4] {
+            if reach.contains(CGPoint(x: at / 4 % Self.width, y: at / 4 / Self.width)) { changed += 1 } else { strays += 1 }
+        }
+        #expect(changed > 200 && strays == 0, "\(changed) changed, \(strays) away from the brush")
+        session.undo()
+        #expect(try layer(session) == before)
+    }
+
     /// Strokes laid while one is being healed show at once, over it, and come out as if each had been waited for.
-    @Test func strokesLaidMeanwhileWaitTheirTurn() async throws {
-        let slow = try session("levels"), before = slow.history.undoCount
+    @Test(arguments: [false, true]) func strokesLaidMeanwhileWaitTheirTurn(_ own: Bool) async throws {
+        let slow = try session("levels", own: own), before = slow.history.undoCount, untouched = try layer(slow)
         for spot in Self.spots { lay(slow, at: spot); await slow.healingLanded() }
-        let session = try session("levels"), (canvas, window) = canvas(session)
+        #expect(slow.history.undoCount == before + 3 && slow.brushError == nil)
+        let session = try session("levels", own: own), (canvas, window) = canvas(session)
         defer { window.contentView = nil }
         func click(_ spot: CGPoint, letsGo: Bool = true) throws {
             canvas.mouseDown(with: try mouse(.leftMouseDown, canvas, at: spot))
@@ -171,12 +203,12 @@ struct SpotHealingBackgroundTests {
         #expect(try layer(session) == layer(slow))
         for spot in Self.spots { #expect(try mark(canvas, at: spot) < 12, "\(spot)") }
         for _ in Self.spots { session.undo() }
-        #expect(session.activeLayer?.asset == nil && session.history.undoCount == before)
+        #expect(try (session.activeLayer?.asset == nil) != own && layer(session) == untouched && session.history.undoCount == before)
     }
 
     /// As each lands, those still waiting go on showing, over the layer as it is by then.
-    @Test func waitingStrokesGoOnShowing() async throws {
-        let session = try session("levels"), before = session.history.undoCount, (canvas, window) = canvas(session)
+    @Test(arguments: [false, true]) func waitingStrokesGoOnShowing(_ own: Bool) async throws {
+        let session = try session("levels", own: own), before = session.history.undoCount, (canvas, window) = canvas(session)
         defer { window.contentView = nil }
         for spot in Self.spots { lay(session, at: spot) }
         for landed in 1...2 {
@@ -190,24 +222,24 @@ struct SpotHealingBackgroundTests {
     }
 
     /// Crossing one another, the later stroke heals what the earlier one left.
-    @Test func strokesOverOneAnother() async throws {
-        let slow = try session(), quick = try session(), over = [Self.spots[0], CGPoint(x: 80, y: 66)]
+    @Test(arguments: [false, true]) func strokesOverOneAnother(_ own: Bool) async throws {
+        let slow = try session(own: own), quick = try session(own: own), over = [Self.spots[0], CGPoint(x: 80, y: 66)]
         for spot in over { lay(slow, at: spot); await slow.healingLanded() }
         for spot in over { lay(quick, at: spot) }
         await quick.healingLanded()
         #expect(try layer(quick) == layer(slow) && quick.brushError == nil)
-        // Turned back to This Layer in between, the empty layer has nothing for the second to do.
-        let turned = try session(), count = turned.history.undoCount
+        // Turned to the other way of sampling in between: back to This Layer, the empty layer has nothing for the second.
+        let turned = try session(own: own), count = turned.history.undoCount
         lay(turned, at: over[0])
-        turned.spotHealingSamplesAllLayers = false
+        turned.spotHealingSamplesAllLayers = own
         lay(turned, at: Self.spots[1])
         await turned.healingLanded()
         #expect(turned.history.undoCount >= count + 1 && !turned.isProjectBusy && turned.healing == nil && turned.brushError == nil)
     }
 
     /// Undo and Esc take back the last stroke still to be healed, and it doesn't land after all.
-    @Test func undoTakesBackAStrokeStillBeingHealed() async throws {
-        let held = try HeldImage(try noise(1)), session = try session(held: held), count = session.history.undoCount
+    @Test(arguments: [false, true]) func undoTakesBackAStrokeStillBeingHealed(_ own: Bool) async throws {
+        let held = try HeldImage(try noise(1)), session = try session(held: held, own: own), count = session.history.undoCount
         let watch = watch(held)
         defer { watch.task.cancel(); held.letGo() }
         lay(session, at: Self.spots[0])
@@ -226,7 +258,7 @@ struct SpotHealingBackgroundTests {
         await session.healingLanded()
         try await Task.sleep(for: .milliseconds(200))
         #expect(session.history.undoCount == count + 1 && session.brushError == nil)
-        let only = try self.session()
+        let only = try self.session(own: own)
         lay(only, at: Self.spots[2])
         await only.healingLanded()
         #expect(try layer(session) == layer(only))
@@ -239,9 +271,38 @@ struct SpotHealingBackgroundTests {
         #expect(session.healing == nil && !session.isProjectBusy && session.history.undoCount == count + 1)
     }
 
+    /// An open Layer Effects panel goes on working while its layer is healed: a slider, OK and Cancel there lose neither the
+    /// stroke nor what the panel does.
+    @Test(arguments: ["changed", "ok", "cancel", "cancelAfter"], [false, true])
+    func theEffectsPanelIsUsedMeanwhile(_ how: String, _ own: Bool) async throws {
+        let session = try session(own: true), before = try layer(session)
+        session.spotHealingSamplesAllLayers = !own
+        session.addEffect(.stroke)
+        session.changeEffects { $0.stroke?.size = 3 }
+        session.finishEffectsEditing(commit: true)
+        session.addEffect(.stroke)
+        let count = session.history.undoCount
+        lay(session, at: Self.spots[0])
+        #expect(session.isProjectBusy && session.healing != nil)
+        session.changeEffects { $0.stroke?.size = 9 }
+        if how == "ok" || how == "cancel" { session.finishEffectsEditing(commit: how == "ok") }
+        await session.healingLanded()
+        #expect(session.brushError == nil && session.history.undoCount == count + (how == "ok" ? 2 : 1))
+        let healed = try layer(session)
+        #expect(healed != before)
+        #expect(session.activeLayer?.effects?.stroke?.size == (how == "cancel" ? 3 : 9))
+        if how == "cancelAfter" { session.finishEffectsEditing(commit: false) }
+        if how.hasPrefix("cancel") { #expect(session.activeLayer?.effects?.stroke?.size == 3 && session.history.undoCount == count + 1) }
+        #expect(try layer(session) == healed)
+        session.undo()
+        #expect(try layer(session) == before)
+        #expect(session.activeLayer?.effects?.stroke?.size == (how == "changed" || how == "ok" ? 9 : 3))
+    }
+
     /// Whatever became of the document meanwhile, nothing is healed that has changed, and the project is free again.
-    @Test(arguments: ["moved", "under", "deleted", "closed", "replaced", "canvas"]) func theDocumentChangesMeanwhile(_ how: String) async throws {
-        let held = try HeldImage(try noise(1)), session = try session("levels", held: held)
+    @Test(arguments: ["moved", "under", "deleted", "closed", "replaced", "canvas"], [false, true])
+    func theDocumentChangesMeanwhile(_ how: String, _ own: Bool) async throws {
+        let held = try HeldImage(try noise(1)), session = try session("levels", held: held, own: own)
         let watch = watch(held)
         defer { watch.task.cancel(); held.letGo() }
         lay(session, at: Self.spots[0])
@@ -260,6 +321,11 @@ struct SpotHealingBackgroundTests {
         held.letGo()
         await session.healingLanded()
         #expect(session.healing == nil && !session.isProjectBusy && session.brushStroke == nil)
+        if own, how == "under" {
+            // Healed from this layer alone, what lies under it makes no difference.
+            #expect(session.brushError == nil && session.history.undoCount == count + 2)
+            return
+        }
         #expect(session.document == document && session.history.undoCount == count)
         #expect((session.brushError == nil) == (how == "closed" || how == "replaced"))
     }
@@ -393,12 +459,12 @@ struct SpotHealingBackgroundTests {
     }
 
     /// Closing the window, and a save, wait for the stroke rather than leave it out.
-    @Test func closingAndSavingWaitForIt() async throws {
-        let ready = try session("levels"), workspace = ProjectWorkspace(), session = workspace.current.session
+    @Test(arguments: [false, true]) func closingAndSavingWaitForIt(_ own: Bool) async throws {
+        let ready = try session("levels", own: own), workspace = ProjectWorkspace(), session = workspace.current.session
         session.document = ready.document
         session.activeLayerID = ready.activeLayerID
         session.selectTool(.spotHealing)
-        session.spotHealingSamplesAllLayers = true
+        session.spotHealingSamplesAllLayers = !own
         session.brushSettings = ready.brushSettings
         let count = session.history.undoCount
         lay(session, at: Self.spots[0])

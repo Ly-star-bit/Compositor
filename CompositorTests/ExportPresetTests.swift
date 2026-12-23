@@ -116,6 +116,22 @@ struct ExportPresetTests {
         #expect(UserDefaults.standard.data(forKey: "lastExport") == nil)
     }
 
+    @Test func sixteenBitsCountWhereTheFormatTakesThem() {
+        func settings(_ format: ExportFormat, deep: Bool, cmyk: Bool = false) -> ExportSettings {
+            var made = ExportSettings(format: format)
+            made.sixteenBit = deep; made.cmyk = cmyk
+            return made
+        }
+        for format in [ExportFormat.png, .tiff] {
+            #expect(!settings(format, deep: true).makesSameFile(as: settings(format, deep: false)))
+            #expect(settings(format, deep: true).summary != settings(format, deep: false).summary, "a preset says so")
+        }
+        for (format, cmyk) in [(ExportFormat.jpeg, false), (.heic, false), (.tiff, true)] {
+            #expect(settings(format, deep: true, cmyk: cmyk).makesSameFile(as: settings(format, deep: false, cmyk: cmyk)))
+            #expect(settings(format, deep: true, cmyk: cmyk).summary == settings(format, deep: false, cmyk: cmyk).summary)
+        }
+    }
+
     @Test func settingsThatRepeatATickedPresetAreWrittenOnce() throws {
         let choices = ExportChoices(defaults: nil)
         let web = choices.presets[1]

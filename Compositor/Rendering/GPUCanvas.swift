@@ -30,8 +30,27 @@ import QuartzCore
         var used: Int
         /// Frames it's kept after its last use.
         var keep: Int
+        let bytes: Int
     }
     private var textures: [Key: Entry] = [:]
+    /// What a canvas last drew from before it left its window, as when another tab is shown, for when it comes back: put into
+    /// textures again, 30 layers held the window for 0.3 s and 100 for 0.8. The pictures are held weakly, so none outlives
+    /// its document, and another at the same address isn't taken for it.
+    private struct Resting {
+        private(set) weak var source: AnyObject?
+        let image: CIImage
+        let bytes: Int
+        /// The later, the longer it stays.
+        let left: Int
+    }
+    private var resting: [Key: Resting] = [:]
+    private var canvasesLeft = 0
+    /// The most those take up together, 512 MB on a Mac with 16 GB or more, and any one of them a sixteenth of it: the
+    /// reductions a document seen whole is drawn from, not the full size of a photo. Set by tests.
+    var restingLimit = min(512 << 20, Int(ProcessInfo.processInfo.physicalMemory / 32))
+    /// Pictures put into textures by the main thread, and what rests. Read by tests.
+    private(set) var uploads = 0
+    var restingBytes: Int { resting.values.reduce(0) { $0 + $1.bytes } }
     private var frame = 0
     /// Textures not used for this many frames are let go.
     private let keepFrames = 90
@@ -62,6 +81,7 @@ import QuartzCore
                 guard let self else { return }
                 if self.frame == self.lastIdleFrame { self.release(keepingLastFrame: true) }
                 self.lastIdleFrame = self.frame
+                self.resting = self.resting.filter { $0.value.source != nil }
             }
         }
         // Short of memory, the system says so: what the last frame didn't use goes, and everything when it's critical —
@@ -69,7 +89,7 @@ import QuartzCore
         pressure.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.release(keepingLastFrame: !self.pressure.data.contains(.critical))
+                self.releaseUnderPressure(critical: self.pressure.data.contains(.critical))
             }
         }
         pressure.resume()
@@ -77,6 +97,49 @@ import QuartzCore
     private var idle: Timer?
     private var lastIdleFrame = -1
     private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+
+    func releaseUnderPressure(critical: Bool) {
+        resting = [:]
+        release(keepingLastFrame: !critical)
+    }
+
+    /// The frame being drawn, for `rest(from:)`.
+    var currentFrame: Int { frame }
+
+    /// A canvas has left its window: what `last`, the last frame it drew, was drawn from rests, the smallest first while
+    /// there's room, and what rested for canvases that left before it makes way. The remainder goes as it always did, once
+    /// the canvas is idle: until then coming back finds that too.
+    func rest(from last: Int) {
+        canvasesLeft += 1
+        var bytes = 0
+        for (key, entry) in textures.sorted(by: { $0.value.bytes < $1.value.bytes })
+        where entry.used == last && entry.keep == keepFrames && entry.bytes <= restingLimit / 16 {
+            guard bytes + entry.bytes <= restingLimit else { break }
+            bytes += entry.bytes
+            resting[key] = Resting(source: entry.source, image: entry.image, bytes: entry.bytes, left: canvasesLeft)
+            textures[key] = nil
+        }
+        for (key, rest) in resting.sorted(by: { $0.value.left > $1.value.left }) where rest.left != canvasesLeft {
+            if rest.source == nil || bytes + rest.bytes > restingLimit { resting[key] = nil } else { bytes += rest.bytes }
+        }
+    }
+
+    /// The texture held for `key`, one that was resting among them.
+    private func known(_ key: Key, _ source: AnyObject, keep: Int) -> CIImage? {
+        if let rest = resting.removeValue(forKey: key), textures[key] == nil, rest.source === source {
+            textures[key] = Entry(source: source, image: rest.image, used: frame, keep: keep, bytes: rest.bytes)
+        }
+        guard var entry = textures[key] else { return nil }
+        entry.used = frame
+        entry.keep = max(entry.keep, keep)
+        textures[key] = entry
+        return entry.image
+    }
+
+    nonisolated private static func bytes(_ width: Int, _ height: Int, level: Int, format: MTLPixelFormat) -> Int {
+        let size = size(width, height, level: level)
+        return Int(size.width * size.height) * (format == .r8Unorm ? 1 : format == .rgba8Unorm ? 4 : 8)
+    }
 
     /// Lets go of textures: all but the ones the last frame drew from, or all of them.
     private func release(keepingLastFrame: Bool) {
@@ -118,22 +181,21 @@ import QuartzCore
         let key = Key(id: ObjectIdentifier(image), level: transient ? 0 : level)
         let keep = transient ? 1 : drawing || level > 0 ? keepFrames : 0
         let found: CIImage?
-        if var entry = textures[key] {
-            entry.used = frame
-            entry.keep = max(entry.keep, keep)
-            textures[key] = entry
-            found = entry.image
+        if let known = known(key, image, keep: keep) {
+            found = known
         } else {
             let made: CIImage?
             if level == 0 || transient {
                 made = upload(image, mask: mask)
+                uploads += 1
             } else if let larger = texture(image, level: level - 1, mask: mask, transient: false, drawing: false) {
                 made = reduce(larger, from: Self.size(image.width, image.height, level: level - 1),
                               to: Self.size(image.width, image.height, level: level), mask: mask,
                               format: Self.format(of: image, mask: mask))
             } else { made = nil }
             guard let made else { return nil }
-            textures[key] = Entry(source: image, image: made, used: frame, keep: keep)
+            textures[key] = Entry(source: image, image: made, used: frame, keep: keep,
+                                  bytes: Self.bytes(image.width, image.height, level: key.level, format: Self.format(of: image, mask: mask)))
             found = made
         }
         guard transient, level > 0, let found else { return found }
@@ -141,7 +203,10 @@ import QuartzCore
     }
 
     /// Whether `image` can be drawn at `level` without the main thread putting it into a texture first.
-    func holds(_ image: CGImage, level: Int) -> Bool { textures[Key(id: ObjectIdentifier(image), level: level)] != nil }
+    func holds(_ image: CGImage, level: Int) -> Bool {
+        let key = Key(id: ObjectIdentifier(image), level: level)
+        return textures[key] != nil || resting[key]?.source === image
+    }
 
     /// Puts `image` into the texture for `level` off the main thread, so the next frame can draw from it at once: 25 ms
     /// for 24 megapixels.
@@ -161,18 +226,21 @@ import QuartzCore
         }.value
         // The full size, zoomed out, is done with, as in `texture(_:level:)`.
         for (step, texture) in made.enumerated() where step > 0 || level == 0 {
-            textures[Key(id: ObjectIdentifier(image), level: step)] = Entry(source: image, image: texture, used: frame, keep: keepFrames)
+            textures[Key(id: ObjectIdentifier(image), level: step)] = Entry(source: image, image: texture, used: frame, keep: keepFrames,
+                bytes: Self.bytes(image.width, image.height, level: step, format: Self.format(of: image, mask: false)))
         }
     }
 
     /// Lets go of `image`'s textures now: another has taken its place.
     func release(_ image: CGImage) {
         textures = textures.filter { $0.key.id != ObjectIdentifier(image) }
+        resting = resting.filter { $0.key.id != ObjectIdentifier(image) }
     }
 
     /// The levels of `image` held as textures, for checking what the cache keeps.
     func cachedLevels(of image: CGImage) -> [Int] {
-        textures.keys.filter { $0.id == ObjectIdentifier(image) }.map(\.level).sorted()
+        let rests = resting.filter { $0.value.source === image }.map(\.key)
+        return (textures.keys.filter { $0.id == ObjectIdentifier(image) } + rests).map(\.level).sorted()
     }
 
     /// A grid `level` halvings smaller, each rounded up as `DownsampleCache` rounds them.
@@ -268,21 +336,18 @@ import QuartzCore
     private func texture(_ raster: RasterSnapshot, level: Int, drawing: Bool) -> CIImage? {
         let key = Key(id: ObjectIdentifier(raster), level: level)
         let keep = drawing || level > 0 ? keepFrames : 0
-        if var entry = textures[key] {
-            entry.used = frame
-            entry.keep = max(entry.keep, keep)
-            textures[key] = entry
-            return entry.image
-        }
+        if let known = known(key, raster, keep: keep) { return known }
         let made: CIImage?
         if level == 0 {
             made = assemble(raster)
+            uploads += 1
         } else if let larger = texture(raster, level: level - 1, drawing: false) {
             made = reduce(larger, from: Self.size(raster.width, raster.height, level: level - 1),
                           to: Self.size(raster.width, raster.height, level: level), mask: raster.isMask)
         } else { made = nil }
         guard let made else { return nil }
-        textures[key] = Entry(source: raster, image: made, used: frame, keep: keep)
+        textures[key] = Entry(source: raster, image: made, used: frame, keep: keep,
+                              bytes: Self.bytes(raster.width, raster.height, level: level, format: raster.isMask ? .r8Unorm : .rgba8Unorm))
         return made
     }
 
@@ -317,13 +382,29 @@ import QuartzCore
         // A 16-bit layer's pixels go up at 16 bits, an HDR layer's as half floats (light brighter than white kept), each
         // in the layout its texture reads.
         let format = Self.format(of: image, mask: mask)
-        guard let texture = texture(width: image.width, height: image.height, mask: mask, format: format),
-              let pixels = try? (mask ? Self.grayCopy(image) : format == .rgba16Float ? DeepLayer.hdr(image)
+        guard let texture = texture(width: image.width, height: image.height, mask: mask, format: format) else { return nil }
+        if format == .rgba8Unorm, let data = Self.plainPixels(of: image) {
+            withExtendedLifetime(data) {
+                texture.replace(region: MTLRegionMake2D(0, 0, image.width, image.height), mipmapLevel: 0,
+                                withBytes: CFDataGetBytePtr(data), bytesPerRow: image.bytesPerRow)
+            }
+            return wrap(texture, mask: mask)
+        }
+        guard let pixels = try? (mask ? Self.grayCopy(image) : format == .rgba16Float ? DeepLayer.hdr(image)
                                  : format == .rgba16Unorm ? DeepLayer.canonical(image) : BrushRaster.copy(image)),
               let data = pixels.data else { return nil }
         texture.replace(region: MTLRegionMake2D(0, 0, image.width, image.height), mipmapLevel: 0,
                         withBytes: data, bytesPerRow: pixels.bytesPerRow)
         return wrap(texture, mask: mask)
+    }
+
+    /// The bytes of a picture already laid out as an 8-bit texture takes it, which `BrushRaster.copy` would copy as they are:
+    /// nil for any other.
+    nonisolated static func plainPixels(of image: CGImage) -> CFData? {
+        guard image.bitsPerPixel == 32, image.bitsPerComponent == 8, image.colorSpace == CGColorSpace(name: CGColorSpace.sRGB),
+              image.bitmapInfo.rawValue == CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue,
+              let data = image.dataProvider?.data, CFDataGetLength(data) >= image.bytesPerRow * (image.height - 1) + image.width * 4 else { return nil }
+        return data
     }
 
     nonisolated static func grayCopy(_ image: CGImage) throws -> CGContext {
@@ -596,8 +677,9 @@ nonisolated enum GPUAdjustment {
         // Each pixel's brightest channel, at least 1: dividing by it fits a highlight within white with its hue.
         let brightest = straight.applyingFilter("CIMaximumComponent").applyingFilter("CIColorClamp", parameters: [
             "inputMinComponents": CIVector(x: 1, y: 1, z: 1, w: 1), "inputMaxComponents": CIVector(x: 65504, y: 65504, z: 65504, w: 1)])
+        // Cut to the image again: what limits the brightest channel leaves it without an end.
         let within = straight.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: straight,
-                                                                               kCIInputImageKey: brightest])
+                                                                               kCIInputImageKey: brightest]).cropped(to: extent)
         guard let changed = body(within) else { return nil }
         return changed.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: brightest])
             .applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: CIImage.empty(),
@@ -613,9 +695,16 @@ nonisolated enum GPUAdjustment {
     /// `document`: the document's size, which Vignette frames and Lens Effects measures itself by; without it, `image`'s.
     static func apply(_ adjustment: LayerAdjustment, to image: CIImage, scale: CGFloat, mapping: CGAffineTransform,
                       hdr: Bool = false, document: CGSize? = nil) -> CIImage? {
+        let page = document.map { CGRect(origin: .zero, size: $0).applying(mapping) }
+        // What a clipped adjustment works on has no end, black past the canvas, and some of these need one: the canvas's
+        // edge, as in the export.
+        if let page, image.extent.isInfinite {
+            guard let covered = covered(image, by: page) else { return image }
+            return apply(adjustment, to: covered, scale: scale, mapping: mapping, hdr: hdr, document: document)
+        }
         if hdr, adjustment.kind == .exposure { return exposure(adjustment.exposure, to: image) }
-        if hdr, [.levels, .hsv, .curves, .blackWhite, .colorBalance, .gradientMap, .colorLookup, .invert, .vignette, .tonalContrast]
-            .contains(adjustment.kind) {
+        if hdr, [.levels, .hsv, .curves, .blackWhite, .colorBalance, .gradientMap, .colorLookup, .invert, .vignette, .tonalContrast,
+                   .rgbSplit].contains(adjustment.kind) {
             return dividingHighlights(of: image) { apply(adjustment, to: $0, scale: scale, mapping: mapping, document: document) }
         }
         switch adjustment.kind {
@@ -669,15 +758,15 @@ nonisolated enum GPUAdjustment {
             return GPUNoise.addGrain(to: image, grain: adjustment.grain, scale: scale, mapping: mapping)
         case .bloomGlow:
             let settings = adjustment.filterLayer
-            return PixelFilter.bloom(image, radius: settings.bloomRadius * scale, amount: settings.bloomAmount,
+            // Only what's on the canvas gives light, as in the export.
+            return PixelFilter.bloom(page.map { image.cropped(to: $0.integral) } ?? image, radius: settings.bloomRadius * scale, amount: settings.bloomAmount,
                                      threshold: settings.bloomThreshold ?? 0)
         case .progressiveBlur:
             return onCanvas(image, document, mapping) {
                 progressivelyBlurred($0, extent: image.extent, adjustment.filterLayer, scale: scale, mapping: mapping)
             }
         case .vignette:
-            let canvas = document.map { CGRect(origin: .zero, size: $0).applying(mapping) } ?? image.extent
-            return MetalFinishing.vignette(image, canvas: canvas, adjustment.filterLayer.resolvedVignette)
+            return MetalFinishing.vignette(image, canvas: page ?? image.extent, adjustment.filterLayer.resolvedVignette)
         case .sharpen:
             let sharpen = adjustment.filterLayer.resolvedSharpen
             guard sharpen.amount > 0 else { return image }
@@ -696,7 +785,8 @@ nonisolated enum GPUAdjustment {
             return GPUReduceNoise.apply(to: image, adjustment.filterLayer.resolvedReduceNoise, scale: scale)
         case .tonalContrast:
             let tonal = adjustment.filterLayer.resolvedTonal
-            return MetalFinishing.tonalContrast(image, radius: tonal.radius * scale, tonal)
+            // In whole pixels: with the canvas's corner between two, the picture and its blur were read a pixel apart.
+            return MetalFinishing.tonalContrast(page.flatMap { covered(image, by: $0) } ?? image, radius: tonal.radius * scale, tonal)
         case .lensEffects:
             let side = document.map { max($0.width, $0.height) * scale } ?? max(image.extent.width, image.extent.height)
             // The frame's y points down, the filter's up: angles counterclockwise there turn the other way here.
@@ -705,7 +795,6 @@ nonisolated enum GPUAdjustment {
             lens.prismAngle = -lens.prismAngle
             // Only what's in the document, as the export sees it: a layer reaching past the canvas would otherwise add
             // lights the export never has.
-            let page = document.map { CGRect(origin: .zero, size: $0).applying(mapping) }
             // Sampled smoothly, as the export's pixels are: the canvas copies a layer pixel for pixel with nearest
             // sampling, and the spikes' rotations would carry that on, keeping hard bright pixels the export smooths.
             let smooth = image.samplingLinear()
@@ -714,33 +803,48 @@ nonisolated enum GPUAdjustment {
             let settings = adjustment.filterLayer
             let distance = settings.rgbSplitDistance * scale, blur = settings.rgbSplitBlur * scale
             guard distance > 0 || blur > 0 else { return image }
-            let center = settings.rgbSplitCenter.map { $0.applying(mapping) } ?? CGPoint(x: image.extent.midX, y: image.extent.midY)
+            let whole = page ?? image.extent
+            let center = settings.rgbSplitCenter.map { $0.applying(mapping) } ?? CGPoint(x: whole.midX, y: whole.midY)
             let angle = settings.rgbSplitAngle * .pi / 180
             let spread = settings.rgbSplitRadial ? distance * 2 : distance, smear = settings.rgbSplitRadial ? blur * 2 : blur
+            let margin = CGFloat((distance + blur) * (settings.rgbSplitRadial ? 2 : 1) + 2)
             // The frame's y points down, as the document's does, so the direction carries over as it is.
-            return MetalDispersion.apply(to: image, MetalDispersion.Parameters(
+            let parameters = MetalDispersion.Parameters(
                 center: SIMD2(Float(center.x), Float(center.y)), direction: SIMD2(Float(cos(angle)), Float(-sin(angle))),
                 distance: Float(distance), blur: Float(blur), reach: Float(settings.rgbSplitReach * scale),
                 radial: settings.rgbSplitRadial ? 1 : 0, sides: 0,
                 spectral: distance > 0 ? UInt32(min(32, max(3, Int(spread)))) : 1,
-                smear: blur > 0 ? UInt32(min(24, max(2, Int(smear / 2)))) : 1),
-                margin: CGFloat((distance + blur) * (settings.rgbSplitRadial ? 2 : 1) + 2))
+                smear: blur > 0 ? UInt32(min(24, max(2, Int(smear / 2)))) : 1)
+            return onCanvas(image, document, mapping) {
+                // As far past the canvas as the split reads.
+                let reached = page.map { $0.integral.insetBy(dx: -margin, dy: -margin) } ?? image.extent
+                return MetalDispersion.apply(to: $0.cropped(to: reached), parameters, margin: margin)
+            }
         }
     }
 
     /// `blur` of what's on the canvas, its edge pixels carried on past it, as the filters and the export have it
     /// (`LayerAdjustment.carryEdges`): there's nothing clear out there to blur in. A layer that ends short of the canvas's
     /// edge still softens into the clear pixels around it.
-    private static func onCanvas(_ image: CIImage, _ document: CGSize?, _ mapping: CGAffineTransform, _ blur: (CIImage) -> CIImage) -> CIImage {
+    private static func onCanvas(_ image: CIImage, _ document: CGSize?, _ mapping: CGAffineTransform, _ blur: (CIImage) -> CIImage?) -> CIImage? {
         guard let document else { return blur(image) }
         let page = CGRect(origin: .zero, size: document).applying(mapping)
-        // The pixels the canvas covers in full: a half-covered one carried on would thin the whole edge.
-        let left = (page.minX - 0.01).rounded(.up), top = (page.minY - 0.01).rounded(.up)
-        let whole = CGRect(x: left, y: top, width: (page.maxX + 0.01).rounded(.down) - left, height: (page.maxY + 0.01).rounded(.down) - top)
-        guard whole.width >= 1, whole.height >= 1 else { return blur(image) }
+        guard let whole = wholePixels(of: page) else { return blur(image) }
         // Over the whole canvas even where there are no pixels, so what's carried on is the canvas's edge, not the layer's.
         let filled = image.cropped(to: whole).composited(over: CIImage(color: .clear).cropped(to: whole))
-        return blur(filled.clampedToExtent()).cropped(to: page.integral)
+        return blur(filled.clampedToExtent())?.cropped(to: page.integral)
+    }
+
+    /// What of `image` lies on the canvas, whose edge may cross pixels: those have the colors of the last whole ones.
+    private static func covered(_ image: CIImage, by page: CGRect) -> CIImage? {
+        wholePixels(of: page).map { image.cropped(to: $0).clampedToExtent().cropped(to: page.integral) }
+    }
+
+    /// The pixels the canvas covers in full: a half-covered one carried on would thin the whole edge.
+    private static func wholePixels(of page: CGRect) -> CGRect? {
+        let left = (page.minX - 0.01).rounded(.up), top = (page.minY - 0.01).rounded(.up)
+        let whole = CGRect(x: left, y: top, width: (page.maxX + 0.01).rounded(.down) - left, height: (page.maxY + 0.01).rounded(.down) - top)
+        return whole.width >= 1 && whole.height >= 1 ? whole : nil
     }
 
     /// Progressive Blur, as `PixelFilter.progressivelyBlurred` makes it, in frame pixels: its line placed through

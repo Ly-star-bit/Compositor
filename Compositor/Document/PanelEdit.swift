@@ -30,6 +30,8 @@ struct PanelEditStart {
 extension EditorSession {
     /// Opens `edit`'s panel, and the undo step its changes go into.
     func beginPanelEdit(_ edit: PanelEdit) {
+        // The layers it starts from and puts back are without what an open effects panel is trying out.
+        finishEffectsEditing(commit: false)
         beginEdit(edit.name)
         panelEdit = edit
     }
@@ -45,9 +47,11 @@ extension EditorSession {
     /// Closes the panel with the layers as they were, which leaves no undo step.
     func cancelPanelEdit(to start: PanelEditStart) {
         if document?.id == start.documentID {
-            document?.layers = start.layers
-            document?.compareHidden = []
-            document?.selection = start.selection
+            var before = document
+            before?.layers = start.layers
+            before?.compareHidden = []
+            before?.selection = start.selection
+            replaceDocument(with: before)
             activeLayerID = start.activeLayerID
             isMaskSelected = start.isMaskSelected
         }
@@ -62,7 +66,7 @@ extension EditorSession {
     }
 
     var panelEditStart: PanelEditStart? {
-        document.map { PanelEditStart(documentID: $0.id, layers: $0.layers, activeLayerID: activeLayerID, isMaskSelected: isMaskSelected,
+        settledDocument.map { PanelEditStart(documentID: $0.id, layers: $0.layers, activeLayerID: activeLayerID, isMaskSelected: isMaskSelected,
                                        selection: $0.selection) }
     }
 

@@ -54,6 +54,7 @@ struct PortraitRetouchPanel: View {
     @State private var keepMakeup = true
     @State private var keepBlur = true
     @State private var keepLooks = true
+    @State private var keepGrade = true
     @State private var keepFaceShape = false
     /// A saved look's versions for women, men and children: whether it has them, and how much each takes.
     @State private var keepVariants = true
@@ -63,7 +64,7 @@ struct PortraitRetouchPanel: View {
     @State private var chosenRecipe = ""
     @State private var batchFiles: [URL] = []
     @State private var batchFolder: URL?
-    @State private var batchFormat = PortraitBatch.Format.jpeg
+    @State private var batchOutput = BatchOutput.jpeg
     /// Who the people in the batch's photos are, and in the photos where they are someone else.
     @State private var batchEveryone: PersonKind?
     @State private var batchPeople: [URL: PersonKind?] = [:]
@@ -635,6 +636,8 @@ struct PortraitRetouchPanel: View {
                                 .help("The color looks on the person and the background, from the Looks page. An imported look can’t be kept in a recipe")
                             keepToggle("Face Shape", $keepFaceShape, has: kept.faceShape != nil)
                                 .help("Face-Aware Liquify’s sliders as last applied in this project, for every face")
+                            keepToggle("Camera Raw", $keepGrade, has: kept.cameraRaw != nil)
+                                .help("The settings of the Camera Raw layer over the photo. One with a mask is for a part of this photo alone and can’t be kept")
                         }
                         .toggleStyle(.checkbox)
                         Toggle("Versions for women, men and children", isOn: $keepVariants).toggleStyle(.checkbox)
@@ -666,7 +669,22 @@ struct PortraitRetouchPanel: View {
                             Text(batchFolder?.lastPathComponent ?? "None chosen".localized).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         if chosen?.hasVariants == true { batchPeopleRows }
-                        CompositorSegmentedPicker("Format", selection: $batchFormat, options: PortraitBatch.Format.allCases) { Text($0.rawValue) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text("Format").font(.callout)
+                                Picker("Format", selection: $batchOutput) {
+                                    Text(verbatim: "JPEG").tag(BatchOutput.jpeg)
+                                    Text(verbatim: "PNG").tag(BatchOutput.png)
+                                    Section("Export Presets") {
+                                        ForEach(exportChoices.presets) { Text(verbatim: $0.title).tag(BatchOutput.preset($0.id)) }
+                                    }
+                                }
+                                .labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading)
+                                .help("JPEG or PNG at full size, or one of the presets from File › Export As with its quality, size, suffix, color and metadata")
+                            }
+                            Text(verbatim: batchFormat.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        .disabled(batch.isRunning)
                         HStack(spacing: 8) {
                             if batch.isRunning {
                                 Button("Stop") { batch.cancel() }
@@ -684,7 +702,7 @@ struct PortraitRetouchPanel: View {
                         }
                         ForEach(batch.failures, id: \.self) { Text($0).font(.caption2).foregroundStyle(.red).lineLimit(2) }
                         ForEach(batch.notes, id: \.self) { Text($0).font(.caption2).foregroundStyle(.orange).lineLimit(2) }
-                        Text("Each photo is opened, retouched with the chosen recipe and saved as a new file; the originals are never changed. A photo with no face is skipped.")
+                        Text("Each photo is opened, retouched with the chosen recipe and saved as a new file; the originals are never changed. A photo with no face is skipped if the recipe retouches faces.")
                             .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -693,6 +711,20 @@ struct PortraitRetouchPanel: View {
             .padding(.trailing, 4)
         }
         .scrollIndicators(.automatic)
+    }
+
+    /// What a batch's files are written as: its own JPEG or PNG, or an export preset.
+    private enum BatchOutput: Hashable { case jpeg, png, preset(UUID) }
+
+    private var exportChoices: ExportChoices { .shared }
+
+    /// The same as the batch takes it; a preset deleted since is the JPEG again.
+    private var batchFormat: PortraitBatch.Format {
+        switch batchOutput {
+        case .jpeg: .jpeg
+        case .png: .png
+        case .preset(let id): exportChoices.presets.first { $0.id == id }.map(PortraitBatch.Format.init) ?? .jpeg
+        }
     }
 
     /// Who the batch's people are: all of them, and photo by photo where that is someone else.
@@ -749,6 +781,7 @@ struct PortraitRetouchPanel: View {
         if !keepMakeup { result.makeup = nil }
         if !keepBlur { result.blur = nil }
         if !keepLooks { result.looks = nil }
+        if !keepGrade { result.cameraRaw = nil }
         if !keepFaceShape { result.faceShape = nil }
         return result
     }
@@ -1393,7 +1426,7 @@ enum PortraitLookTarget: String, CaseIterable {
     var title: String { rawValue.localized }
 }
 
-/// Held down, the canvas shows the photo without its retouch layers; let go, the retouch is back. Nothing in the project
+/// Held down, the canvas shows the photo without its adjustment and retouch layers; let go, they are back. Nothing in the project
 /// changes: no layer is hidden, and there is nothing to undo.
 private struct HoldToCompare: View {
     let session: EditorSession
@@ -1425,7 +1458,7 @@ private struct HoldToCompare: View {
                 held = false
                 session.endCompare()
             }
-            .help("Hold to see the photo without the retouch layers, or hold \\ over the canvas. Nothing in the project changes")
+            .help("Hold to see the photo without the adjustment and retouch layers, or hold \\ over the canvas. Nothing in the project changes")
             .accessibilityAddTraits(.isButton)
     }
 }

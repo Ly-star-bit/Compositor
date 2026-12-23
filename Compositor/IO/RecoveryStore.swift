@@ -170,7 +170,7 @@ actor RecoveryStore {
                     continue
                 }
                 try autoreleasepool {
-                    let data = try file.encoded(keepsRaster: false)
+                    let data = try file.encoded()
                     try check()
                     try store(data, in: images.appendingPathComponent(file.name))
                     copy.layers[file.name] = (ProjectStore.PixelIdentity(file.asset), data.count)

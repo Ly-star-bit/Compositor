@@ -122,7 +122,7 @@ extension EditorSession {
         // Composited on its own first, then drawn through the selection: a transparency layer would do the same,
         // but Color Burn and Color Dodge need to read what they are blending with, which a group hides.
         // Waited for, unlike a merge or a stamp: a Paste right after it, here or in another app, takes what it copied.
-        let merged = try SnapshotCompositor.composite(shown, region: region)
+        let merged = try SnapshotCompositor.shown(shown, region: region)
         let context = try BrushRaster.context(width: Int(region.width), height: Int(region.height), mask: false)
         context.translateBy(x: -region.minX, y: -region.minY)
         clip?.apply(to: context)
@@ -293,7 +293,7 @@ extension EditorSession {
         guard let layer = document?.layers.first(where: { $0.id == id }),
               let index = document?.layers.firstIndex(where: { $0.id == layer.id }) else { return nil }
         let included = descendantIDs(of: layer.id).union([layer.id])
-        let originals = (document?.layers ?? []).filter { included.contains($0.id) }
+        let originals = (settledDocument?.layers ?? []).filter { included.contains($0.id) }
         guard (document?.layers.count ?? 0) + originals.count <= 10_000 else { return nil }
         guard canRetainGIFSources(in: (document?.layers ?? []) + originals) else { return nil }
         let mapping = Dictionary(uniqueKeysWithValues: originals.map { ($0.id, UUID()) })

@@ -52,7 +52,10 @@ final class GradientEdit {
 
 extension EditorSession {
     func beginGradient(at point: CGPoint) {
-        guard tool == .gradient, canPaint || gradientEdit != nil, let layer = activeLayer else { return }
+        guard tool == .gradient, canPaint || gradientEdit != nil, let layer = activeLayer else {
+            if tool == .gradient { sayPanelIsOpen() }
+            return
+        }
         // Dragging a new line replaces the pending one on the same target.
         if let edit = gradientEdit, edit.raster.layer.id == layer.id, edit.raster.isMask == isMaskSelected {
             edit.start = point

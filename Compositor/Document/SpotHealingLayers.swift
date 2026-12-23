@@ -1,7 +1,7 @@
 import AppKit
 
-/// Spot Healing's strokes sampling all layers that have ended and not landed in their layers yet: the first is being worked
-/// out away from the main thread (`LayersHealing`), and those laid meanwhile wait for it. The canvas shows them all.
+/// Spot Healing's strokes that have ended and not landed in their layers yet: the first is being worked out away from the
+/// main thread (`HealingWork`), and those laid meanwhile wait for it. The canvas shows them all.
 @MainActor final class PendingHealing {
     struct Stroke {
         var stroke: BrushStroke
@@ -10,13 +10,31 @@ import AppKit
     var strokes: [Stroke]
     /// The document the first is worked out from.
     let document: CanvasDocument
-    fileprivate var work: Task<(image: CGImage, replacing: Bool), Error>?
+    fileprivate var work: Task<HealingWork.Patch, Error>?
 
     fileprivate init(_ strokes: [Stroke], document: CanvasDocument) {
         self.strokes = strokes
         self.document = document
     }
     fileprivate func last(on id: UUID) -> BrushStroke? { strokes.last { $0.stroke.layer.id == id }?.stroke }
+}
+
+/// A stroke's healing, from the layer it was laid on or from all of them.
+private nonisolated enum HealingWork: Sendable {
+    case layer(LayerHealing), layers(LayersHealing)
+    struct Patch: @unchecked Sendable {
+        /// Nil when the layer, healed from alone, is empty there.
+        let image: CGImage?
+        let replacing: Bool
+    }
+    func patch() throws -> Patch {
+        switch self {
+        case .layer(let work): return Patch(image: try work.patch(), replacing: true)
+        case .layers(let work):
+            let made = try work.patch()
+            return Patch(image: made.image, replacing: made.replacing)
+        }
+    }
 }
 
 extension EditorSession {
@@ -82,8 +100,8 @@ extension EditorSession {
                              solves: displayedBlendMode(for: layer) == .normal)
     }
 
-    /// A stroke has ended that samples all layers, or that was laid while another was being healed: it goes on showing
-    /// until it lands, as one undo step, with the project busy. Those before it land first.
+    /// A stroke has ended: it goes on showing until it lands, as one undo step, with the project busy. Those before it land
+    /// first.
     func heal(_ stroke: BrushStroke, input: [(point: CGPoint, pressure: CGFloat)]) throws {
         let ended = PendingHealing.Stroke(stroke: stroke, input: input)
         if let healing { healing.strokes.append(ended) } else { try healNext(of: [ended]) }
@@ -91,13 +109,8 @@ extension EditorSession {
 
     private func healNext(of strokes: [PendingHealing.Stroke]) throws {
         guard let stroke = strokes.first?.stroke, let document else { return }
-        guard stroke.settings.healsFromAllLayers else {
-            // The options bar was set back to This Layer in the meantime.
-            try stroke.heal()
-            if !stroke.patches.isEmpty { try commitPaintSnapshot(stroke) }
-            return try healNext(after: strokes)
-        }
-        guard let work = layersHealing(stroke) else { return try healNext(after: strokes) }
+        guard let work: HealingWork = stroke.settings.healsFromAllLayers ? layersHealing(stroke).map({ .layers($0) })
+                : stroke.layerHealing().map({ .layer($0) }) else { return try healNext(after: strokes) }
         let pending = PendingHealing(strokes, document: document)
         let making = Task.detached(priority: .userInitiated) { try work.patch() }
         pending.work = making
@@ -105,7 +118,7 @@ extension EditorSession {
         isProjectBusy = true
         Task { [weak self] in
             let made = await making.result
-            self?.land(made, of: pending, sixteenBit: work.sixteenBit, at: work.spot)
+            self?.land(made, of: pending, from: work)
         }
     }
 
@@ -120,7 +133,7 @@ extension EditorSession {
         try healNext(of: next)
     }
 
-    private func land(_ made: Result<(image: CGImage, replacing: Bool), Error>, of pending: PendingHealing, sixteenBit: Bool, at spot: CGRect) {
+    private func land(_ made: Result<HealingWork.Patch, Error>, of pending: PendingHealing, from work: HealingWork) {
         // Given up in the meantime.
         guard healing === pending else { return }
         healing = nil
@@ -131,10 +144,34 @@ extension EditorSession {
         do {
             // Another project: nothing of this one's is left to heal.
             if let document, document.id == pending.document.id, let stroke = pending.strokes.first?.stroke {
-                guard document.size == pending.document.size, document.layers == pending.document.layers else { throw LayersChanged() }
-                let patch = try made.get()
-                try stroke.paintHealed(patch.image, at: spot, replacing: patch.replacing, sixteenBit: sixteenBit)
-                try commitPaintSnapshot(stroke)
+                guard document.size == pending.document.size else { throw LayersChanged() }
+                // Effects aside: their panel goes on working meanwhile, and the stroke is healed from the picture it was laid on.
+                func layers(_ document: CanvasDocument) -> [ImageLayer] {
+                    document.layers.map { layer in
+                        var bare = layer
+                        bare.effects = nil
+                        return bare
+                    }
+                }
+                let now = layers(document), then = layers(pending.document)
+                switch work {
+                case .layers(let work):
+                    guard now == then else { throw LayersChanged() }
+                    let patch = try made.get()
+                    guard let image = patch.image else { throw ExportError.render }
+                    try stroke.paintHealed(image, at: work.spot, replacing: patch.replacing, sixteenBit: work.sixteenBit)
+                    try commitPaintSnapshot(stroke)
+                case .layer(let work):
+                    // What the other layers hold makes no difference.
+                    guard let own = now.first(where: { $0.id == stroke.layer.id }), then.contains(own) else { throw LayersChanged() }
+                    if let image = try made.get().image {
+                        stroke.takeHealed(image, at: work.region)
+                        try commitPaintSnapshot(stroke)
+                    } else {
+                        // Nothing to heal from, and no step: a word instead about the choice that does heal there.
+                        say(String(localized: "“\(stroke.layer.name)” is empty here. Set Sample to All Layers to heal the picture under it."))
+                    }
+                }
                 try healNext(after: pending.strokes)
             }
         } catch { brushError = error.localizedDescription }

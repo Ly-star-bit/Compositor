@@ -214,6 +214,12 @@ extension CommandPaletteEntry {
         ]
     }
 
+    /// The History panel's button.
+    static func historyCommands(for session: EditorSession) -> [CommandPaletteEntry] {
+        [CommandPaletteEntry(id: "History › New Snapshot", title: String(localized: "History › New Snapshot"), shortcut: nil,
+                             isEnabled: session.hasDocument, perform: { [weak session] in session?.makeSnapshot() })]
+    }
+
     /// Every tool, and each of a tool's modes on its own, by the name someone would search for: Liquify is a mode of
     /// the Smear tool, Polygonal Lasso a mode of the Lasso, and neither is in a menu. The tool's key shows where a
     /// command's shortcut would.

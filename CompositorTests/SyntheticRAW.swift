@@ -1,7 +1,7 @@
 import Foundation
 
 /// A camera RAW made here, small enough to need no file in the project: a DNG of a gray ramp, with a camera's fields, which
-/// macOS's RAW engine develops as it does a real one.
+/// macOS's RAW engine develops as it does a real one. `neutral` is how much red its white has, as a fraction.
 enum SyntheticRAW {
     private enum Value {
         case bytes([UInt8]), text(String), shorts([UInt16]), longs([UInt32]), fractions([(Int32, Int32)], signed: Bool)
@@ -19,7 +19,8 @@ enum SyntheticRAW {
         }
     }
 
-    static func write(to url: URL, width: Int = 512, height: Int = 384, artist: String = "Zhang San") throws {
+    static func write(to url: URL, width: Int = 512, height: Int = 384, artist: String = "Zhang San",
+                      neutral: (Int32, Int32) = (1, 2)) throws {
         let thumbnail = (width: 64, height: 48)
         let exif: [(UInt16, Value)] = [
             (0x829A, .fractions([(1, 125)], signed: false)), (0x829D, .fractions([(28, 10)], signed: false)), (0x8827, .shorts([400])),
@@ -41,7 +42,7 @@ enum SyntheticRAW {
             (50708, .text("Canon EOS 5D Mark III")),
             (50721, .fractions([(6722, 10000), (-635, 10000), (-963, 10000), (-4287, 10000), (12460, 10000), (2028, 10000),
                                 (-908, 10000), (2162, 10000), (5668, 10000)], signed: true)),
-            (50728, .fractions([(1, 2), (1, 1), (6, 10)], signed: false)), (50778, .shorts([21])),
+            (50728, .fractions([neutral, (1, 1), (6, 10)], signed: false)), (50778, .shorts([21])),
         ]
         func length(_ entries: [(UInt16, Value)]) -> Int { 2 + 12 * entries.count + 4 }
         var parts = ["exif": 8 + length(main)]

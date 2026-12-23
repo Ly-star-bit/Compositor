@@ -310,24 +310,36 @@ private nonisolated struct Built: @unchecked Sendable {
 }
 
 extension EditorSession {
-    /// The layers a retouch made, by their marks: folders and the layers that stand by themselves — and the stamps
-    /// (Stamp Visible) that hold them baked in, which would cover the comparison. What the compare view leaves out.
-    var retouchLayerIDs: Set<UUID> {
-        let marks = PortraitRetouchNames.allMarks
-        return Set((document?.layers ?? []).filter { layer in marks.contains { layer.name.hasPrefix($0) } || Self.isStamp(layer) }.map(\.id))
+    /// A layer that grades or retouches what's under it: every adjustment layer (Curves, Camera Raw, Color Lookup, the
+    /// filters, Liquify…), and what a retouch made, by its mark, folders and layers that stand by themselves. Pictures,
+    /// painting, text and shapes are the picture itself.
+    private static func isGrade(_ layer: ImageLayer) -> Bool {
+        layer.adjustment != nil || PortraitRetouchNames.allMarks.contains { layer.name.hasPrefix($0) }
     }
 
-    /// Whether there is a retouch to compare the photo with.
-    var canCompare: Bool { document?.layers.contains { layer in PortraitRetouchNames.allMarks.contains { layer.name.hasPrefix($0) } && layer.isVisible } ?? false }
+    /// What the compare view leaves out: those, and the stamps (Stamp Visible) that hold them baked in, which would cover
+    /// the comparison. A stamp with no picture left under it is the photo, and stays.
+    var comparedLayerIDs: Set<UUID> {
+        guard let document else { return [] }
+        var hidden = Set(document.layers.filter(Self.isGrade).map(\.id)), hasPhoto = false
+        for layer in document.renderLayers where Self.isPhoto(layer, in: document.layers) {
+            if hasPhoto, Self.isStamp(layer) { hidden.insert(layer.id) }
+            hasPhoto = true
+        }
+        return hidden
+    }
 
-    /// Whether the canvas is showing the photo without its retouch.
+    /// Whether there is a grade or a retouch to compare the photo with.
+    var canCompare: Bool { document?.layers.contains { $0.isVisible && Self.isGrade($0) } ?? false }
+
+    /// Whether the canvas is showing the photo without its grades and retouch.
     var isComparing: Bool { document?.compareHidden.isEmpty == false }
 
-    /// Shows the picture without the retouch layers for as long as a key or a button is held: the canvas alone leaves
+    /// Shows the picture without the grading and retouch layers for as long as a key or a button is held: the canvas alone leaves
     /// them out. No layer's own visibility changes, so there is no undo step and nothing to save.
     func beginCompare() {
         guard let document, document.compareHidden.isEmpty else { return }
-        let hidden = retouchLayerIDs
+        let hidden = comparedLayerIDs
         guard !hidden.isEmpty else { return }
         self.document?.compareHidden = hidden
     }

@@ -9,7 +9,9 @@ nonisolated struct DocumentSelection: Equatable, @unchecked Sendable {
     var antialiased = true
     /// How far the edge fades, in document pixels. 0 is a hard edge.
     var feather: CGFloat = 0
-    var isEmpty: Bool { path.isEmpty || path.boundingBoxOfPath.isNull || path.boundingBoxOfPath.isEmpty }
+    /// From the box round its control points, which the path keeps: that has no width or height just when the outline has
+    /// none, and measuring the outline itself walks all of it, milliseconds along a detailed one at every redraw.
+    var isEmpty: Bool { path.isEmpty || path.boundingBox.isNull || path.boundingBox.isEmpty }
 
     /// Grayscale coverage at document resolution (white = selected), top-left origin.
     func coverage(width: Int, height: Int) throws -> CGImage {
@@ -413,7 +415,12 @@ extension EditorSession {
 
     func applySelection(_ shape: CGPath, mode: SelectionMode, name: String) {
         guard let document, canEditSelection else { return }
-        let canvas = CGPath(rect: CGRect(origin: .zero, size: document.size), transform: nil)
+        let area = CGRect(origin: .zero, size: document.size), canvas = CGPath(rect: area, transform: nil)
+        let none = CGPath(rect: .null, transform: nil)
+        if mode != .subtract || selection != nil,
+           let path = SelectionGrid.combined(mode == .replace ? none : selection?.path ?? none, shape, adding: mode != .subtract, canvas: area) {
+            return setSelection(DocumentSelection(path: path, antialiased: selectionAntialiased), name: name)
+        }
         let clipped = shape.intersection(canvas, using: .winding)
         let result: CGPath
         switch mode {
@@ -516,13 +523,17 @@ extension EditorSession {
 
     private func resizeSelection(by delta: CGFloat, name: String) {
         guard let document, let current = selection, canModifySelection, delta != 0, abs(delta) <= 500 else { return }
+        let canvas = CGRect(origin: .zero, size: document.size)
+        if let path = SelectionGrid.resized(current.path, by: Int(delta), canvas: canvas) {
+            return setSelection(DocumentSelection(path: path, antialiased: current.antialiased, feather: current.feather), name: name)
+        }
         // A band `|delta|` wide on each side of the outline, added or removed. Its joins are mitered so corners stay
         // sharp: a round one's curve shrinks to nothing when contracted by the same amount, and path subtraction then
         // loses a corner of the outline. The limit bevels the spikes that very acute corners would grow.
         let band = current.path.copy(strokingWithWidth: abs(delta) * 2, lineCap: .butt, lineJoin: .miter, miterLimit: 3)
         let result = delta > 0
             ? current.path.union(band, using: .winding)
-                .intersection(CGPath(rect: CGRect(origin: .zero, size: document.size), transform: nil), using: .winding)
+                .intersection(CGPath(rect: canvas, transform: nil), using: .winding)
             : current.path.subtracting(band, using: .winding)
         setSelection(DocumentSelection(path: result.withoutSlivers, antialiased: current.antialiased, feather: current.feather), name: name)
     }
@@ -539,9 +550,10 @@ extension EditorSession {
 
     func invertSelection() {
         guard let document, let current = selection else { return }
-        let canvas = CGPath(rect: CGRect(origin: .zero, size: document.size), transform: nil)
-        let inverse = DocumentSelection(path: canvas.subtracting(current.path, using: .winding).withoutSlivers, antialiased: current.antialiased,
-                                        feather: current.feather)
+        let canvas = CGRect(origin: .zero, size: document.size)
+        let path = SelectionGrid.inverted(current.path, canvas: canvas)
+            ?? CGPath(rect: canvas, transform: nil).subtracting(current.path, using: .winding).withoutSlivers
+        let inverse = DocumentSelection(path: path, antialiased: current.antialiased, feather: current.feather)
         // The inverse of everything is no selection at all, as in Photoshop — not an invisible empty one that
         // quietly stops every brush.
         setSelection(inverse.isEmpty ? nil : inverse, name: "Inverse")

@@ -671,10 +671,11 @@ struct PSDRoundTripTests {
     }
 
     @Test func verticalOrBrokenPhotoshopTextStaysPixels() throws {
-        #expect(PSDText.parse(extra: ["TySh": PSDFixture.tySh(text: "Hello", vertical: true)]) == nil)
+        #expect(PSDText.parse(extra: ["TySh": PSDFixture.tySh(text: "Hello", vertical: true, xx: 0, xy: -1, yx: 1, yy: 0)]) == nil)
         #expect(PSDText.parse(extra: ["TySh": Data([0, 1])]) == nil)
         #expect(PSDText.parse(extra: ["TySh": PSDFixture.tySh(text: "Hello", xx: 2, yy: 1)]) == nil)
 
+        // Vertical text becomes text only where it covers the pixels Photoshop drew (VerticalTextTests): never these.
         let image = try colorImage(width: 4, height: 4, red: 0, green: 0, blue: 1)
         var record = PSDRecord(id: UUID(), parentID: nil, name: "Sideways")
         record.image = image

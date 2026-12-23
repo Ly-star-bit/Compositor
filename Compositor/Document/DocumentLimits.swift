@@ -27,6 +27,10 @@ nonisolated enum DocumentLimits {
     /// `maxSurfacePixels` for the paths that measure in CGFloat.
     static let maxSurfaceExtent = CGFloat(maxSurfacePixels)
 
+    /// Longest side of a Metal texture. A document's can be longer, and asking for a longer one ends the app rather than
+    /// failing: whatever makes textures the size of a picture looks here first.
+    static let maxTextureSide = 16_384
+
     /// Total imported raster one document may hold, summed across every layer and mask. Only
     /// documents that genuinely contain this much ever reach it, so the ceiling costs nothing to
     /// the small documents that never approach it.

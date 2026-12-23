@@ -6,14 +6,19 @@ import SwiftUI
 struct RawDevelopSheet: View {
     let session: EditorSession
     let url: URL
+    /// How many RAW files opened or imported with this one are still to come.
+    let waiting: Int
     @State private var settings: RawDevelopSettings
     @State private var preview: CGImage?
     @State private var working = true
     @State private var revision = 0
+    /// The RAW files still waiting take these settings too.
+    @State private var forTheRest = false
 
-    init(session: EditorSession, url: URL, settings: RawDevelopSettings) {
+    init(session: EditorSession, url: URL, settings: RawDevelopSettings, waiting: Int = 0) {
         self.session = session
         self.url = url
+        self.waiting = waiting
         _settings = State(initialValue: settings)
     }
 
@@ -64,14 +69,20 @@ struct RawDevelopSheet: View {
                 }
                 .padding(.leading, 120)
 
+                if waiting > 0 {
+                    Toggle(waiting == 1 ? String(localized: "Use these settings for the RAW file still to come")
+                                        : String(localized: "Use these settings for the \(waiting) RAW files still to come"), isOn: $forTheRest)
+                        .help("They are developed without asking. What’s left as shot here, such as white balance, stays as shot in each")
+                }
+
                 HStack {
                     Button("Reset") { settings.reset() }.disabled(settings.isAsShot)
                     Spacer()
                     Button("Cancel") { session.finishRawDevelop(nil) }.keyboardShortcut(.cancelAction)
                     // Imports, then opens the Camera Raw Filter on the new layer, as Photoshop opens a RAW in Camera Raw.
-                    Button("Camera Raw…") { session.finishRawDevelop(settings, openingCameraRaw: true) }
+                    Button("Camera Raw…") { session.finishRawDevelop(settings, openingCameraRaw: true, forTheRest: forTheRest) }
                         .help("Import, then open the Camera Raw Filter")
-                    Button("Import") { session.finishRawDevelop(settings) }.keyboardShortcut(.defaultAction)
+                    Button("Import") { session.finishRawDevelop(settings, forTheRest: forTheRest) }.keyboardShortcut(.defaultAction)
                 }
                 .roundedControls()
             }
@@ -122,7 +133,7 @@ extension View {
             set: { if !$0 { session.finishRawDevelop(nil) } }
         )) {
             if let develop = session.rawDevelop {
-                RawDevelopSheet(session: session, url: develop.url, settings: develop.settings)
+                RawDevelopSheet(session: session, url: develop.url, settings: develop.settings, waiting: develop.raws.waiting)
             }
         }
     }

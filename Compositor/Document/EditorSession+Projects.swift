@@ -3,7 +3,7 @@ import CoreGraphics
 
 extension EditorSession {
     func projectSnapshot() -> ProjectSnapshot? {
-        guard let document else { return nil }
+        guard let document = settledDocument else { return nil }
         var images: [UUID: ImportedImage] = [:]
         var masks: [UUID: ImportedImage] = [:]
         var animations: [UUID: GIFAnimation] = [:]
@@ -31,13 +31,14 @@ extension EditorSession {
     }
 
     /// Called only after the entire package has successfully validated and loaded. `url` is nil for a recovered document
-    /// that has no file of its own.
-    func installProject(_ snapshot: ProjectSnapshot, from url: URL?) {
+    /// that has no file of its own. `isReload`: it is the document already open, read again.
+    func installProject(_ snapshot: ProjectSnapshot, from url: URL?, isReload: Bool = false) {
         clearGIFTimeline()
         collapsedGroupIDs = []
         isMaskSelected = false
         cancelCrop()
         guideDrag = nil
+        closeEffectsPanel()
         let manifest = snapshot.manifest
         transformEdit = nil
         document = CanvasDocument(id: manifest.documentID, width: manifest.width, height: manifest.height,
@@ -49,20 +50,21 @@ extension EditorSession {
         sourceImageURL = nil
         exposureInfo = nil
         renamingLayerID = nil
-        history.reset()
+        if isReload { history.restart(with: "Reload from Disk", document: document) } else { history.reset() }
         viewport.fit(documentSize: document!.size)
     }
 
     /// Replaces the document with what its package holds now, after something else wrote it. Unlike `installProject`
     /// it keeps the viewport, the collapsed folders and the selection where those layers still exist, so the
-    /// reload is invisible beyond the change itself. Undo history is session-only and starts over, as after an open.
+    /// reload is invisible beyond the change itself. Undo history is session-only and starts over, as after an open; the
+    /// snapshots made since it was opened stay.
     func reloadProject(_ snapshot: ProjectSnapshot) {
         guard let url = projectURL else { return }
         let viewport = self.viewport
         let collapsed = collapsedGroupIDs
         let active = activeLayerID
         let selected = selectedLayerIDs
-        installProject(snapshot, from: url)
+        installProject(snapshot, from: url, isReload: true)
         self.viewport = viewport
         let ids = Set(snapshot.manifest.layers.map(\.id))
         collapsedGroupIDs = collapsed.intersection(ids)
@@ -79,6 +81,7 @@ extension EditorSession {
         cancelCrop()
         transformEdit = nil
         guideDrag = nil
+        closeEffectsPanel()
         document = nil
         cameraRawPictures.clear()
         sampledWhole = nil

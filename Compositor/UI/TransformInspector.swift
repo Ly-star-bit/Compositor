@@ -257,6 +257,8 @@ struct TransformValueField: View {
     var fieldWidth: CGFloat? = nil
     let value: CGFloat
     let range: ClosedRange<CGFloat>
+    /// What Up and Down, and a drag on the label, go by.
+    var step: CGFloat = 1
     /// The field is done with its value: a drag on its label let go, or the field left.
     let finish: () -> Void
     /// Return pressed in the field, after it lets go of the keyboard.
@@ -268,10 +270,10 @@ struct TransformValueField: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(label.localized).font(.caption).foregroundStyle(.secondary)
-                .scrubbable(sensitivity: 1, value: Binding(get: { value }, set: { newValue in
+                .scrubbable(sensitivity: step, value: Binding(get: { value }, set: { newValue in
                     change(newValue)
                     text = Self.formatted(Double(newValue))
-                }), range: range, step: 1, onEnd: finish)
+                }), range: range, step: step, onEnd: finish)
             TextField(label.localized, text: $text)
                 .textFieldStyle(.roundedBorder).focused($focused)
                 .frame(width: fieldWidth)
@@ -289,7 +291,7 @@ struct TransformValueField: View {
                 }
                 // The field holds off syncing while it has focus, so as not to fight what is being typed; a step
                 // is not typing, so it writes the number it applied.
-                .arrowSteps(editing: focused, stepper: stepper, value: { Double(value) },
+                .arrowSteps(Double(step), editing: focused, stepper: stepper, value: { Double(value) },
                             change: { stepped in
                                 change(CGFloat(stepped))
                                 text = Self.formatted(stepped)

@@ -159,8 +159,15 @@ nonisolated enum AutoPortraitPart: CaseIterable, Sendable {
     /// The layer's opacity, 0…1; 0 while the part is switched off, so unticking it hides the layer it already made.
     func opacity(_ options: AutoPortraitOptions) -> Double {
         guard isOn(options) else { return 0 }
-        return min(1, max(0, share * options.style.reach * options.strength / 100 * options.amount(amountPart) / 100))
+        return min(1, max(0, full(options.style, strength: options.strength) * options.amount(amountPart) / 100))
     }
+
+    /// The opacity with the part's own amount at 100. A blemish is there or it isn't, and half of one left is still one: how
+    /// far it goes is up to its own amount, not to the style and the strength, unless that is nothing.
+    func full(_ style: AutoPortraitStyle, strength: Double) -> Double {
+        followsStrength ? share * style.reach * strength / 100 : strength > 0 ? share : 0
+    }
+    var followsStrength: Bool { self != .blemishes }
 
     /// The blend the part's layer uses.
     var blend: LayerBlendMode {
@@ -344,7 +351,7 @@ extension EditorSession {
             let wanted = AutoPortraitPart.smoothing.opacity(options)
             if 1 - wanted * (1 - kept) < AutoPortraitReport.textureFloor {
                 let allowed = (1 - AutoPortraitReport.textureFloor) / (1 - kept)
-                let base = AutoPortraitPart.smoothing.share * options.style.reach * options.strength / 100
+                let base = AutoPortraitPart.smoothing.full(options.style, strength: options.strength)
                 if base > 0 {
                     let held = min(options.amount(.smoothing), allowed / base * 100)
                     options.amounts[.smoothing] = held
@@ -489,9 +496,8 @@ extension EditorSession {
     }
 
     /// Each face's share of the retouch, 0…1 in the order of `autoPortraitFaces`: 1 is all of it, 0 leaves that face as it
-    /// was. Kept as the folder's own mask — white but for a soft oval round each face that's turned down — so every part's
-    /// own mask stays as it was painted. All at 1, the folder has no mask. One undo step, or part of the open one when
-    /// `standalone` is false.
+    /// was. Kept as the folder's own mask, gray where the people turned down are, so every part's own mask stays as it was
+    /// painted. All at 1, the folder has no mask. One undo step, or part of the open one when `standalone` is false.
     func setAutoPortraitFaceShares(_ shares: [Double], standalone: Bool = true) {
         guard canEditLayers, let folder = autoPortraitFolder, let document, let photo = retouchPhotoLayer,
               let image = photo.asset?.image,
@@ -717,8 +723,10 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
             var settings = SkinSmoothingSettings()
             settings.texture = 0
             settings.threshold = 18
-            // A 16-bit photo's smoothed copy is 16-bit too, and is worked on as that.
-            let base = build.smooth
+            // A 16-bit photo's smoothed copy is 16-bit too, and is worked on as that. This lies over the spots: they aren't in it either.
+            let base = try build.smooth.map { smooth in
+                try options.blemishes ? masks.blemishes.map { try BlemishHealing.healed(smooth, photo: smooth, smoothed: nil, amount: 0, spots: $0, skin: masks.skin, pore: Double(faceWidth) / 100) } ?? smooth : smooth
+            }
             let baseDeep = base.map { $0.bitsPerComponent > 8 ? $0 : nil } ?? deep
             build.pores = try PortraitPixels.smoothed(base ?? image, deep: baseDeep, largest: faceWidth, sizes: { faceSizes },
                                                       radius: { max(isLarge($0) ? 1 : 0.5, Double($0) * 0.006) }, settings: [settings])[0]
@@ -727,7 +735,11 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
             // The skin round the shine, without the shine itself.
             build.shineTone = try field(masks.skin.subtracting(masks.shine), faceSizes) { max(2, $0 * 0.2) }
         }
-        build.spot = try spot.value()
+        // The spots themselves healed from the skin beside them, as it shows with the smoothing over it.
+        if let copy = try spot.value(), let spots = masks.blemishes {
+            build.spot = try BlemishHealing.healed(copy, photo: deep ?? image, smoothed: build.smooth, amount: AutoPortraitPart.smoothing.opacity(options),
+                                                   spots: spots, skin: masks.skin, pore: Double(faceWidth) / 100)
+        }
         build.tone = try tone.value()
         if let (found, color) = try body.value() { build.body = found; build.bodyTone = color } else { build.bodySmooth = nil }
         return build
@@ -849,27 +861,15 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
 
 /// Each face's share of a retouch, as a mask for the retouch's folder.
 nonisolated enum AutoPortraitFaces {
-    /// White, but for a soft oval round each of `faces` (boxes in the photo's pixels, `pixelSize`) whose share is under 1,
-    /// gray to that share; over the photo, as the parts' own masks are. Small: it is all soft edges. Nil when every share is 1.
+    /// How much each person in the photo takes, as gray: `shares` for `faces` (boxes in the photo's pixels, `pixelSize`), told
+    /// apart as a recipe's versions tell the people apart, so one turned down leaves the next one as they are; over the photo,
+    /// as the parts' own masks are. Small: it is all soft edges. Nil when every share is 1.
     static func shareMask(faces: [CGRect], shares: [Double], pixelSize: CGSize) throws -> MaskPlane? {
-        guard faces.count == shares.count, shares.contains(where: { $0 < 0.999 }), pixelSize.width >= 1, pixelSize.height >= 1 else { return nil }
-        let scale = min(1, 640 / max(pixelSize.width, pixelSize.height))
-        let width = max(1, Int((pixelSize.width * scale).rounded())), height = max(1, Int((pixelSize.height * scale).rounded()))
-        var plane = MaskPlane(width: width, height: height)
-        plane.data = [UInt8](repeating: 255, count: width * height)
-        for (box, share) in zip(faces, shares) where share < 0.999 {
-            // The box holds the face from brows to chin: the oval takes in the forehead, the hair's edge and the jaw.
-            let half = box.width / 2 * scale
-            let center = CGPoint(x: box.midX * scale, y: (box.midY - box.height * 0.12) * scale)
-            let oval = try MaskPlane.ellipse(center: center, radiusX: max(1, half * 1.5), radiusY: max(1, half * 1.9),
-                                             angle: 0, width: width, height: height)
-                .blurred(sigma: max(0.8, Double(half) * 0.3))
-            let cut = 1 - min(1, max(0, share))
-            for i in 0..<plane.data.count where oval.data[i] > 0 {
-                plane.data[i] = UInt8((Double(plane.data[i]) * (1 - cut * Double(oval.data[i]) / 255)).rounded())
-            }
-        }
-        return plane
+        guard faces.count == shares.count, let least = faces.map(\.width).min(), pixelSize.width >= 1, pixelSize.height >= 1 else { return nil }
+        // Twenty pixels to the smallest face at the least, or its edge would reach across it.
+        let longest = max(pixelSize.width, pixelSize.height), scale = min(1, min(2560, max(640, longest * 20 / max(1, least))) / longest)
+        return try PersonShares(faces: faces).map(shares, over: pixelSize, width: max(1, Int((pixelSize.width * scale).rounded())),
+                                                  height: max(1, Int((pixelSize.height * scale).rounded())))
     }
 }
 

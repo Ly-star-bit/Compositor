@@ -35,7 +35,7 @@ actor GIFExporter {
     // ImageIO may retain frames while encoding. Bound the whole sequence, as well as each raster.
     nonisolated static let pixelBudget = DocumentLimits.maxSurfacePixels
 
-    func encode(_ snapshot: ProjectSnapshot, width: Int, height: Int, options: GIFExportOptions,
+    func encode(_ snapshot: ProjectSnapshot, width: Int, height: Int, options: GIFExportOptions, watermark: ExportWatermark = ExportWatermark(),
                 progress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> GIFExportResult {
         try Task.checkCancellation()
         guard (1...DocumentLimits.maxSide).contains(width), (1...DocumentLimits.maxSide).contains(height),
@@ -78,7 +78,8 @@ actor GIFExporter {
             let captured = ProjectSnapshot(manifest: snapshot.manifest, images: images, masks: snapshot.masks,
                                            animations: animations)
             let raster = try await ImageExporter.shared.render(captured)
-            let sized = try await ImageExporter.shared.resized(raster, width: width, height: height)
+            var sized = try await ImageExporter.shared.resized(raster, width: width, height: height)
+            sized.image = try watermark.drawn(on: sized.image)
             let image: CGImage
             if options.keepsTransparency { image = try binaryAlpha(sized.image) }
             else {

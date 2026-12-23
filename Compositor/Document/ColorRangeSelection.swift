@@ -23,12 +23,16 @@ final class ColorRangeEdit {
     /// The image as shown, at document size: what the colors are matched against.
     @ObservationIgnored let image: CGImage
     @ObservationIgnored let original: DocumentSelection?
-    @ObservationIgnored var generation = 0
+    /// The newest change still to be worked out, and whether one is being: one at a time, so a drag shows each as it's done.
+    @ObservationIgnored fileprivate var waiting: ColorRangeJob?
+    @ObservationIgnored fileprivate var working = false
+    /// OK was pressed with a change still to be worked out: it closes on that one's selection, not on an earlier one's.
+    @ObservationIgnored fileprivate var closing = false
     init(image: CGImage, original: DocumentSelection?) { self.image = image; self.original = original }
     var hasColors: Bool { !include.isEmpty }
 }
 
-private nonisolated struct ColorRangeJob: @unchecked Sendable {
+fileprivate nonisolated struct ColorRangeJob: @unchecked Sendable {
     let image: CGImage
     let include: [UInt8], exclude: [UInt8]
     let fuzziness: Int32, invert: Bool
@@ -43,9 +47,13 @@ private nonisolated struct ColorRangeResult: @unchecked Sendable {
 extension EditorSession {
     var canSelectColorRange: Bool { document != nil && colorRange == nil && canEditSelection }
 
-    func beginColorRange() {
-        guard canSelectColorRange, let document,
-              let image = try? selectionSample(document, sampleAllLayers: true)?.image() else { return }
+    /// Opens the panel. The layers are composited away from the main thread: a tall stack takes half a second.
+    func beginColorRange() async {
+        guard canSelectColorRange, !isProjectBusy, let document, let sample = selectionSample(document, sampleAllLayers: true) else { return }
+        isProjectBusy = true
+        let image = await Task.detached(priority: .userInitiated) { try? sample.image() }.value
+        isProjectBusy = false
+        guard let image, canSelectColorRange, self.document?.id == document.id else { return }
         colorRange = ColorRangeEdit(image: image, original: selection)
     }
 
@@ -62,26 +70,41 @@ extension EditorSession {
     }
 
     /// Matches the image against the picked colors off the main thread and shows the result as the selection, without
-    /// an undo step. A newer change supersedes one still being worked out.
+    /// an undo step. A change made while another is worked out waits for it, in place of any that waited already.
     func updateColorRange() {
         guard let edit = colorRange, let document else { return }
-        edit.generation += 1
-        let generation = edit.generation
-        guard edit.hasColors else { self.document?.selection = edit.original; edit.preview = nil; return }
-        let job = ColorRangeJob(image: edit.image, include: edit.include, exclude: edit.exclude,
-                                fuzziness: Int32(edit.fuzziness.rounded()), invert: edit.invert)
+        guard edit.hasColors else {
+            edit.waiting = nil
+            self.document?.selection = edit.original
+            edit.preview = nil
+            return
+        }
+        edit.waiting = ColorRangeJob(image: edit.image, include: edit.include, exclude: edit.exclude,
+                                     fuzziness: Int32(edit.fuzziness.rounded()), invert: edit.invert)
+        guard !edit.working else { return }
+        edit.working = true
         Task {
-            let result = await Task.detached(priority: .userInitiated) { Self.colorRangeResult(job) }.value
-            guard colorRange === edit, edit.generation == generation, self.document?.id == document.id else { return }
-            edit.error = result.error?.localizedDescription
-            edit.preview = result.preview
-            if result.error != nil { return }
-            self.document?.selection = result.path.map { DocumentSelection(path: $0, antialiased: selectionAntialiased) }
+            defer { edit.working = false }
+            while let job = edit.waiting {
+                edit.waiting = nil
+                let result = await Task.detached(priority: .userInitiated) { Self.colorRangeResult(job) }.value
+                guard colorRange === edit, self.document?.id == document.id else { return }
+                // The colors were taken back in the meantime, and with them this.
+                guard edit.hasColors else { continue }
+                edit.error = result.error?.localizedDescription
+                edit.preview = result.preview
+                if result.error != nil { continue }
+                self.document?.selection = result.path.map { DocumentSelection(path: $0, antialiased: selectionAntialiased) }
+            }
+            // OK waits for this.
+            edit.working = false
+            if edit.closing { commitColorRange() }
         }
     }
 
     func commitColorRange() {
         guard let edit = colorRange else { return }
+        guard !edit.working else { edit.closing = true; return }
         let result = selection
         document?.selection = edit.original
         colorRange = nil

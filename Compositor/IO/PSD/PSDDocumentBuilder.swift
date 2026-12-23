@@ -38,7 +38,7 @@ nonisolated enum PSDDocumentBuilder {
                 conversions.append(PSDConversion(layerName: record.name,
                                                  message: String(localized: "Cropped to the canvas so the file fits in memory. Pixels outside the canvas weren't imported.")))
             }
-            let renderedText = record.text.flatMap { try? PSDText.render($0) }
+            let renderedText = record.text.flatMap { try? PSDText.render($0, drawn: record.image, bounds: record.bounds) }
             var notes: [String] = []
             if record.kind == .text {
                 if let source = record.text, renderedText != nil {

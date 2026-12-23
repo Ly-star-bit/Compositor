@@ -89,16 +89,17 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
     }
 
     /// The same shape after `move` changed the canvas under it, or nil when it can't be kept: a gradient seen in
-    /// perspective, or squeezed more one way than the other, is no longer one this could draw.
-    func moved(by move: CanvasMove) -> CameraRawMaskSource? {
+    /// perspective, or squeezed more one way than the other, is no longer one this could draw. One turned by
+    /// any other angle than a quarter's is kept only if it `turns`: a straightened crop draws its mask anew.
+    func moved(by move: CanvasMove, turns: Bool = false) -> CameraRawMaskSource? {
         guard move.rectangular != .identity else { return self }
         var result = self
         result.picture = nil
         guard kind.isGradient else { return result }
-        guard let map = move.rectangular else { return nil }
+        guard let map = turns ? move.affine : move.rectangular else { return nil }
         let across = hypot(map.a, map.b), down = hypot(map.c, map.d)
         // Whole pixels stretch a resized picture a hair more one way than the other.
-        guard across > 0, down > 0, abs(across / down - 1) < 0.01 else { return nil }
+        guard across > 0, down > 0, abs(across / down - 1) < 0.01, abs(map.a * map.c + map.b * map.d) < 0.01 * across * down else { return nil }
         if kind == .linear {
             result.start = move.point(start)
             result.end = move.point(end)

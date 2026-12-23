@@ -407,6 +407,7 @@ nonisolated enum HueSaturationFilter {
 final class HueSaturationEdit {
     let layerID: UUID
     let original: ImportedImage
+    let transform: LayerTransform
     let selection: SelectionClip?
     let pixelToDocument: CGAffineTransform
     /// Downscaled original used for previews, with the mapping for its own pixel grid.
@@ -434,6 +435,7 @@ final class HueSaturationEdit {
     init(layerID: UUID, original: ImportedImage, selection: SelectionClip?, transform: LayerTransform) throws {
         self.layerID = layerID
         self.original = original
+        self.transform = transform
         self.selection = selection
         let width = original.image.width, height = original.image.height
         pixelToDocument = BrushRaster.pixelToDocument(transform, width: width, height: height)
@@ -514,8 +516,7 @@ extension EditorSession {
         guard preview, !settings.isIdentity else {
             hueSaturationTask?.cancel()
             hueSaturationPending = nil
-            edit.setPreview(nil)
-            brushRevision += 1
+            showHueSaturationPreview(nil, of: edit)
             return
         }
         hueSaturationPending = HueSaturationJob(image: edit.hdrPreviewSource ?? edit.previewSource, settings: settings,
@@ -529,17 +530,26 @@ extension EditorSession {
         hueSaturationPending = nil
         hueSaturationTask = Task { @MainActor [weak self] in
             let adjusted = await self?.adjustedPixels(job)
+            if let self, self.hueSaturation === edit, !Task.isCancelled, let adjusted { await self.sendPreview(adjusted.image, at: edit.transform) }
+            let isShown = self?.hueSaturation === edit && !Task.isCancelled
+            if !isShown, let adjusted { GPUCanvasRenderer.shared?.release(adjusted.image) }
             guard let self else { return }
             self.hueSaturationTask = nil
-            guard self.hueSaturation === edit else { return }
+            guard self.hueSaturation === edit else {
+                // The panel was closed and opened again meanwhile: its first change waited for this.
+                if let reopened = self.hueSaturation { self.renderPendingPreview(reopened) }
+                return
+            }
             // Cancelled when the settings went back to doing nothing (an undo to 0, say): the render was already under
             // way and finishes anyway, but its picture is out of date and mustn't cover the layer again.
-            if let adjusted, !Task.isCancelled {
-                edit.setPreview(adjusted.image)
-                self.brushRevision += 1
-            }
+            if let adjusted, isShown { self.showHueSaturationPreview(adjusted.image, of: edit) }
             self.renderPendingPreview(edit)
         }
+    }
+    private func showHueSaturationPreview(_ image: CGImage?, of edit: HueSaturationEdit) {
+        releasePreview(edit.preparedPreview, madeFrom: edit.previewSource)
+        edit.setPreview(image)
+        brushRevision += 1
     }
 
     /// OK: renders at full quality and records one "Hue/Saturation" undo step. Identity
@@ -556,8 +566,8 @@ extension EditorSession {
         // The preview stays on screen until the committed pixels are in the document:
         // clearing it first leaves the canvas showing the original for a frame.
         defer {
+            showHueSaturationPreview(nil, of: edit)
             hueSaturation = nil
-            brushRevision += 1
         }
         guard !settings.isIdentity else { return }
         isProjectBusy = true
@@ -673,11 +683,11 @@ extension EditorSession {
         hueSampleMode = nil
         hueTargeting = false
         hueTargetDrag = nil
-        guard hueSaturation != nil else { return }
+        guard let edit = hueSaturation else { return }
         hueSaturationPending = nil
         hueSaturationTask?.cancel()
+        showHueSaturationPreview(nil, of: edit)
         hueSaturation = nil
-        brushRevision += 1
     }
 
     private func adjustedPixels(_ job: HueSaturationJob) async -> AdjustedPixels? {

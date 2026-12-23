@@ -74,6 +74,7 @@ Break one of these and Compositor refuses the whole file **without any message**
 - **Every layer the manifest names has its image in place**, and the manifest is valid JSON.
 - **A line's `lineStyle` and `lineCap` need a manifest `version` of at least 15**, and only a `shape` of kind `Line` may carry them: `lineStyle` is `Solid`, `Dashed`, `Long Dash` or `Dotted`, and `lineCap` is `Square` or `Round`.
 - **A rectangle or ellipse's inside stroke needs a manifest `version` of at least 22.** `strokeWidth` is its thickness in document pixels (above 0, at most 5000) and `strokeRed`, `strokeGreen` and `strokeBlue` are 0–1. Leave them out for no stroke. A line cannot carry them.
+- **Vertical text needs a manifest `version` of at least 29**: `"vertical": true` in a layer's `text` (see Text layers).
 
 ## Writing safely while the project is open
 
@@ -91,7 +92,7 @@ A project Compositor saved also has a `QuickLook` folder (`Preview.jpg`), which 
 ## What the open app does
 
 - It reloads about a third of a second after writes stop. Several writes in quick succession arrive as one update, so pause briefly between steps if a viewer should see each one.
-- A reload keeps the zoom, scroll and selection, but clears undo, as reopening a file does.
+- A reload keeps the zoom, scroll and selection, but clears undo, as reopening a file does. Snapshots the person made in the History panel stay, so they can go back to the picture as it was before your change.
 - If the person has unsaved changes of their own, Compositor asks them to revert to your version or keep theirs, and never replaces their work silently.
 - A write that fails to load is ignored until the next change, so a mistake you then fix will still show up.
 - Changes are noticed from the manifest's contents and from each image's name and size, not from when files were written. Rewriting a PNG with different pixels changes its size in practice. If you replace an image with one of exactly the same byte size, also make a change to the manifest, such as renaming the layer; writing identical manifest bytes back isn't enough.
@@ -99,6 +100,23 @@ A project Compositor saved also has a `QuickLook` folder (`Preview.jpg`), which 
 ## Masks
 
 Add a mask to any layer with `"maskFile": "<id>.mask.png"` and `"maskEnabled": true`. The mask covers the layer's own pixels, so it has the same pixel size as the layer's image. Soft grays give soft edges.
+
+## Text layers
+
+A text layer is an image layer that also says what it is a picture of, so that a double-click opens it for typing. Compositor shows the PNG until then and doesn't draw the text itself, so the PNG has to show the same text, in the same place, 12 pixels in from each side of the layer:
+
+```json
+"text": {
+  "content": "春眠不觉晓，\n处处闻啼鸟。", "fontName": "PingFangSC-Regular", "fontSize": 72,
+  "red": 0.1, "green": 0.1, "blue": 0.1, "alignment": "Left", "tracking": 0, "leading": 0,
+  "vertical": true
+}
+```
+
+- All of these fields but `vertical` have to be there. `fontName` is a PostScript name, `alignment` is `Left`, `Center` or `Right`, and `leading` is the line height in pixels, 0 for 120% of the font size. `boxSize` (`[width, height]`, the layer's whole size in its own pixels) makes the text wrap.
+- `"vertical": true` (manifest `version` 29) sets the text in columns, read from top to bottom and following one another from right to left: Chinese, Japanese and Korean stand upright, Latin letters and digits lie on their sides, `Left`, `Center` and `Right` line the columns up at the top, middle and bottom, and `leading` is the width of a column. Leave it out for text in lines; don't raise the version of a project without vertical text.
+- If you can't draw the letters the way Compositor will, use the `add_text` tool of the MCP server ([mcp.md](mcp.md)) with `"direction": "vertical"`, which makes the layer in the app.
+- More fields (`colorRuns`, `fontRuns`): [project-format.md](project-format.md), Editable text.
 
 ## Adjustment layers
 
@@ -164,7 +182,7 @@ An adjustment layer has an `adjustment` object and no `imageFile`, and it affect
 
 ## More
 
-- Folders, text layers, layer effects and everything else the format holds: [project-format.md](project-format.md).
+- Folders, layer effects and everything else the format holds: [project-format.md](project-format.md).
 - Limits: canvases up to 30,000 pixels on a side; layers, masks and the grids of Liquify layers count toward memory budgets that scale with the Mac.
 
 ## GIF layers

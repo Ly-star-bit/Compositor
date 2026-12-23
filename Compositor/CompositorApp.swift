@@ -7,6 +7,7 @@ struct CompositorApp: App {
     @NSApplicationDelegateAdaptor(CompositorApplicationDelegate.self) private var applicationDelegate
     @AppStorage("navigator.visible") private var showsNavigator = false
     @AppStorage(HistogramPanels.visibleKey) private var showsHistogram = false
+    @AppStorage(HistoryPanels.visibleKey) private var showsHistory = false
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
         Button(kind.title + "…") { session.beginFilter(kind) }
@@ -164,7 +165,7 @@ struct CompositorApp: App {
                     Button("Close Project") {
                         if let window = NSApp.keyWindow,
                            window.identifier == SettingsWindowMarker.identifier || RetouchPanels.contains(window)
-                            || HistogramPanels.contains(window) {
+                            || HistogramPanels.contains(window) || HistoryPanels.contains(window) {
                             window.close()
                             return
                         }
@@ -217,6 +218,9 @@ struct CompositorApp: App {
                         Toggle("Histogram", isOn: Binding(get: { showsHistogram },
                                                           set: { HistogramPanels.setVisible($0, workspace: applicationDelegate.workspace) }))
                             .assignableShortcut("Histogram")
+                        Toggle("History", isOn: Binding(get: { showsHistory },
+                                                        set: { HistoryPanels.setVisible($0, workspace: applicationDelegate.workspace) }))
+                            .assignableShortcut("History")
                         // ⌘H: the Move tool's transform box there; the selection's outline and the guides everywhere else.
                         if session.tool == .move {
                             Toggle("Show Transform Controls", isOn: Binding(get: { session.showsTransformControls },
@@ -384,7 +388,7 @@ struct CompositorApp: App {
                     Button("Subject") { Task { await session.selectSubject() } }
                         .configuredKeyboardShortcut("a", modifiers: [.command, .option])
                         .disabled(!session.canSelectSubject)
-                    Button("Color Range…") { session.beginColorRange() }
+                    Button("Color Range…") { Task { await session.beginColorRange() } }
                         .assignableShortcut("Color Range")
                         .disabled(!session.canSelectColorRange)
                     Button("Mask's Black Areas") {

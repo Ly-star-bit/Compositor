@@ -80,7 +80,7 @@ struct CanvasDocument: Equatable {
     var photo: PhotoMetadata?
     /// Part of the document so undo/redo covers selection changes. Not saved to disk.
     var selection: DocumentSelection?
-    /// Layers the canvas leaves out while the photo is held up against its retouch (`beginCompare`): what is drawn only.
+    /// Layers the canvas leaves out while the photo is held up against its grades and retouch (`beginCompare`): what is drawn only.
     /// Their own visibility isn't touched, nothing of it is saved or exported, and it is emptied before any edit begins,
     /// so no undo step holds it.
     var compareHidden: Set<UUID> = []
@@ -384,6 +384,19 @@ final class EditorSession {
     var cropPerspective: Bool { cropRatioChoice == "Perspective" }
     var cropCorners: [CGPoint]?
     var cropRatioChoice = "Free"
+    /// The ratio chosen last, which the tool comes back with while the app runs. Perspective isn't one.
+    @ObservationIgnored var lastCropRatio = "Free"
+    /// The pixels Output Size resamples the crop to; nil until it's first chosen.
+    var cropOutput: CGSize?
+    /// Straighten: how far the picture is turned under the frame, in degrees clockwise, until the crop is applied.
+    var cropAngle = 0.0
+    /// The next drag on the canvas is a line along something that should be level or upright.
+    var cropStraightens = false
+    var cropLine: (start: CGPoint, end: CGPoint)?
+    /// The largest frame there was room for, as it was last worked out, to tell whether the frame has been touched since.
+    @ObservationIgnored var cropFilled: CGRect?
+    /// The frame a turn has moved and made smaller: what was in its middle, on the document, and how large it was.
+    @ObservationIgnored var cropBeforeTurn: (shown: CGRect, middle: CGPoint, size: CGSize)?
     var cropError: String?
     @ObservationIgnored var meshCache: MeshCache?
     var transformEdit: TransformEdit? {
@@ -724,17 +737,57 @@ final class EditorSession {
         tool = value
         if value == .shape { adoptShapeKindFromSelection() }
         if value.isBrushTool { _ = MetalBrushCoverage.shared }
-        if value == .crop, cropRect == nil, let document {
-            cropRatioChoice = "Free"
-            let canvas = CGRect(origin: .zero, size: document.size)
-            // With a selection, the crop starts at its bounds, as Photoshop's does: C, then Return, crops to it.
-            if let selection, !selection.isEmpty {
-                let bounds = selection.path.boundingBoxOfPath.integral.intersection(canvas)
-                cropRect = CropGeometry.valid(bounds) ? bounds : canvas
-            } else {
-                cropRect = canvas
-            }
+        if value == .crop, cropRect == nil { beginCrop() }
+    }
+    /// Starts with the tools' options and the colors of `other`, the tab in use as this one is made. Not the tool, nor what
+    /// belongs to a document: the clone source, the selection and how the next one combines with it, the crop's frame,
+    /// whether a mask is painted black or white, the words last typed. Those kept across launches (`ToolDefaults`) are
+    /// this tab's already.
+    func takeToolOptions(of other: EditorSession) {
+        guard other !== self else { return }
+        brushMode = other.brushMode
+        brushKind = other.brushKind
+        brushKindSizes = other.brushKindSizes
+        // Each family of brushes has a tip of its own: the one in the other tab's hand may be parked here.
+        func tip(_ family: Int) -> (diameter: CGFloat, hardness: CGFloat, opacity: CGFloat)? {
+            let settings = other.brushSettings
+            return family == Self.tipFamily(other.tool) ? (settings.diameter, settings.hardness, settings.opacity) : other.parkedBrushTips[family]
         }
+        let family = Self.tipFamily(tool)
+        for parked in 0...2 where parked != family { parkedBrushTips[parked] = tip(parked) }
+        var settings = other.brushSettings
+        if let tip = tip(family) { (settings.diameter, settings.hardness, settings.opacity) = tip }
+        brushSettings = settings
+        backgroundColor = other.backgroundColor
+        spotHealingMode = other.spotHealingMode
+        spotHealingSamplesAllLayers = other.spotHealingSamplesAllLayers
+        blurMode = other.blurMode
+        smearMode = other.smearMode
+        cloneSettings = other.cloneSettings
+        gradientSettings = other.gradientSettings
+        wandMode = other.wandMode
+        wandSettings = other.wandSettings
+        objectSelectionSettings = other.objectSelectionSettings
+        lassoKind = other.lassoKind
+        marqueeKind = other.marqueeKind
+        selectionAntialiased = other.selectionAntialiased
+        selectionModifyAmount = other.selectionModifyAmount
+        textDefaults = other.textDefaults
+        textDefaults.content = LayerTextStyle().content
+        textDefaults.boxSize = nil
+        shapeKind = other.shapeKind
+        shapeCornerRadius = other.shapeCornerRadius
+        shapeSmoothing = other.shapeSmoothing
+        shapeLineWidth = other.shapeLineWidth
+        shapeLineStyle = other.shapeLineStyle
+        shapeLineCap = other.shapeLineCap
+        shapeStrokeWidth = other.shapeStrokeWidth
+        shapeStrokeColor = other.shapeStrokeColor
+        shapeFillChoice = other.shapeFillChoice
+        lastCropRatio = other.lastCropRatio
+        cropOutput = other.cropOutput
+        locksTransformRatio = other.locksTransformRatio
+        showsSampleRing = other.showsSampleRing
     }
     /// Tab steps the current tool through its own modes — the setting sitting at the left of its tool bar. Tools
     /// without modes (Move, Crop, Type, Eyedropper, Hand, Zoom) ignore it.
@@ -923,8 +976,8 @@ final class EditorSession {
     var conversionRequest: PSDConversionRequest?
     /// Tests assign this to skip the conversion sheet.
     @ObservationIgnored var confirmConversions: (([PSDConversion]) async -> Bool)?
-    /// The RAW file being developed, and the settings the sheet is editing (see RawImporter).
-    var rawDevelop: (url: URL, settings: RawDevelopSettings)?
+    /// The RAW file being developed, the settings the sheet is editing (see RawImporter), and the RAW files it came with.
+    var rawDevelop: (url: URL, settings: RawDevelopSettings, raws: RawSeries)?
     var showsRawDevelop = false { didSet { resumeFileRequests() } }
     /// Import was pressed and the full frame is developing: the sheet stays up, showing that, until the layer is in.
     var rawImporting = false
@@ -936,17 +989,20 @@ final class EditorSession {
     @ObservationIgnored var confirmRawDevelop: ((URL, RawDevelopSettings) async -> RawDevelopSettings?)?
 
     /// Puts the develop sheet up and waits for the choice; nil means the import was cancelled.
-    func developRaw(_ url: URL) async -> RawDevelopSettings? {
+    func developRaw(_ url: URL, of raws: RawSeries) async -> RawDevelopSettings? {
         let asShot = await RawImporter.Queue.shared.asShot(url) ?? RawDevelopSettings()
         if let confirmRawDevelop { return await confirmRawDevelop(url, asShot) }
         return await withCheckedContinuation { continuation in
             rawContinuation = continuation
-            rawDevelop = (url, asShot)
+            rawDevelop = (url, asShot, raws)
             showsRawDevelop = true
         }
     }
-    func finishRawDevelop(_ settings: RawDevelopSettings?, openingCameraRaw: Bool = false) {
+    /// `forTheRest`: the RAW files still waiting are developed with these settings too, with no sheet of their own. They
+    /// don't open in Camera Raw: that's for the one it was asked for on.
+    func finishRawDevelop(_ settings: RawDevelopSettings?, openingCameraRaw: Bool = false, forTheRest: Bool = false) {
         rawOpensCameraRaw = settings != nil && openingCameraRaw
+        if forTheRest, let settings { rawDevelop?.raws.settings = settings }
         // Importing, the sheet waits for the develop to finish (see `endRawDevelop`); cancelling closes it now.
         if settings != nil, rawContinuation != nil { rawImporting = true } else { endRawDevelop() }
         let continuation = rawContinuation
@@ -1019,13 +1075,13 @@ final class EditorSession {
         restore(snapshot)
     }
 
-    private func restore(_ snapshot: DocumentHistory.Snapshot) {
+    func restore(_ snapshot: DocumentHistory.Snapshot) {
         cancelCrop()
         cancelGradient()
         // A different canvas, or this one at another size (a rotation), is fitted to the window again.
         let changedCanvas = document?.id != snapshot.document?.id || document?.size != snapshot.document?.size
         let keepMaskTarget = isMaskSelected && activeLayerID == snapshot.activeLayerID
-        document = snapshot.document
+        replaceDocument(with: snapshot.document)
         // The compare view is the canvas's own, never a step's.
         if document?.compareHidden.isEmpty == false { document?.compareHidden = [] }
         activeLayerID = snapshot.activeLayerID
@@ -1036,13 +1092,13 @@ final class EditorSession {
     /// Nestable transaction boundary; future tools can group a complete gesture.
     func beginEdit(_ name: String) {
         endCompare()
-        history.begin(name, document: document, selection: activeLayerID)
+        history.begin(name, document: settledDocument, selection: activeLayerID)
     }
 
     func endEdit() {
         let before = history.endingEditBefore
         if let before { keepLayerDepths(since: before); keepCameraRawMasks(since: before) }
-        history.end(document: document, selection: activeLayerID)
+        history.end(document: settledDocument, selection: activeLayerID)
         if !history.isEditing { warnOfSize(since: before) }
         gifTimelinesByLayerID = gifTimelinesByLayerID.filter { $0.value.source != nil }
     }
@@ -1066,6 +1122,26 @@ final class EditorSession {
     var canEditLayersOnceTransformCommitted: Bool {
         _ = showsBusy
         return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && hasDocument && brushStroke == nil && warpStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
+    }
+
+    /// The title of the panel over the canvas that holds up everything else until its OK or Cancel; nil with none open.
+    var openPanelTitle: String? {
+        if let colorPicker { return colorPicker.target.title }
+        if let selectionAmountOperation { return (selectionAmountOperation.rawValue + " Selection").localized }
+        if colorRange != nil { return String(localized: "Color Range") }
+        if let panelEdit { return panelEdit.name.localized }
+        if levels != nil { return String(localized: "Levels") }
+        if hueSaturation != nil { return String(localized: "Hue/Saturation") }
+        if let filterEdit { return filterEdit.kind.rawValue.localized }
+        // Its panel is on its way.
+        return adjustmentEditingID.flatMap { id in document?.layers.first { $0.id == id }?.adjustment?.kind.title }
+    }
+    /// Says why nothing happened: a panel is open, and which. False with none, and nothing said.
+    @discardableResult
+    func sayPanelIsOpen() -> Bool {
+        guard let openPanelTitle else { return false }
+        say(String(localized: "Choose OK or Cancel in the “\(openPanelTitle)” panel first."))
+        return true
     }
 
     /// Where a new layer goes in `layers`: just above the active layer, or with a folder selected, at the top of the
@@ -1234,12 +1310,14 @@ final class EditorSession {
     private struct ImportRequest {
         let files: [(url: URL, scoped: Bool)]
         let point: CGPoint?
+        let raws: RawSeries
         let rawOverrides: ((RawDevelopSettings) throws -> RawDevelopSettings)?
         let completion: CheckedContinuation<String?, Never>
     }
     private var pendingImports: [ImportRequest] = []
 
-    func importImages(_ urls: [URL], at point: CGPoint? = nil) async {
+    /// `raws`: the RAW files these came with, when they're brought in one at a time.
+    func importImages(_ urls: [URL], at point: CGPoint? = nil, raws: RawSeries? = nil) async {
         // A folder brings in the images directly inside it, in name order. Its sandbox grant covers them, so it's
         // held until they're all in.
         var folders: [URL] = []
@@ -1260,23 +1338,23 @@ final class EditorSession {
         if brushStroke != nil { await finishBrush() }
         cancelCrop()
         commitTransform()
-        _ = await enqueueImport(urls, at: point, rawOverrides: nil)
+        _ = await enqueueImport(urls, at: point, raws: raws ?? RawSeries(urls), rawOverrides: nil)
     }
 
     /// A single unattended import. Keep the overrides with this request, so a drop
     /// queued behind it still gets its own sheet. Report errors to the caller.
     func importRaw(_ url: URL, overrides: @escaping (RawDevelopSettings) throws -> RawDevelopSettings) async -> String? {
         guard RawImporter.matches(url) else { return "The raw option requires a RAW image." }
-        return await enqueueImport([url], at: nil, rawOverrides: overrides)
+        return await enqueueImport([url], at: nil, raws: RawSeries([url]), rawOverrides: overrides)
     }
 
-    private func enqueueImport(_ urls: [URL], at point: CGPoint?,
+    private func enqueueImport(_ urls: [URL], at point: CGPoint?, raws: RawSeries,
                                rawOverrides: ((RawDevelopSettings) throws -> RawDevelopSettings)?) async -> String? {
         // Hold sandbox grants while requests wait behind an in-progress decode.
         let files = urls.map { (url: $0, scoped: $0.startAccessingSecurityScopedResource()) }
         await waitForProjectAccess()
         return await withCheckedContinuation { completion in
-            pendingImports.append(ImportRequest(files: files, point: point, rawOverrides: rawOverrides, completion: completion))
+            pendingImports.append(ImportRequest(files: files, point: point, raws: raws, rawOverrides: rawOverrides, completion: completion))
             if !isImporting {
                 isImporting = true
                 Task { await drainImports() }
@@ -1329,6 +1407,7 @@ final class EditorSession {
                     let (movie, frame) = try await MovieFramePicker.open(url, remainingPixels: DocumentLimits.documentPixelBudget - usedPixels)
                     insert(frame, centeredAt: point, movie: movie)
                 } else if RawImporter.matches(url) {
+                    request.raws.reach()
                     guard let size = await RawImporter.Queue.shared.pixelSize(url) else { throw ImageImportError.unreadable }
                     guard size.width <= DocumentLimits.maxSide, size.height <= DocumentLimits.maxSide,
                           size.width * size.height <= DocumentLimits.documentPixelBudget - usedPixels else { throw ImageImportError.tooLarge }
@@ -1336,8 +1415,11 @@ final class EditorSession {
                     if let overrides = request.rawOverrides {
                         guard let asShot = await RawImporter.Queue.shared.asShot(url) else { throw ImageImportError.unreadable }
                         settings = try overrides(asShot)
+                    } else if let shared = request.raws.settings {
+                        guard let asShot = await RawImporter.Queue.shared.asShot(url) else { throw ImageImportError.unreadable }
+                        settings = shared.onAnotherPhoto(asShot)
                     } else {
-                        guard let chosen = await developRaw(url) else { continue }
+                        guard let chosen = await developRaw(url, of: request.raws) else { continue }
                         settings = chosen
                     }
                     defer { if rawImporting { endRawDevelop() } }

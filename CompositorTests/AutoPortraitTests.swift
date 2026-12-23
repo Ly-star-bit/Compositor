@@ -50,6 +50,68 @@ import Testing
     }
     private func value(_ plane: MaskPlane?, _ x: Int, _ y: Int) -> Int { plane.map { Int($0.data[y * $0.width + x]) } ?? -1 }
 
+    /// The drawn face with its eyes' outlines at `left` and `right` of their height, and skin round them, or all over an eye
+    /// that `isShut`.
+    private func masks(left: Double, right: Double, isShut: (left: Bool, right: Bool)) throws -> FaceMaskSet {
+        var face = Self.face(), pixels = try Self.image()
+        face.leftEye = face.leftEye.map { CGPoint(x: $0.x, y: 300 + ($0.y - 300) * left) }
+        face.rightEye = face.rightEye.map { CGPoint(x: $0.x, y: 300 + ($0.y - 300) * right) }
+        for (cx, height, shut) in [(200, left, isShut.left), (400, right, isShut.right)] {
+            for y in 284...316 {
+                for x in (cx - 42)...(cx + 42) {
+                    let dx = Double(x - cx) / 40, dy = Double(y - 300) / 14 / height
+                    guard shut || dx * dx + dy * dy > 1 else { continue }
+                    // Skin, with the lashes a dark line over it.
+                    let lash = shut && y > 300 && y < 303, color: [UInt8] = lash ? [60, 40, 36] : [224, 172, 150]
+                    for k in 0..<3 { pixels[(y * 600 + x) * 4 + k] = color[k] }
+                }
+            }
+        }
+        return try #require(try FaceMasks.masks(for: face, pixels: pixels, width: 600, height: 720))
+    }
+
+    @Test func aShutEyeHasNoIrisAndNoWhite() throws {
+        let set = try masks(left: 0.25, right: 0.25, isShut: (true, true))
+        #expect(set.irises.data.allSatisfy { $0 == 0 } && set.eyeWhites.data.allSatisfy { $0 == 0 } && set.catchlights.data.allSatisfy { $0 == 0 })
+        // Shadow and a line along the lashes are for lids.
+        #expect(value(set.lids, 200, 285) > 100 && (set.liner.data.max() ?? 0) > 200)
+    }
+
+    @Test func aNarrowEyeKeepsItsIrisAndWhite() throws {
+        for height in [0.5, 0.7] {
+            let set = try masks(left: height, right: height, isShut: (false, false))
+            #expect(value(set.irises, 200, 300) > 220 && value(set.irises, 400, 300) > 220, "at \(height)")
+            #expect(value(set.eyeWhites, 175, 300) > 130, "at \(height)")
+        }
+    }
+
+    /// The outlines of a pair are found alike: a wink is told by what shows in each eye.
+    @Test func aWinkKeepsOnlyTheOpenEye() throws {
+        let set = try masks(left: 0.65, right: 0.65, isShut: (false, true))
+        #expect(value(set.irises, 200, 300) > 220 && value(set.irises, 400, 300) < 5)
+    }
+
+    @Test func irisesFadeAsAnEyeCloses() throws {
+        let values = try [0.3, 0.38, 0.42, 0.46, 0.6].map { try value(masks(left: $0, right: $0, isShut: (false, false)).irises, 200, 300) }
+        #expect(values == values.sorted() && values.first! < 5 && values.last! > 220)
+        #expect(values.contains { $0 > 30 && $0 < 200 })
+    }
+
+    /// A brow's points go round it: the mask is all of it, not its outline.
+    @Test func browsAreFilledNotRinged() throws {
+        var face = Self.face()
+        func brow(_ cx: CGFloat) -> [CGPoint] {
+            [(-55, 0), (-25, -14), (20, -16), (55, -4), (20, 12), (-25, 14)].map { CGPoint(x: cx + $0.0, y: 252 + $0.1) }
+        }
+        face.leftBrow = brow(190); face.rightBrow = brow(410)
+        let set = try #require(try FaceMasks.masks(for: face, pixels: Self.image(), width: 600, height: 720))
+        for x in [160, 175, 190, 205, 220] { #expect(value(set.brows, x, 252) > 230, "at \(x)") }
+        #expect(value(set.brows, 190, 224) < 20 && value(set.brows, 190, 280) < 20 && value(set.brows, 300, 252) < 5)
+        // Points along the brow only are a line through it.
+        let line = try masks()
+        #expect(value(line.brows, 200, 255) > 230 && value(line.brows, 200, 235) < 20)
+    }
+
     @Test func skinIsTheCheeksNotHairEyesOrLips() throws {
         let set = try masks()
         #expect(value(set.skin, 220, 370) > 230)
@@ -496,7 +558,7 @@ import Testing
         #expect(!RetouchMaskMemory.shared.isAsMade(new))
     }
 
-    @Test func aFacesShareIsAGraySoftOvalInAWhiteMask() throws {
+    @Test func aFacesShareIsItsPersonsAlone() throws {
         let faces = [CGRect(x: 300, y: 400, width: 200, height: 200), CGRect(x: 1100, y: 400, width: 200, height: 200)]
         let pixelSize = CGSize(width: 1600, height: 1200)
         // Every face at all of it: no mask.
@@ -504,16 +566,30 @@ import Testing
         let plane = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: [0.4, 1], pixelSize: pixelSize))
         #expect(plane.width == 640 && plane.height == 480)
         // Over the photo, at its own size: the first face's middle is at (400, 500) in its pixels.
-        func at(_ x: Double, _ y: Double) -> Int { Int(plane.data[Int(y * 0.4) * plane.width + Int(x * 0.4)]) }
-        #expect(abs(at(400, 500) - 102) <= 2)          // 40%
-        #expect(at(1200, 500) == 255 && at(1550, 1150) == 255 && at(20, 20) == 255)
-        // Its forehead and jaw go with it.
-        #expect(at(400, 340) < 140 && at(400, 620) < 140)
-        // And it has faded out well before the next face.
-        #expect(at(400, 140) > 240 && at(700, 500) > 240)
+        func at(_ plane: MaskPlane, _ x: Double, _ y: Double) -> Int { Int(plane.data[Int(y * Double(plane.height) / 1200) * plane.width + Int(x * Double(plane.width) / 1600)]) }
+        // Its forehead, jaw and neck go with it, all alike.
+        for (x, y) in [(400, 500), (400, 340), (310, 500), (490, 590), (400, 640)] { #expect(abs(at(plane, Double(x), Double(y)) - 102) <= 2, "at \(x), \(y)") }
+        #expect(at(plane, 1200, 500) == 255 && at(plane, 1550, 1150) == 255 && at(plane, 1000, 500) == 255)
         // Off altogether is black there.
         let off = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: [1, 0], pixelSize: pixelSize))
-        #expect(off.data[Int(500 * 0.4) * off.width + Int(1200 * 0.4)] <= 1 && off.data[Int(500 * 0.4) * off.width + Int(400 * 0.4)] == 255)
+        #expect(at(off, 1200, 500) == 0 && at(off, 400, 500) == 255)
+    }
+
+    /// Two people with their heads together: one turned down leaves the other whole to the edge of the face, whichever is larger.
+    @Test func aFaceTurnedDownLeavesTheOneBesideItWhole() throws {
+        let faces = [CGRect(x: 100, y: 200, width: 200, height: 200), CGRect(x: 310, y: 230, width: 160, height: 160), CGRect(x: 3000, y: 300, width: 60, height: 60)]
+        for down in 0..<2 {
+            let plane = try #require(try AutoPortraitFaces.shareMask(faces: faces, shares: faces.indices.map { $0 == down ? 0.2 : 1 }, pixelSize: CGSize(width: 4000, height: 1000)))
+            for (index, face) in faces.enumerated() {
+                let scale = Double(plane.width) / 4000
+                for y in stride(from: face.minY, through: face.maxY, by: 10) {
+                    for x in stride(from: face.minX, through: face.maxX, by: 5) where hypot((x - face.midX) / face.width, (y - face.midY) / face.height) < 0.45 {
+                        let value = Int(plane.data[Int(y * scale) * plane.width + Int(x * scale)])
+                        #expect(index == down ? value < 80 : value > 225, "face \(index) with \(down) turned down, at \(x), \(y): \(value)")
+                    }
+                }
+            }
+        }
     }
 
     /// A face's share is set on the folder's mask in one undo step, read back from it, and setting what it already has

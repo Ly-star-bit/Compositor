@@ -131,7 +131,7 @@ nonisolated struct AIJob: @unchecked Sendable {
             throw AIImageError(errorDescription: String(localized: "The canvas has changed since this result was asked for, so it no longer fits."))
         }
         guard let map = move.rectangular else {
-            throw AIImageError(errorDescription: String(localized: "The canvas was straightened with Perspective Crop after this result was asked for, so it no longer fits. Undo that to put it in."))
+            throw AIImageError(errorDescription: String(localized: "The canvas was straightened after this result was asked for, so it no longer fits. Undo that to put it in."))
         }
         // In the canvas it was sent from.
         let offset = job.canvas?.contentOffset ?? .zero

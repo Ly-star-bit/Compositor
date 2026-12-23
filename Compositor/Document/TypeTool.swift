@@ -32,6 +32,9 @@ nonisolated struct LayerTextStyle: Codable, Equatable, Sendable {
     var colorRuns: [LayerTextColorRun]? = nil
     /// Letters set in a face other than `fontName`, in the same offsets. Nil when the whole text is one face.
     var fontRuns: [LayerTextFontRun]? = nil
+    /// Set in columns from right to left (see VerticalText), whose tops, middles or ends `alignment` lines up and whose
+    /// pitch is `lineHeight`. Nil, never false, for text in lines, which is all that projects before version 29 hold.
+    var vertical: Bool? = nil
     var isValid: Bool {
         content.utf16.count <= 100_000 && boxIsValid
         && fontSize.isFinite && (1...2000).contains(fontSize)
@@ -224,6 +227,7 @@ struct TextDraft: Identifiable {
     let id = UUID()
     let documentID: UUID
     let layerID: UUID?
+    /// The upper-left corner of new text's box, or the upper-right one of vertical text's (see `box`).
     var origin: CGPoint
     var transform: LayerTransform? = nil
     var style: LayerTextStyle
@@ -257,7 +261,10 @@ extension EditorSession {
         // extra room above the letters, so the baseline sits the font's descent up from the bottom of the line.
         let descent = abs((Self.textAttributes(style)[.font] as? NSFont)?.descender ?? 0)
         let baseline = LayerTextStyle.padding + style.lineHeight - descent
-        let origin = target?.origin ?? CGPoint(x: point.x - LayerTextStyle.padding, y: point.y - baseline)
+        // Vertical text's first column has its middle on the pointer, and its first letter starts there.
+        let origin = target?.origin ?? (style.isVertical
+            ? CGPoint(x: point.x + LayerTextStyle.padding + style.lineHeight / 2, y: point.y - LayerTextStyle.padding)
+            : CGPoint(x: point.x - LayerTextStyle.padding, y: point.y - baseline))
         textDraft = TextDraft(documentID: document.id, layerID: target?.id, origin: origin, transform: target?.transform, style: style)
     }
 
@@ -288,12 +295,13 @@ extension EditorSession {
                 if layer.liveText?.style == draft.style && (draft.transform == nil || draft.transform == layer.transform) { succeeded = true; return true }
                 let thumbnail = try PixelInvert.thumbnail(of: image)
                 var transform = draft.transform ?? layer.transform
-                // Keep the transformed upper-left corner and the user's scale, rotation and flips.
-                let anchor = transform.point(.zero)
+                // Keep the transformed upper-left corner (vertical text's upper right) and the user's scale, rotation and flips.
+                let corner = draft.style.fixedCorner(on: transform)
+                let anchor = transform.point(corner)
                 if draft.transform == nil || draft.style.boxSize == nil {
                     transform.size = CGSize(width: CGFloat(image.width) * transform.size.width / CGFloat(asset.image.width),
                                             height: CGFloat(image.height) * transform.size.height / CGFloat(asset.image.height))
-                    let moved = transform.point(.zero)
+                    let moved = transform.point(corner)
                     transform.origin.x += anchor.x - moved.x
                     transform.origin.y += anchor.y - moved.y
                 }
@@ -305,7 +313,7 @@ extension EditorSession {
                 document?.layers[index].transform = transform
                 endEdit()
             } else {
-                addPixelLayer(image, at: draft.origin, name: Self.layerName(for: draft.style.content), editName: "New Text Layer",
+                addPixelLayer(image, at: draft.box(CGSize(width: image.width, height: image.height)).origin, name: Self.layerName(for: draft.style.content), editName: "New Text Layer",
                               dropsSelection: false, text: text)
             }
             succeeded = true
@@ -336,7 +344,7 @@ extension EditorSession {
         guard style.boxIsValid else { brushError = String(localized: "That text box exceeds the \(DocumentLimits.maxSide.formatted())-pixel or \(DocumentLimits.maxSurfaceMegapixels)-megapixel limit."); return }
         beginText(at: rect.origin, newLayer: true)
         // A dragged box is exactly where it was drawn.
-        textDraft?.origin = rect.origin
+        textDraft?.origin = CGPoint(x: rect.minX + (style.isVertical ? style.boxSize?.width ?? 0 : 0), y: rect.minY)
         textDraft?.style.boxSize = style.boxSize
     }
 
@@ -419,10 +427,20 @@ extension EditorSession {
     /// has somewhere to type.
     static func textBoxSize(_ style: LayerTextStyle) -> CGSize {
         if let boxSize = style.boxSize { return boxSize }
-        let string = attributedText(style)
+        if style.isVertical { return VerticalText.pointSize(style) }
         let padding = LayerTextStyle.padding
-        let measured = string.boundingRect(with: CGSize(width: 100_000, height: 100_000),
-                                           options: [.usesLineFragmentOrigin, .usesFontLeading])
+        func measure(_ style: LayerTextStyle) -> CGRect {
+            attributedText(style).boundingRect(with: CGSize(width: 100_000, height: 100_000),
+                                               options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
+        var measured = measure(style)
+        // An empty line of centered or right-aligned text counts from the left of all that room to its middle or its
+        // end. The lines are as long however they line up, so such text is measured from the left.
+        if measured.width > DocumentLimits.maxSideExtent, style.alignment != .left {
+            var left = style
+            left.alignment = .left
+            measured = measure(left)
+        }
         let line = ceil(style.lineHeight)
         return CGSize(width: max(16, ceil(measured.width + padding * 2 + style.fontSize * 0.1)),
                       height: max(16, ceil(max(measured.height, line) + padding * 2)))
@@ -439,6 +457,7 @@ extension EditorSession {
             string.addAttribute(.foregroundColor, value: NSColor(srgbRed: run.red, green: run.green, blue: run.blue, alpha: 1),
                                 range: NSRange(location: run.location, length: run.length))
         }
+        if style.isVertical { VerticalText.turnLetters(in: string) }
         return string
     }
 
@@ -458,6 +477,11 @@ extension EditorSession {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        if style.isVertical {
+            VerticalText.draw(style, size: CGSize(width: width, height: height), in: context)
+            guard let image = context.makeImage() else { throw ExportError.render }
+            return image
+        }
         let storage = NSTextStorage(attributedString: string)
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: max(1, width - 2 * padding), height: max(1, height - 2 * padding)))

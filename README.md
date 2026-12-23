@@ -61,14 +61,14 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Content-Aware Fill, which can also extend an image past its edges
 
 ### Painting and retouching
-- Brush with size, hardness, opacity and smoothing, in Paint or Erase mode (B and E), and Shift for straight lines
+- Brush with size, hardness, opacity and smoothing, in Paint or Erase mode (B and E), and Shift for straight lines. Dragging with Control and Option held, or with the right button, resizes any brush on the canvas; with Shift it sets the hardness
 - Three brushes: Airbrush (soft, with hardness), Pen (smooth ink that tapers at its ends) and Pencil (graphite on the paper's grain, building up as you go over it)
 - Pen pressure for the Brush's size and opacity, on a graphics tablet; the Pen and Pencil follow it on their own
 - Spot Healing Brush (content-aware), on the layer itself or sampling all layers, so the healing can sit on an empty layer above the photo
 - Clone Stamp, aligned or not, sampling one layer or all of them
 - Blur tool, on pixels or masks, with Smudge and Liquify, Photoshop's tools: Push, Reconstruct, Smooth, Twirl Clockwise and Counterclockwise, Pucker, Bloat, Push Left, and Freeze and Thaw Mask, painted in red. Liquify keeps what it has moved on a layer across strokes, so Reconstruct and Restore All put any of it back and Show Mesh draws it, out to the canvas's edges; a selection freezes everything outside it, and a pen's pressure can set the strength
 - Gradient tool and Shape tool (rectangles, rounded rectangles, ellipses and lines), which stay editable rather than being rasterized
-- Type tool (T): inline multiline editing in draggable, resizable paragraph boxes; font, size, color, alignment and spacing in the tool header; transform text and use it as a clipping mask
+- Type tool (T): inline multiline editing in draggable, resizable paragraph boxes; font, size, color, direction (lines, or columns from right to left), alignment and spacing in the tool header; transform text and use it as a clipping mask
 - Eyedropper and a full color picker
 
 ### Portrait retouching
@@ -77,7 +77,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - A retouch stays on its photo when the photo is moved, turned, cropped or resized, and the panel, opened again, shows the amounts it was made with
 - The Pro page tunes each of those layers on its own, as you drag: its amount and its own settings, with a brush button for painting its mask
 - Makeup: six looks, and lipstick (matte, satin or gloss), blush, eye shadow, eyeliner, brow tint, colored lenses and hair color, each a color layer behind its own mask that keeps the skin's own texture
-- Recipes keep a whole look (body and face shape, Auto Portrait, makeup, background blur, color looks) as a JSON file to apply again, with lighter versions for men and children where you say who is who, and Batch retouches a set of photos with one into new files, noting shut eyes, soft focus and blown highlights
+- Recipes keep a whole look (body and face shape, Auto Portrait, makeup, background blur, color looks, a Camera Raw grade) as a JSON file to apply again, with lighter versions for men and children where you say who is who, and Batch retouches a set of photos with one into new files, a few at once where memory allows, as JPEG, PNG or by an export preset, noting shut eyes, soft focus and blown highlights
 - One-click brush set-ups for dodge and burn, skin smoothing and the dual curves, and Liquify's tools, which have a button of their own in the tool rail and lay out in the options bar
 - Face-Aware Liquify (Filter menu, beside Liquify, and in Liquify's options bar): Vision finds each face, outlined over the picture as Photoshop's are and following the sliders, a click on one choosing it; and sixteen sliders, Photoshop's, reshape its eyes, nose, mouth and face shape without a brush. Sized from the face's own landmarks, so they fit a face of any size turned any way; each face has its own settings; 16-bit and HDR layers are reshaped at their own depth; with a selection, what's outside it holds still
 - Body Liquify (Filter menu, and the panel's Tools page): Vision finds the body's joints, and six sliders slim the waist, shoulders, arms and legs, lengthen the legs and shrink the head, without a brush
@@ -86,7 +86,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Skin Tone (Auto page) makes the face's and the body's skin fairer or more tanned, warmer or cooler; Aegyo-sal (Makeup page) adds the fullness under the eyes
 - Background Blur (Filter menu, and the panel's Tools page) keeps the person sharp and blurs what's behind them, more the farther it lies when the depth model is on hand, as a layer with a mask to paint
 - Remove Stray Hairs (Filter menu) clears flyaway strands round the head onto a new layer with a mask to paint; it works best on plain and blurred backgrounds, and does less on busy ones
-- Hold to Compare (the panel's button, or the \ key held over the canvas) shows the photo without its retouch layers for as long as it is held, changing nothing in the project
+- Hold to Compare (the panel's button, or the \ key held over the canvas) shows the photo without its adjustment and retouch layers (Curves, Camera Raw, Color Lookup and the rest; text, shapes and other pictures stay) for as long as it is held, changing nothing in the project
 - Layers are named as the compositor-retouch skill names its own, by the emoji they begin with, so each recognizes what the other made
 
 ### AI
@@ -123,11 +123,13 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 
 ### Canvas and files
 - Multiple projects in tabs
+- A History panel (View › History): click any of the last 100 steps to go straight to it, and keep the states worth coming back to as snapshots for as long as the document is open
 - Search Commands (⌘F): find every menu command and tool by name, as in Raycast or Obsidian, and run it with Return
 - Toggle Fullscreen (F): the canvas alone on black over the whole screen, with every panel put away; F or Esc brings them back
 - Rulers (⌘R), guides dragged from them, a layout grid with adjustable spacing and subdivisions, and Snap To for guides, grid, layers and document bounds
 - Choose Perspective in the Crop ratio menu and drag the four corners to straighten a document or photo taken at an angle
-- Crop with snapping, ratios including 3:4 and 9:16, and Option for symmetric cropping; with a selection, the crop starts at it
+- Crop with snapping, the common ratios or your own, a typed width and height, an output size the crop is resampled to, and Option for symmetric cropping; with a selection, the crop starts at it
+- Straighten in the Crop tool: drag along the horizon or a wall, or type an angle; the frame stays clear of empty corners, and every layer, mask and text turns whole, without losing detail
 - Canvas Size, Image Size and Trim
 - What an adjustment layer has a place for, such as Progressive Blur's line or a light, follows the picture through a crop, a new size, a turn or a flip
 - The tool bar moves into two columns when the window is too short for one
@@ -135,11 +137,13 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Sharp high-quality downsampling when zoomed out, and a pixel grid when zoomed in
 - Open (⌘O) takes projects and photos together, each in a tab of its own
 - Autosave: unsaved work is copied to a folder of its own every few minutes (Settings › General) and offered back after a crash; a project's own file changes only when you save
-- Import JPEG, PNG, HEIC, TIFF, WebP, SVG, PDF (every page its own layer, at 300 DPI or fitted to the canvas), animated GIF (one layer whose frames show in a strip under the canvas, to play, paint on, duplicate, delete and retime), camera RAW (with a develop step first) and Photoshop PSD and PSB (8-bit RGB; not CMYK). Each Photoshop artboard opens in a tab of its own; folders, masks, blend modes, layer effects (stroke, shadows, glows, color overlay and Fill), fill rectangles/ellipses, and simple horizontal text stay editable; other vectors and vertical text become pixels. A conversion report is shown before anything is applied.
+- Import JPEG, PNG, HEIC, TIFF, WebP, SVG, PDF (every page its own layer, at 300 DPI or fitted to the canvas), animated GIF (one layer whose frames show in a strip under the canvas, to play, paint on, duplicate, delete and retime), camera RAW (with a develop step first; several opened together can share one photo’s settings) and Photoshop PSD and PSB (8-bit RGB; not CMYK). Each Photoshop artboard opens in a tab of its own; folders, masks, blend modes, layer effects (stroke, shadows, glows, color overlay and Fill), fill rectangles/ellipses, and simple text stay editable, vertical text where Compositor draws it as the file shows it; other vectors and text become pixels. A conversion report is shown before anything is applied.
 - Large documents: the memory budget scales with your Mac, and a Photoshop file too big to open has its layers cropped to the canvas instead
 - A warning as soon as a project passes the megapixels it can hold, not when you save it
 - Export PNG (⇧⌘E) and Export As (⇧⌥⌘S, or ⇧⌥⌘W) for PNG, JPEG, WebP (lossy, or lossless at 100% quality), a one-page PDF at the print size or, with a GIF layer, an animated GIF, scaled if you like, with a live preview, JPEG quality and file size; Channel Pack in Export As packs layers into a PNG's red, green, blue and alpha for game textures, and RGB Split's Split to Layers turns a layer back into those four; right-click layers in the Layers panel to export each as its own PNG, trimmed to its pixels; Copy Merged
 - Export presets: tick several formats and sizes (long edge, short edge, percent, with a suffix) and write them all to a folder in one go; Export Again repeats that for the next photo without the dialog
+- A watermark on exports, text or a picture of your own: its size, opacity, one of nine positions and a margin, or tiled at an angle; it goes into the file only, and presets keep it
+- Limit a JPEG's or WebP's file size: the highest quality that fits is found, and the picture is made smaller too if you allow it
 - The camera, lens, exposure, date, author, copyright and keywords of an imported photo stay with the project and go into its JPEG, HEIC, TIFF, PNG and WebP exports; where it was taken only when you ask
 - Photoshop files keep Levels, Curves, Hue/Saturation, Exposure, Black & White, Color Balance, Invert and two-color Gradient Map layers editable, both ways, Curves with their ends moved in among them
 - Keep working while a project saves

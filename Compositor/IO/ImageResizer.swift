@@ -83,9 +83,15 @@ actor ImageResizer {
                 animations[layer.id] = resized
                 gif?.geometry = resized.geometry
             }
+            var adjustment = layer.adjustment?.moved(by: move, canvas: CGSize(width: old.width, height: old.height))
+            // A turned or mirrored warp is drawn again on an upright field, as its layer's box is now.
+            if let warp = adjustment?.liquifySettings, layer.transform.radians != 0 || layer.transform.flipX || layer.transform.flipY {
+                adjustment?.liquifySettings = warp.regridded(over: transform.size, from: warp.placement(layer.transform),
+                    back: { CGPoint(x: ($0.x + left) / sx, y: ($0.y + top) / sy) }, forward: { CGPoint(x: $0.x * sx - left, y: $0.y * sy - top) })
+            }
             manifest.layers.append(ProjectLayerRecord(id: layer.id, name: layer.name, isVisible: layer.isVisible,
                 transform: transform, imageFile: layer.imageFile, parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.maskFile, maskEnabled: layer.maskEnabled, maskSourceID: layer.maskSourceID,
-                adjustment: layer.adjustment?.moved(by: move, canvas: CGSize(width: old.width, height: old.height)),
+                adjustment: adjustment,
                 maskPlacement: layer.maskPlacement.map { $0.placing($0.unitToDocument.concatenating(CGAffineTransform(scaleX: sx, y: sy))) },
                 maskLinked: layer.maskLinked, effects: layer.effects?.scaled(by: effectScale), gif: gif))
         }
@@ -176,6 +182,10 @@ extension EditorSession {
 
     func applyDocumentSize(_ snapshot: ProjectSnapshot, actionName: String, keepingZoom: Bool = false) {
         guard document?.id == snapshot.manifest.documentID else { return }
+        // The layers are built again from what a save would hold, which what an open effects panel is trying out isn't in.
+        finishEffectsEditing(commit: false)
+        // A crop frame left standing, and how far its picture is turned, were for the canvas as it was.
+        cancelCrop()
         beginEdit(actionName)
         let m = snapshot.manifest, place = document?.place.moved(by: snapshot.move)
         document = CanvasDocument(id: m.documentID, width: m.width, height: m.height,

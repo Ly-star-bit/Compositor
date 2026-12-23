@@ -284,6 +284,7 @@ extension EditorSession {
     func addEffect(_ kind: LayerEffectKind) {
         guard canEditEffects, let id = activeLayerID else { return }
         if effectsEditing == LayerEffectSelection(layerID: id, kind: kind) { return }
+        finishOpacityEdit()
         finishEffectsEditing(commit: false)
         let original = activeEffects
         var effects = original
@@ -337,19 +338,60 @@ extension EditorSession {
     func finishEffectsEditing(commit: Bool) {
         guard let editing = effectsEditing else { return }
         if let picker = colorPicker, case .effect = picker.target { closeColorPicker(commit: commit) }
-        if let original = effectsEditingOriginal,
-           let edited = document?.layers.first(where: { $0.id == editing.layerID })?.effects {
-            var before = edited
-            before.take(editing.kind, from: original)
-            showEffects(before, on: editing.layerID)
-            if commit {
-                setEffects(edited, on: editing.layerID,
-                           name: (original.contains(editing.kind) ? "Edit " : "Add ") + editing.kind.rawValue)
-            }
-        }
+        finishOpacityEdit()
+        let edited = holdsEffectsWork ? document?.layers.first { $0.id == editing.layerID }?.effects : nil
+        let isAdded = effectsEditingOriginal?.contains(editing.kind) != true
+        if edited != nil { document = settledDocument }
         effectsEditing = nil
         effectsEditingOriginal = nil
+        // Not by way of `setEffects`: a save asked for under the open panel has the project busy already.
+        if commit, let edited {
+            beginEdit((isAdded ? "Add " : "Edit ") + editing.kind.rawValue)
+            showEffects(edited, on: editing.layerID)
+            endEdit()
+        }
         if selectedEffect == nil { effectSelection = nil }
+    }
+
+    /// The document as it is but for what the open effects panel is trying out, which nothing keeps until its OK: what is
+    /// saved, copied, exported and recorded as steps.
+    var settledDocument: CanvasDocument? {
+        guard let editing = effectsEditing, let original = effectsEditingOriginal, var settled = document,
+              let index = settled.layers.firstIndex(where: { $0.id == editing.layerID }),
+              var effects = settled.layers[index].effects, effects.contains(editing.kind) else { return document }
+        effects.take(editing.kind, from: original)
+        settled.layers[index].effects = effects.isEmpty ? nil : effects
+        return settled
+    }
+
+    /// Whether the effects panel is open with changes not OK'd yet: unsaved work, though no step has been recorded.
+    var holdsEffectsWork: Bool {
+        guard let editing = effectsEditing else { return false }
+        func effects(_ document: CanvasDocument?) -> LayerEffects? { document?.layers.first { $0.id == editing.layerID }?.effects }
+        return effects(document) != effects(settledDocument)
+    }
+
+    /// Puts another state of the document in place, an undo's for one. What an open effects panel is trying out stays
+    /// shown, over the effects its layer has there; without the layer, or the effect, the panel closes.
+    func replaceDocument(with next: CanvasDocument?) {
+        let tried = holdsEffectsWork ? document?.layers.first { $0.id == effectsEditing?.layerID }?.effects : nil
+        document = next
+        guard let editing = effectsEditing else { return }
+        let layer = next?.layers.first { $0.id == editing.layerID && !$0.isGroup && $0.asset != nil }
+        guard let layer, tried != nil || layer.effects?.contains(editing.kind) == true else { closeEffectsPanel(); return }
+        let original = layer.effects ?? LayerEffects()
+        effectsEditingOriginal = original
+        guard let tried else { return }
+        var effects = original
+        effects.take(editing.kind, from: tried)
+        showEffects(effects, on: layer.id)
+    }
+
+    /// Closes the panel as it is, its layer or effect being gone or replaced.
+    func closeEffectsPanel() {
+        if let picker = colorPicker, case .effect = picker.target { closeColorPicker(commit: false) }
+        effectsEditing = nil
+        effectsEditingOriginal = nil
     }
 
     /// Puts effects on a layer without recording a step: the panel's changes while it is open (see

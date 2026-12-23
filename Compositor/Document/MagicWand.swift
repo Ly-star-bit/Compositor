@@ -51,8 +51,8 @@ nonisolated enum MagicWand {
         return try outline(of: selected, width: width, height: height)
     }
 
-    /// Outline of a mask's nonzero pixels along exact pixel edges (winding rule); nil when empty.
-    static func outline(of mask: [UInt8], width: Int, height: Int) throws -> CGPath? {
+    /// Outline of a mask's nonzero pixels along exact pixel edges (winding rule), the mask's corner at `origin`; nil when empty.
+    static func outline(of mask: [UInt8], width: Int, height: Int, at origin: CGPoint = .zero) throws -> CGPath? {
         guard width > 0, height > 0, mask.count == width * height else { return nil }
         var points: UnsafeMutablePointer<Int32>?, loops: UnsafeMutablePointer<Int32>?
         var pointCount = 0, loopCount = 0
@@ -70,7 +70,7 @@ nonisolated enum MagicWand {
             let length = Int(loops[loop])
             corners.removeAll(keepingCapacity: true)
             for corner in index..<(index + length) {
-                corners.append(CGPoint(x: CGFloat(points[corner * 2]), y: CGFloat(points[corner * 2 + 1])))
+                corners.append(CGPoint(x: origin.x + CGFloat(points[corner * 2]), y: origin.y + CGFloat(points[corner * 2 + 1])))
             }
             path.addLines(between: corners)
             path.closeSubpath()

@@ -89,7 +89,8 @@ extension PSDDocument {
             return nil
         }
         return boards.compactMap { artboard in
-            guard let rect = artboard.artboard?.integral else { return nil }
+            guard let rect = artboard.artboard?.integral,
+                  rect.width <= DocumentLimits.maxSideExtent, rect.height <= DocumentLimits.maxSideExtent else { return nil }
             let width = Int(rect.width), height = Int(rect.height)
             guard (1...DocumentLimits.maxSide).contains(width), (1...DocumentLimits.maxSide).contains(height),
                   width * height <= DocumentLimits.maxSurfacePixels else { return nil }

@@ -9,6 +9,7 @@ nonisolated enum DefaultName {
     static func folder(_ number: Int) -> String { String(localized: "Folder \(String(number))") }
     static func shape(_ kind: ShapeKind, _ number: Int) -> String { "\(kind.rawValue.localized) \(number)" }
     static func page(_ number: Int) -> String { String(localized: "Page \(String(number))") }
+    static func snapshot(_ number: Int) -> String { String(localized: "Snapshot \(String(number))") }
     static func copy(of name: String) -> String { String(localized: "\(name) copy") }
 
     /// The first of the numbered names no layer has.

@@ -36,11 +36,14 @@ nonisolated struct CanvasMove {
         scale = 1
     }
 
-    fileprivate init(_ map: simd_double3x3, middle: CGPoint? = nil) {
+    fileprivate init(_ map: simd_double3x3, middle: CGPoint? = nil, scale: Double = 1) {
         self.map = map
         self.middle = middle
-        scale = 1
+        self.scale = scale
     }
+
+    /// This change and then `next`, as one: Crop's to an output size.
+    func then(_ next: CanvasMove) -> CanvasMove { CanvasMove(next.map * map, middle: middle, scale: scale * next.scale) }
 
     private func projected(_ point: CGPoint) -> SIMD3<Double> { map * SIMD3(Double(point.x), Double(point.y), 1) }
 
@@ -113,14 +116,18 @@ nonisolated struct CanvasPlace: Equatable, Sendable {
 nonisolated extension CanvasMove {
     static let none = CanvasMove(CGAffineTransform.identity)
 
-    /// The change, when it takes upright rectangles to upright rectangles, as all but Perspective Crop do; otherwise nil.
-    var rectangular: CGAffineTransform? {
+    /// The change without a perspective, as all but Perspective Crop's are; otherwise nil.
+    var affine: CGAffineTransform? {
         let m = map * (1 / map[2][2])
         // What inverting left of a whole number, which would blur a layer lying on whole pixels.
         func clean(_ value: Double) -> CGFloat { abs(value - value.rounded()) < 1e-6 ? value.rounded() : value }
         let transform = CGAffineTransform(a: clean(m[0][0]), b: clean(m[0][1]), c: clean(m[1][0]), d: clean(m[1][1]), tx: clean(m[2][0]), ty: clean(m[2][1]))
-        // No perspective over any canvas, and each axis along one.
-        guard abs(m[0][2]) < 1e-12, abs(m[1][2]) < 1e-12, transform.a == 0 && transform.d == 0 || transform.b == 0 && transform.c == 0 else { return nil }
+        return abs(m[0][2]) < 1e-12 && abs(m[1][2]) < 1e-12 ? transform : nil
+    }
+    /// The change, when it takes upright rectangles to upright rectangles, as all but Perspective Crop and a straightened
+    /// Crop do; otherwise nil.
+    var rectangular: CGAffineTransform? {
+        guard let transform = affine, transform.a == 0 && transform.d == 0 || transform.b == 0 && transform.c == 0 else { return nil }
         return transform
     }
 }
@@ -133,7 +140,7 @@ nonisolated extension LayerAdjustment {
     func moved(by move: CanvasMove, canvas: CGSize) -> LayerAdjustment {
         var result = self
         func scaled(_ size: inout Double) { size *= move.scale }
-        result.cameraRawMask = cameraRawMask?.moved(by: move)
+        result.cameraRawMask = cameraRawMask?.moved(by: move, turns: true)
         switch kind {
         case .gaussianBlur where move.scale != 1:
             result.gaussianRadius = min(250, max(0.1, gaussianRadius * move.scale))

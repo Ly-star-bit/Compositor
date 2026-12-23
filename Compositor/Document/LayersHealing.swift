@@ -184,3 +184,47 @@ nonisolated private extension AdjustmentKind {
     /// way, may be a level off.
     var comesOutAlikeInParts: Bool { isPerPixel || self == .grain || self == .addNoise }
 }
+
+/// Spot Healing's work on the pixels of the layer painted alone.
+nonisolated struct LayerHealing: @unchecked Sendable {
+    let raster: RasterSnapshot?
+    let source: CGImage?
+    /// In the stroke's grid: where the layer's pixels lie, what the stroke covers, and that with room for the patch search.
+    let sourceRect: CGRect
+    let painted: CGRect
+    let region: CGRect
+    let coverage: [BrushPatch]
+    let mode: SpotHealingMode
+    let opacity: CGFloat
+    let seed = UInt32.random(in: .min ... .max)
+
+    /// The painted area rebuilt from nearby texture (`HealPixels.c`), with the rest of `region` as it was. Nil when the layer
+    /// is empty under the stroke and healing left it so.
+    func patch() throws -> CGImage? {
+        let width = Int(region.width), height = Int(region.height)
+        let pixels = try BrushRaster.context(width: width, height: height, mask: false)
+        let placed = sourceRect.offsetBy(dx: -region.minX, dy: -region.minY)
+        if let raster { raster.draw(in: placed, context: pixels) }
+        else if let source { BrushRaster.draw(source, in: placed, mask: false, context: pixels) }
+        let painting = try BrushRaster.context(width: width, height: height, mask: true)
+        for tile in coverage { BrushRaster.draw(tile.image, in: tile.rect.offsetBy(dx: -region.minX, dy: -region.minY), mask: true, context: painting) }
+        try Task.checkCancellation()
+        guard let rgba = pixels.data, let gray = painting.data else { throw ExportError.render }
+        // Whether any of the painted box shows.
+        func shows() -> Bool {
+            let box = painted.intersection(region)
+            guard !box.isEmpty else { return false }
+            var edges = [Int](repeating: 0, count: 4)
+            let start = Int(box.minY - region.minY) * pixels.bytesPerRow + Int(box.minX - region.minX) * 4
+            brush_alpha_bounds(rgba.assumingMemoryBound(to: UInt8.self) + start, Int(box.width), Int(box.height), pixels.bytesPerRow, &edges)
+            return edges[2] > edges[0]
+        }
+        let had = shows()
+        guard spot_heal(rgba.assumingMemoryBound(to: UInt8.self), gray.assumingMemoryBound(to: UInt8.self), width, height, pixels.bytesPerRow,
+                        Float(opacity), Int32(SpotHealingMode.allCases.firstIndex(of: mode) ?? 0), seed) == 0 else { throw ProjectError.tooLarge }
+        try Task.checkCancellation()
+        guard had || shows() else { return nil }
+        guard let healed = pixels.makeImage() else { throw ExportError.render }
+        return healed
+    }
+}

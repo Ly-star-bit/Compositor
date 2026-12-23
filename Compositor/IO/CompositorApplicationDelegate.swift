@@ -8,7 +8,7 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
     var showEditor: (() -> Void)?
     /// Whether the app is hosting its tests: XCTest's configuration is in the environment from launch, and XCTest itself
     /// is loaded. The UI tests, which drive the app from outside, pass -SUEnableAutomaticChecks NO instead.
-    static var runsTests: Bool {
+    nonisolated static var runsTests: Bool {
         let environment = ProcessInfo.processInfo.environment
         return environment["XCTestConfigurationFilePath"] != nil || environment["XCTestBundlePath"] != nil
             || NSClassFromString("XCTestCase") != nil

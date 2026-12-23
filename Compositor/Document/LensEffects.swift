@@ -27,6 +27,55 @@ nonisolated enum BokehShape: String, CaseIterable, Codable, Sendable {
     var index: UInt32 { UInt32(Self.allCases.firstIndex(of: self) ?? 0) }
 }
 
+/// The sizes Lens Effects lets the GPU work at. A streak is the picture squeezed along its line to a sliver, blurred and
+/// stretched back, and the openings before it reach over a share of the longer side: on a picture 2 pixels wide and 20,000
+/// tall that never came back, and took the whole Mac's display with it, where one of 12,000 took a moment. Metal's
+/// textures end between the two, at 16,384 pixels. So a longer picture has its light made from a smaller copy, and no
+/// streak is squeezed to next to nothing.
+nonisolated struct LensSize: Equatable, Sendable {
+    /// The longest side worked at, of a picture and of the whole one it's measured by.
+    static let longestSide: CGFloat = 12_000
+    /// The least a streak's picture is squeezed to, in pixels. Down to 1:4, no picture's streak gets there.
+    static let narrowest: CGFloat = 0.125
+    /// The widest opening along a line, in pixels.
+    static let widestOpening = 301
+
+    /// The copy's size, and how much smaller it is than the picture: 1 for the picture itself.
+    let width: Int
+    let height: Int
+    let scale: CGFloat
+
+    /// For a picture `size` large, its sizes proportions of `side`. `longest`: the longest side allowed, for the tests.
+    init(_ size: CGSize, side: CGFloat, longest: CGFloat = longestSide) {
+        // Starburst turns the picture, which is then as long as its diagonal: 16,000 pixels, with room for a thin blur.
+        let scale = min(1, longest / max(size.width, size.height, side, 1), longest * 4 / 3 / max(1, hypot(size.width, size.height)))
+        self.scale = scale
+        // Never thinner than a picture already 2 pixels wide.
+        func reduced(_ length: CGFloat) -> Int { scale < 1 ? max(2, Int((length * scale).rounded(.down))) : Int(length.rounded(.up)) }
+        width = reduced(size.width)
+        height = reduced(size.height)
+    }
+
+    /// `length` pixels in parts of at most `longest`.
+    static func parts(of length: Int, longest: CGFloat = longestSide) -> [Range<Int>] {
+        let count = max(1, Int((CGFloat(length) / longest).rounded(.up)))
+        return (0..<count).map { length * $0 / count..<length * ($0 + 1) / count }
+    }
+
+    /// How far to squeeze a picture `width` pixels wide for a streak `along` pixels long and `across` thick, and how much of
+    /// its light is left: a streak much longer than the picture is wide is even over it, and only fainter the longer it is.
+    static func squeeze(width: CGFloat, along: CGFloat, across: CGFloat) -> (by: CGFloat, strength: CGFloat) {
+        let wanted = max(1, along / across), most = max(1, width / narrowest)
+        return wanted <= most ? (wanted, 1) : (most, most / wanted)
+    }
+
+    /// An opening `length` pixels long as a whole, odd number of them.
+    static func opening(_ length: CGFloat) -> Int { max(3, Int(min(CGFloat(widestOpening), length)) | 1) }
+
+    /// How far around itself a light past Threshold 95 is gathered from, in pixels.
+    static func gather(side: CGFloat, density: Double) -> CGFloat { min(side, longestSide) * 0.03 * density }
+}
+
 nonisolated struct LensEffectSettings: Codable, Equatable, Sendable {
     static let starPointChoices = [4, 6, 8, 12, 14]
     static let bokehSizes: ClosedRange<Double> = 0.5...6
@@ -124,29 +173,69 @@ nonisolated struct LensEffectSettings: Codable, Equatable, Sendable {
     }
 
     /// The effect on `pixels`, an 8- or 16-bit layer's sRGB pixels. Sizes are proportions of the image, so a preview at
-    /// a smaller size looks as the result will.
-    func apply(to pixels: CGImage) throws -> CIImage {
-        try apply(to: CIImage(cgImage: pixels), side: CGFloat(max(pixels.width, pixels.height)))
+    /// a smaller size looks as the result will. `side` is the longer side of the whole picture `pixels` are of (see below),
+    /// and `render` draws an image that many pixels wide and tall.
+    /// A picture too big for the GPU to work on whole (`LensSize`) keeps its own pixels: only its light is made from a
+    /// smaller copy, and laid over them part by part. `longest`: how big that is, for the tests.
+    func apply(to pixels: CGImage, side: CGFloat, longest: CGFloat = LensSize.longestSide,
+               render: (CIImage, Int, Int) throws -> CGImage) throws -> CGImage {
+        let width = pixels.width, height = pixels.height
+        let size = LensSize(CGSize(width: width, height: height), side: side, longest: longest)
+        guard size.scale < 1 else { return try render(apply(to: CIImage(cgImage: pixels), side: side), width, height) }
+        let settings = normalized
+        // By Core Graphics: the picture itself never gets to Core Image.
+        let small = CIImage(cgImage: try LensOptics.reduced(pixels, width: size.width, height: size.height))
+        let made = try LensOptics.light(of: small.unpremultiplyingAlpha().settingAlphaOne(in: small.extent), settings, side: side * size.scale)
+        let light = CIImage(cgImage: try DeepLayer.render(made, width: size.width, height: size.height, hdr: true)).clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(width) / CGFloat(size.width), y: CGFloat(height) / CGFloat(size.height)))
+        var whole: CGContext?
+        for rows in LensSize.parts(of: height, longest: longest) {
+            for columns in LensSize.parts(of: width, longest: longest) {
+                try autoreleasepool {
+                    let rect = CGRect(x: columns.lowerBound, y: rows.lowerBound, width: columns.count, height: rows.count)
+                    guard let part = pixels.cropping(to: rect) else { throw ExportError.render }
+                    // Rows count down from the top; Core Image's y points up.
+                    let laid = LensOptics.laid(light.transformed(by: CGAffineTransform(translationX: -rect.minX, y: rect.maxY - CGFloat(height))),
+                                               over: CIImage(cgImage: part), settings)
+                    let drawn = try render(laid, columns.count, rows.count)
+                    let context = try whole ?? (drawn.bitsPerComponent == 16
+                        ? DeepLayer.context(width: width, height: height, hdr: DeepLayer.isHDR(drawn))
+                        : BrushRaster.context(width: width, height: height, mask: false))
+                    BrushRaster.draw(drawn, in: rect, mask: false, context: context)
+                    whole = context
+                }
+            }
+        }
+        guard let image = whole?.makeImage() else { throw ExportError.render }
+        return image
     }
 
     /// The effect on `original`, its sizes proportions of `side` pixels: the longer side of the whole picture, which an
     /// adjustment layer drawn a part at a time is only a piece of.
     func apply(to original: CIImage, side: CGFloat) throws -> CIImage {
+        return try apply(to: original, side: side, size: LensSize(original.extent.size, side: side))
+    }
+
+    /// `size`: how big a picture of `original` its light is made from.
+    func apply(to original: CIImage, side: CGFloat, size: LensSize) throws -> CIImage {
         let settings = normalized
         let extent = original.extent
+        guard !extent.isEmpty else { return original }
+        guard !extent.isInfinite else { throw ExportError.render }
         // The light arithmetic runs on opaque colors, and the layer's own transparency goes back on at the end: Core
         // Image's blends weigh light by its alpha, which a thin streak hardly has.
         let image = original.unpremultiplyingAlpha().settingAlphaOne(in: extent)
-        let result: CIImage
-        switch settings.effect {
-        case .anamorphicFlare: result = LensOptics.anamorphic(image, settings, side: side)
-        case .starburst: result = LensOptics.starburst(image, settings, side: side)
-        case .mist: result = LensOptics.mist(image, settings, side: side)
-        case .prism: result = LensOptics.prism(image, settings, side: side)
-        case .bokeh: result = try LensOptics.bokeh(image, settings, side: side)
+        guard size.scale == 1 else {
+            // The canvas zoomed far in: its light from a smaller copy, over what's there.
+            let shrink = CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
+                .concatenating(CGAffineTransform(scaleX: CGFloat(size.width) / extent.width, y: CGFloat(size.height) / extent.height))
+            let small = image.clampedToExtent().transformed(by: shrink).cropped(to: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+            let light = try LensOptics.light(of: small, settings, side: side * size.scale).cropped(to: small.extent).clampedToExtent()
+            return LensOptics.laid(light.transformed(by: shrink.inverted()), over: original, settings)
         }
-        return result.cropped(to: extent).applyingFilter("CIBlendWithAlphaMask", parameters: [
-            kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: original])
+        let result = settings.effect == .prism ? LensOptics.gamma(LensOptics.prism(image, settings, side: side, over: LensOptics.linear(image)))
+            : LensOptics.lit(try LensOptics.light(of: image, settings, side: side), over: image, settings)
+        return LensOptics.covered(result, by: original)
     }
 }
 
@@ -154,6 +243,51 @@ nonisolated struct LensEffectSettings: Codable, Equatable, Sendable {
 private nonisolated enum LensOptics {
     static func linear(_ image: CIImage) -> CIImage { image.applyingFilter("CISRGBToneCurveToLinear") }
     static func gamma(_ image: CIImage) -> CIImage { image.applyingFilter("CILinearToSRGBToneCurve") }
+
+    /// `pixels` drawn smaller, at their own depth.
+    static func reduced(_ pixels: CGImage, width: Int, height: Int) throws -> CGImage {
+        let context = pixels.bitsPerComponent == 16 ? try DeepLayer.context(width: width, height: height, hdr: DeepLayer.isHDR(pixels))
+            : try BrushRaster.context(width: width, height: height, mask: false)
+        context.interpolationQuality = .high
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        context.draw(pixels, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = context.makeImage() else { throw ExportError.render }
+        return image
+    }
+
+    /// The light an effect makes of `image`, linear: what `lit` lays over a picture, or for Bokeh all that shows.
+    static func light(of image: CIImage, _ settings: LensEffectSettings, side: CGFloat) throws -> CIImage {
+        switch settings.effect {
+        case .anamorphicFlare: anamorphic(image, settings, side: side)
+        case .starburst: starburst(image, settings, side: side)
+        case .mist: mist(image, settings, side: side)
+        case .prism: prism(image, settings, side: side, over: CIImage(color: .black).cropped(to: image.extent))
+        case .bokeh: try bokeh(image, settings, side: side)
+        }
+    }
+
+    /// `image`, opaque, with an effect's `light` on it.
+    static func lit(_ light: CIImage, over image: CIImage, _ settings: LensEffectSettings) -> CIImage {
+        switch settings.effect {
+        case .anamorphicFlare, .starburst: gamma(add(light, to: linear(image)))
+        case .mist: gamma(add(light, to: scaled(linear(image), 1 - scatter(settings))))
+        case .prism: gamma(lighten(light, linear(image)))
+        case .bokeh: gamma(light)
+        }
+    }
+
+    /// `result` where `original` is, with its transparency.
+    static func covered(_ result: CIImage, by original: CIImage) -> CIImage {
+        result.cropped(to: original.extent).applyingFilter("CIBlendWithAlphaMask", parameters: [
+            kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: original])
+    }
+
+    /// `light` made from a smaller copy of `original`, on it.
+    static func laid(_ light: CIImage, over original: CIImage, _ settings: LensEffectSettings) -> CIImage {
+        let image = original.unpremultiplyingAlpha().settingAlphaOne(in: original.extent)
+        return covered(lit(light, over: image, settings), by: original)
+    }
 
     /// Red, green and blue scaled, alpha left as it is.
     static func scaled(_ image: CIImage, _ red: Double, _ green: Double, _ blue: Double) -> CIImage {
@@ -215,7 +349,7 @@ private nonisolated enum LensOptics {
             "inputPoint2": CIVector(x: cut, y: 0.5), "inputPoint3": CIVector(x: cut + soft, y: 1),
             "inputPoint4": CIVector(x: max(1, cut + soft * 2), y: 1)])
         // A light that qualifies keeps all of itself, not just its middle.
-        let whole = solid.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: side * 0.03 * density]).cropped(to: extent)
+        let whole = solid.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: LensSize.gather(side: side, density: density)]).cropped(to: extent)
         let mask = lit.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: whole])
         return linear(image).applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: CIImage(color: .black), kCIInputMaskImageKey: mask]).cropped(to: extent)
@@ -224,7 +358,7 @@ private nonisolated enum LensOptics {
     /// Only the lights shorter than `height` pixels: the light less its vertical opening, so a wide bright area drops
     /// out and a lamp or a glint stays.
     static func compact(_ light: CIImage, height: CGFloat) -> CIImage {
-        let size = max(3, Int(height) | 1)
+        let size = LensSize.opening(height)
         let opened = light.applyingFilter("CIMorphologyRectangleMinimum", parameters: ["inputWidth": 1, "inputHeight": size])
             .applyingFilter("CIMorphologyRectangleMaximum", parameters: ["inputWidth": 1, "inputHeight": size])
         return light.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey: light, kCIInputImageKey: opened])
@@ -235,18 +369,19 @@ private nonisolated enum LensOptics {
     /// `spread` first draws each light out along the line, which lifts a small light far more than a wide bright area.
     static func streak(_ image: CIImage, angle: CGFloat, along: CGFloat, across: CGFloat, spread: CGFloat = 0) -> CIImage {
         let across = max(0.5, across)
-        let squeeze = max(1, along / across)
         var turned = angle == 0 ? image : image.transformed(by: CGAffineTransform(rotationAngle: -angle))
         if spread >= 3 {
             turned = turned.applyingFilter("CIMorphologyRectangleMaximum", parameters: [
-                "inputWidth": min(301, Int(spread) | 1), "inputHeight": 1])
+                "inputWidth": LensSize.opening(spread), "inputHeight": 1])
         }
         let origin = turned.extent.origin
+        let (squeeze, strength) = LensSize.squeeze(width: turned.extent.width, along: along, across: across)
         let small = turned.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
             .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: 1, kCIInputAspectRatioKey: 1 / squeeze])
-        let back = small.applyingGaussianBlur(sigma: across)
+        var back = small.applyingGaussianBlur(sigma: across)
             .transformed(by: CGAffineTransform(scaleX: squeeze, y: 1))
             .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
+        if strength < 1 { back = scaled(back, strength) }
         return angle == 0 ? back : back.transformed(by: CGAffineTransform(rotationAngle: angle))
     }
 
@@ -287,8 +422,7 @@ private nonisolated enum LensOptics {
         let core = streak(sources, angle: 0, along: side * 0.015, across: thin * 3)
         let veil = sources.clampedToExtent().applyingGaussianBlur(sigma: side * 0.04).cropped(to: extent)
         flare = add(scaled(core, 1.2 * amount), to: flare)
-        flare = add(scaled(veil, 0.5 * amount * coat[0], 0.5 * amount * coat[1], 0.5 * amount), to: flare)
-        return gamma(add(flare, to: linear(image)))
+        return add(scaled(veil, 0.5 * amount * coat[0], 0.5 * amount * coat[1], 0.5 * amount), to: flare)
     }
 
     /// Thin spikes from each light, as an aperture's blades diffract it: fading quickly from the light, and a little
@@ -308,7 +442,7 @@ private nonisolated enum LensOptics {
                 // Each light drawn out along the spike first, so a small light spikes as a big one does.
                 let width = max(thin * 2, reach * fraction) * 0.8
                 let spread = width >= 3 ? turned.applyingFilter("CIMorphologyRectangleMaximum", parameters: [
-                    "inputWidth": min(301, Int(width) | 1), "inputHeight": 1]) : turned
+                    "inputWidth": LensSize.opening(width), "inputHeight": 1]) : turned
                 let gain = weight * settings.starAmount / 50
                 for (channel, stretch) in [(0, 1.0), (1, 0.9), (2, 0.8)] {
                     let along = max(thin * 2, reach * fraction * stretch)
@@ -318,7 +452,7 @@ private nonisolated enum LensOptics {
             }
             rays = add(spikes.transformed(by: CGAffineTransform(rotationAngle: theta)), to: rays)
         }
-        return gamma(add(rays, to: linear(image)))
+        return rays
     }
 
     /// A diffusion filter, as a black mist one: a share of every pixel's light scatters into a near halo and a wide
@@ -331,10 +465,12 @@ private nonisolated enum LensOptics {
         let near = light.clampedToExtent().applyingGaussianBlur(sigma: scale * 0.6).cropped(to: extent)
         let far = light.clampedToExtent().applyingGaussianBlur(sigma: scale * 4).cropped(to: extent)
         let glow = highlights(image, threshold: 0.75).clampedToExtent().applyingGaussianBlur(sigma: scale * 1.5).cropped(to: extent)
-        let strength = settings.mistStrength / 100, scatter = strength * 0.4
-        let scattered = add(scaled(glow, strength * 0.35), to: add(scaled(far, scatter * 0.4), to: scaled(near, scatter * 0.6)))
-        return gamma(add(scattered, to: scaled(light, 1 - scatter)))
+        let scatter = scatter(settings)
+        return add(scaled(glow, settings.mistStrength / 100 * 0.35), to: add(scaled(far, scatter * 0.4), to: scaled(near, scatter * 0.6)))
     }
+
+    /// The share of every pixel's light Mist scatters.
+    static func scatter(_ settings: LensEffectSettings) -> Double { settings.mistStrength / 100 * 0.4 }
 
     /// The blur of a lens focused elsewhere: every point spreads into a disc of the aperture's shape, not the soft
     /// smear of a Gaussian blur (see `MetalBokeh`). In a real photo a light is far brighter than white, so its disc
@@ -348,7 +484,7 @@ private nonisolated enum LensOptics {
         }
         // Even at its least, lights open into clear discs: Brightness says how much they glow, not whether.
         let lights = scaled(highlights(image, threshold: 0.8), 12 + settings.bokehBrightness * 0.7)
-        return gamma(add(softClip(try disc(lights), limit: 0.8), to: try disc(linear(image))))
+        return add(softClip(try disc(lights), limit: 0.8), to: try disc(linear(image)))
     }
 
     /// Light compressed smoothly toward `limit`: nearly unchanged when dim, never past it.
@@ -362,13 +498,14 @@ private nonisolated enum LensOptics {
     /// A prism held before the lens: copies of the picture stepped along a line, one way or both, each fainter than the
     /// last, with a color fringe from the glass as wide as Fringe asks. A copy shows where it's brighter than what's behind it, so lit
     /// shapes echo into the shadows and nothing darkens. Blur softens the copies, more the farther they're pushed.
-    static func prism(_ image: CIImage, _ settings: LensEffectSettings, side: CGFloat) -> CIImage {
+    /// `behind`: what the copies show over, in linear light.
+    static func prism(_ image: CIImage, _ settings: LensEffectSettings, side: CGFloat, over behind: CIImage) -> CIImage {
         let extent = image.extent
         let light = linear(image)
         let theta = settings.prismAngle * .pi / 180
         let direction = CGVector(dx: cos(theta), dy: sin(theta))
         let shift = side * settings.prismOffset / 100
-        var result = light
+        var result = behind
         // Farthest first, so each nearer copy shows over it.
         let sides: [CGFloat] = settings.prismBothWays ? [1, -1] : [1]
         for copy in stride(from: Int(settings.prismCopies), through: 1, by: -1) {
@@ -393,7 +530,7 @@ private nonisolated enum LensOptics {
             let fade = pow(0.78, Double(copy - 1)) * settings.prismAmount / 100
             result = lighten(scaled(ghost.cropped(to: extent), fade), result)
         }
-        return gamma(result)
+        return result
     }
 
     static func lighten(_ image: CIImage, _ background: CIImage) -> CIImage {

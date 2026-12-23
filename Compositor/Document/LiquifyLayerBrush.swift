@@ -43,6 +43,10 @@ extension EditorSession {
             brushError = String(localized: "Brushing a liquify layer needs the graphics processor, which isn’t available.")
             return
         }
+        guard MetalWarp.fits(width: document.width, height: document.height) else {
+            brushError = String(localized: "A liquify layer can be brushed on canvases up to \(DocumentLimits.maxTextureSide) pixels a side.")
+            return
+        }
         finishOpacityEdit()
         let size = document.size
         var settings = adjustment.liquifySettings ?? LiquifyLayerSettings(canvas: size)

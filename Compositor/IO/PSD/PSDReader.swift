@@ -149,8 +149,9 @@ nonisolated enum PSDReader {
         "LMsk", "Lr16", "Lr32", "Layr", "Mt16", "Mt32", "Mtrn", "Alph", "FMsk", "lnk2", "FEid", "FXid", "PxSD"
     ]
 
+    /// Up to a terabyte, so that every channel's length can be added up without running over.
     private static func checkedLength(_ value: UInt64) throws -> Int {
-        guard value <= UInt64(Int.max) else { throw ImageImportError.tooLarge }
+        guard value <= 1 << 40 else { throw ImageImportError.tooLarge }
         return Int(value)
     }
 

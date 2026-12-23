@@ -49,6 +49,8 @@ nonisolated struct ExportSize: Codable, Equatable, Sendable {
 nonisolated struct ExportSettings: Codable, Equatable, Sendable {
     var format = ExportFormat.jpeg
     var quality = JPEGOptions().quality
+    /// The size the file is to stay under. While it's on, the quality is what that takes.
+    var limit = ExportFileLimit()
     /// The color filling transparent areas, for the formats without them.
     var red: Double = 1
     var green: Double = 1
@@ -56,12 +58,14 @@ nonisolated struct ExportSettings: Codable, Equatable, Sendable {
     var size = ExportSize()
     /// Put after the document's name: "-web" makes "Portrait-web.jpeg".
     var suffix = ""
-    /// A PNG at 16 bits a channel, when the document has a 16-bit layer.
+    /// A PNG or TIFF at 16 bits a channel, when the document has a 16-bit layer.
     var sixteenBit = false
     /// In a printer's inks, through the profile View › CMYK › Profile is set to.
     var cmyk = false
     /// Where the photo was taken goes in the file with the rest of its camera data.
     var includesLocation = false
+    /// Drawn over the file, never in the document.
+    var watermark = ExportWatermark()
     var gif = GIFExportOptions()
     /// A Photoshop file gets the adjustment layers Photoshop has too. Without them its layers don't look as they do here.
     var keepsAdjustments = true
@@ -78,6 +82,7 @@ nonisolated struct ExportSettings: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         format = try values.decode(ExportFormat.self, forKey: .format)
         quality = min(1, max(0, try values.decodeIfPresent(Double.self, forKey: .quality) ?? JPEGOptions().quality))
+        limit = try values.decodeIfPresent(ExportFileLimit.self, forKey: .limit) ?? ExportFileLimit()
         red = try values.decodeIfPresent(Double.self, forKey: .red) ?? 1
         green = try values.decodeIfPresent(Double.self, forKey: .green) ?? 1
         blue = try values.decodeIfPresent(Double.self, forKey: .blue) ?? 1
@@ -86,6 +91,7 @@ nonisolated struct ExportSettings: Codable, Equatable, Sendable {
         sixteenBit = try values.decodeIfPresent(Bool.self, forKey: .sixteenBit) ?? false
         cmyk = try values.decodeIfPresent(Bool.self, forKey: .cmyk) ?? false
         includesLocation = try values.decodeIfPresent(Bool.self, forKey: .includesLocation) ?? false
+        watermark = try values.decodeIfPresent(ExportWatermark.self, forKey: .watermark) ?? ExportWatermark()
         gif = try values.decodeIfPresent(GIFExportOptions.self, forKey: .gif) ?? GIFExportOptions()
         keepsAdjustments = try values.decodeIfPresent(Bool.self, forKey: .keepsAdjustments) ?? true
     }
@@ -94,14 +100,20 @@ nonisolated struct ExportSettings: Codable, Equatable, Sendable {
         get { JPEGOptions(quality: quality, red: red, green: green, blue: blue) }
         set { quality = newValue.quality; red = newValue.red; green = newValue.green; blue = newValue.blue }
     }
+    /// Whether the file is to have 16 bits a channel: `sixteenBit`, where the format takes it. A printer's inks have 8.
+    var writesSixteenBits: Bool { sixteenBit && format.takesSixteenBits && !(cmyk && format.takesCMYK) }
+    /// The quality is found rather than chosen.
+    var isLimited: Bool { limit.isOn && format.takesLimit }
     /// Whether the file these make is the one `other` make: what the format takes no notice of doesn't count.
     func makesSameFile(as other: Self) -> Bool { meaningful == other.meaningful }
     private var meaningful: Self {
         var result = self
-        if format != .png { result.sixteenBit = false }
+        result.sixteenBit = writesSixteenBits
         if !format.takesCMYK { result.cmyk = false }
-        if !format.hasQuality { result.quality = 1 }
+        if !format.hasQuality || isLimited { result.quality = 1 }
+        if !isLimited { result.limit = ExportFileLimit() }
         if !format.holdsPhotoMetadata { result.includesLocation = false }
+        if !format.takesWatermark || !watermark.isShown { result.watermark = ExportWatermark() }
         if format != .gif { result.gif = GIFExportOptions() }
         if !(format == .jpeg || format == .pdf || result.cmyk) { result.options = JPEGOptions(quality: result.quality) }
         if format != .psd { result.keepsAdjustments = true }
@@ -112,11 +124,12 @@ nonisolated struct ExportSettings: Codable, Equatable, Sendable {
 
     /// In a few words, for a preset's caption: "JPEG 85% · Long Edge 2048 px", and under it the suffix.
     var summary: String {
-        var parts = [format.hasQuality ? "\(format.title) \(Int((quality * 100).rounded()))%" : format.title]
-        if sixteenBit && format == .png { parts[0] += " · " + String(localized: "16-bit") }
+        var parts = [isLimited ? "\(format.title) ≤ \(limit.title)" : format.hasQuality ? "\(format.title) \(Int((quality * 100).rounded()))%" : format.title]
+        if writesSixteenBits { parts[0] += " · " + String(localized: "16-bit") }
         if cmyk && format.takesCMYK { parts[0] += " · CMYK" }
         if format != .psd { parts.append(size.summary) } else if !keepsAdjustments { parts.append(String(localized: "Without adjustment layers")) }
         if includesLocation && format.holdsPhotoMetadata { parts.append(String(localized: "Location")) }
+        if format.takesWatermark && watermark.isShown { parts.append(String(localized: "Watermark")) }
         return parts.joined(separator: " · ") + (suffix.isEmpty ? "" : "\n…" + suffix)
     }
 }
@@ -281,9 +294,12 @@ nonisolated extension ExportFormat {
     /// The formats a preset can be made of: any document can be written in them.
     var suitsPreset: Bool { Self.flat.contains(self) || self == .psd }
     var hasQuality: Bool { self == .jpeg || self == .webp || self == .heic }
+    /// The formats that can be kept under a size.
+    var takesLimit: Bool { self == .jpeg || self == .webp }
     /// The formats with a place for the photo's camera data.
     var holdsPhotoMetadata: Bool { hasQuality || self == .png || self == .tiff }
     /// The formats that can be written in a printer's inks.
+    var takesSixteenBits: Bool { self == .png || self == .tiff }
     var takesCMYK: Bool { self == .jpeg || self == .tiff || self == .pdf }
     var fileExtension: String { type.preferredFilenameExtension ?? rawValue.lowercased() }
 }

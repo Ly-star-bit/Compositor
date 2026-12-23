@@ -17,13 +17,14 @@ extension UTType {
 
 nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write when they need it: 25 brought Color Lookup layers and Bloom / Glow's threshold,
-    /// 26 Liquify layers, and 28 Camera Raw layers and curves whose ends are moved in (27 is the GIF branch's own). A project
-    /// is saved at the earliest version that has what it holds (24 when none of those), which builds from before the later
-    /// ones open.
-    static let current = 28
+    /// 26 Liquify layers, 28 Camera Raw layers and curves whose ends are moved in (27 is the GIF branch's own), and 29
+    /// vertical text. A project is saved at the earliest version that has what it holds (24 when none of those), which
+    /// builds from before the later ones open.
+    static let current = 29
     static let beforeVersion25 = 24
     static let beforeVersion26 = 25
     static let beforeVersion28 = 26
+    static let beforeVersion29 = 28
     /// Every version `load` accepts: each one a release has written (1 through `current`), 27 from the GIF branch's own
     /// builds among them. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -231,8 +232,10 @@ actor ProjectStore {
             }
         }
         let needsVersion28 = manifest.layers.contains { $0.adjustment?.needsVersion28 == true }
-        if manifest.version == ProjectManifest.current, !needsVersion28 {
-            manifest.version = needsVersion26 ? ProjectManifest.beforeVersion28
+        let needsVersion29 = manifest.layers.contains { $0.text?.isVertical == true }
+        if manifest.version == ProjectManifest.current, !needsVersion29 {
+            manifest.version = needsVersion28 ? ProjectManifest.beforeVersion29
+                : needsVersion26 ? ProjectManifest.beforeVersion28
                 : needsVersion25 ? ProjectManifest.beforeVersion26 : ProjectManifest.beforeVersion25
         }
         try validate(manifest)
@@ -313,22 +316,27 @@ actor ProjectStore {
         let isMask: Bool
         var pixels: Int { asset.image.width * asset.image.height }
 
-        /// `keepsRaster` false draws a painted layer's pieces together for this file only. Reading its `image` leaves the
-        /// whole grid in memory for as long as the layer lives, and the undo history is charged for it.
-        func encoded(keepsRaster: Bool = true) throws -> Data {
-            let data = NSMutableData()
-            // An HDR layer saves as OpenEXR, which keeps light brighter than white (`ImportedImage.file(for:)`).
-            let type = !isMask && name.hasSuffix(".exr") ? UTType.openEXR : .png
-            guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
-                throw ProjectError.encode
-            }
+        func encoded() throws -> Data {
             // A 16-bit or HDR layer saves its full pixels; `image` is only their dithered copy.
             var image = isMask ? asset.image : try DeepLayer.flattened(asset) ?? asset.image
-            if !keepsRaster, image === asset.image, let raster = asset.raster, !raster.hasMaterializedPixels {
+            // A painted layer's pieces are drawn together for this file only: reading its `image` would leave the whole grid
+            // in memory for as long as it's the document's.
+            if image === asset.image, let raster = asset.raster, !raster.hasMaterializedPixels {
                 let drawn = try BrushRaster.context(width: raster.width, height: raster.height, mask: raster.isMask)
                 raster.draw(in: CGRect(x: 0, y: 0, width: raster.width, height: raster.height), context: drawn)
                 guard let whole = drawn.makeImage() else { throw ProjectError.encode }
                 image = whole
+            }
+            // An HDR layer saves as OpenEXR, which keeps light brighter than white (`ImportedImage.file(for:)`).
+            let type = !isMask && name.hasSuffix(".exr") ? UTType.openEXR : .png
+            // A small one is quick either way.
+            if type == .png, pixels >= 1 << 20, let file = LayerPNG.encode(image) {
+                guard file.count <= 512 * 1024 * 1024 else { throw ProjectError.tooLarge }
+                return file
+            }
+            let data = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
+                throw ProjectError.encode
             }
             CGImageDestinationAddImage(destination, image, nil)
             guard CGImageDestinationFinalize(destination) else { throw ProjectError.encode }
@@ -623,8 +631,9 @@ actor ProjectStore {
                       (0...1).contains(red), (0...1).contains(green), (0...1).contains(blue) else { throw ProjectError.invalid }
             }
             if let text = layer.text {
-                // Per-letter colors arrived in version 10, per-letter faces in version 11.
+                // Per-letter colors arrived in version 10, per-letter faces in version 11, vertical text in version 29.
                 guard text.isValid,
+                      !text.isVertical || manifest.version >= 29,
                       text.colorRuns == nil || manifest.version >= 10,
                       text.fontRuns == nil || manifest.version >= 11,
                       layer.imageFile != nil, layer.isGroup != true, layer.adjustment == nil else { throw ProjectError.invalid }

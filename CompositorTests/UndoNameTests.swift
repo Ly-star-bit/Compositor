@@ -16,7 +16,7 @@ struct UndoNameTests {
         #""New \(kind.rawValue) Adjustment""#: AdjustmentKind.allCases.map { "New \($0.rawValue) Adjustment" },
         #""Edit \(original.kind.rawValue) Adjustment""#: AdjustmentKind.allCases.map { "Edit \($0.rawValue) Adjustment" },
         #""Edit \(old.kind.rawValue) Adjustment""#: AdjustmentKind.allCases.map { "Edit \($0.rawValue) Adjustment" },
-        #"(original.contains(editing.kind) ? "Edit " : "Add ") + editing.kind.rawValue"#:
+        #"(isAdded ? "Add " : "Edit ") + editing.kind.rawValue"#:
             LayerEffectKind.allCases.flatMap { ["Edit " + $0.rawValue, "Add " + $0.rawValue] },
         #""Copy " + kind.rawValue"#: LayerEffectKind.allCases.map { "Copy " + $0.rawValue },
         #"(enabled ? "Hide " : "Show ") + kind.rawValue"#: LayerEffectKind.allCases.flatMap { ["Hide " + $0.rawValue, "Show " + $0.rawValue] },

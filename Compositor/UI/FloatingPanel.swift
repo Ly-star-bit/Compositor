@@ -10,6 +10,8 @@ enum FloatingPanelPlacement: Sendable {
     /// Straddling the canvas's right edge, where the layers panel begins, centered on the canvas top to bottom, or the
     /// last position the user left the panel.
     case automatic
+    /// The same, but clear of the panels up already: two that were left open come back together, and neither covers the other.
+    case besideOthers
     /// Full height of the main document window, flush against its right edge.
     case dockedToMainWindowRight
 }
@@ -86,8 +88,11 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
                                                           y: saved.corner.y - size.height, width: size.width, height: size.height)))
             } else if let canvas = documentWindow().flatMap(Self.canvasRect) {
                 let size = panel.frame.size
-                panel.setFrameOrigin(Self.onScreen(NSRect(x: canvas.maxX - size.width / 2, y: canvas.midY - size.height / 2,
-                                                          width: size.width, height: size.height)))
+                var frame = NSRect(x: canvas.maxX - size.width / 2, y: canvas.midY - size.height / 2, width: size.width, height: size.height)
+                if placement == .besideOthers {
+                    frame = Self.beside(NSApp.windows.filter { $0 !== panel && $0.isVisible && $0 is NSPanel }.map(\.frame), frame)
+                }
+                panel.setFrameOrigin(Self.onScreen(frame))
             } else {
                 panel.center()
             }
@@ -136,6 +141,13 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         guard let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return frame.origin }
         return NSPoint(x: min(max(frame.minX, visible.minX), visible.maxX - frame.width),
                        y: min(max(frame.minY, visible.minY), visible.maxY - frame.height))
+    }
+
+    /// `frame` moved left past every one of `others` it would lie on.
+    static func beside(_ others: [NSRect], _ frame: NSRect) -> NSRect {
+        var frame = frame
+        for other in others.sorted(by: { $0.minX > $1.minX }) where other.intersects(frame) { frame.origin.x = other.minX - frame.width - 12 }
+        return frame
     }
 
     /// Screen-space frame of the editor's canvas area, falling back to the window's.

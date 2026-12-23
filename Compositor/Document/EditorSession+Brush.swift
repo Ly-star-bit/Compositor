@@ -32,6 +32,11 @@ extension EditorSession {
         }
         return nil
     }
+    /// A press that lays no paint says why: the target, in the alert, or the panel that is open, in the status bar.
+    func refusePaint() {
+        brushError = paintRefusal
+        if brushError == nil { sayPanelIsOpen() }
+    }
     /// Tiled raster edit of the active layer's pixels or mask, within the shared pixel budgets.
     func makeRasterEdit(for layer: ImageLayer, settings: BrushSettings = BrushSettings(), growsMask: Bool = false,
                         useGPU: Bool = true) throws -> BrushStroke {
@@ -65,7 +70,7 @@ extension EditorSession {
         // Spot Healing and Clone Stamp rework image pixels; they have nothing to do on a mask.
         if tool == .blur, blurMode != .blur { beginWarp(at: point, pressure: pressure); return }
         guard tool == .brush || tool == .blur || (tool.isBrushTool && !isMaskSelected) else { return }
-        guard canPaint || canQueueHealing, let layer = activeLayer, let document else { brushError = paintRefusal; return }
+        guard canPaint || canQueueHealing, let layer = activeLayer, let document else { refusePaint(); return }
         var sourceOffset: CGSize?
         if tool == .cloneStamp {
             guard let offset = cloneStrokeOffset(at: point) else {
@@ -273,8 +278,7 @@ extension EditorSession {
             try recovering(again: true) { try $0.flush() }
             // Painting may have started the stroke again, on the layer at its displayed size or on the CPU.
             guard let stroke = brushStroke else { return true }
-            if stroke.settings.healing, stroke.settings.healsFromAllLayers || healing != nil { try heal(stroke, input: brushInput); return true }
-            if stroke.settings.healing { try stroke.heal() }
+            if stroke.settings.healing { try heal(stroke, input: brushInput); return true }
             if !stroke.patches.isEmpty { try commitPaintSnapshot(stroke) }
         } catch { brushError = error.localizedDescription }
         return true

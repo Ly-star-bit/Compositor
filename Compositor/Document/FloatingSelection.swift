@@ -55,7 +55,7 @@ extension EditorSession {
             }
             lifted = pixels
         } catch { brushError = error.localizedDescription; return }
-        let before = document, beforeActive = activeLayerID
+        let before = settledDocument ?? document, beforeActive = activeLayerID
         // Outer edit: closed by commitTransform (merge) or cancelTransform (restore).
         beginEdit("Transform Selection")
         await clearSelectedPixels()
@@ -63,7 +63,7 @@ extension EditorSession {
             ? try? DeepLayer.asset(lifted.image, name: "Floating Selection")
             : (try? PixelInvert.thumbnail(of: lifted.image)).map { ImportedImage(image: lifted.image, thumbnail: $0, name: "Floating Selection") }
         guard let index = self.document?.layers.firstIndex(where: { $0.id == source.id }), let asset else {
-            self.document = before
+            replaceDocument(with: before)
             endEdit()
             return
         }
@@ -142,14 +142,14 @@ extension EditorSession {
             document?.selection = moved
             activeLayerID = source.id
         } catch {
-            document = floating.before
+            replaceDocument(with: floating.before)
             activeLayerID = floating.beforeActive
             brushError = error.localizedDescription
         }
     }
 
     func cancelFloatingTransform(_ floating: FloatingTransform) {
-        document = floating.before
+        replaceDocument(with: floating.before)
         activeLayerID = floating.beforeActive
         endEdit()
     }

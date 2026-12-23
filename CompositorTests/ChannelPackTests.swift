@@ -104,4 +104,55 @@ struct ChannelPackTests {
         session.undo()
         #expect(session.document?.layers.map(\.name) == ["Texture"])
     }
+
+    /// Layers clipped to the one split go into its folder with it, clipped to the channel on top, so they still show
+    /// only over it. Left clipped to a layer that was gone, they made a project no longer saved or exported.
+    @Test func whatIsClippedToASplitLayerFollowsIt() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 40, height: 20)
+        session.addPixelLayer(try solid(0.2, width: 40, height: 20), at: .zero, name: "Backdrop", editName: "Add")
+        let backdrop = try #require(session.activeLayerID)
+        session.addPixelLayer(try solid(0.6, width: 20, height: 20), at: .zero, name: "Photo", editName: "Add")
+        let photo = try #require(session.activeLayerID)
+        session.addPixelLayer(try solid(1, width: 40, height: 10), at: .zero, name: "Paint", editName: "Add")
+        let paint = try #require(session.activeLayerID)
+        session.toggleClippingMask(paint)
+        session.addAdjustment(.invert, opensEditor: false)
+        let invert = try #require(session.activeLayerID)
+        session.toggleClippingMask(invert)
+        session.addPixelLayer(try solid(0, width: 4, height: 4), at: CGPoint(x: 36, y: 16), name: "Mark", editName: "Add")
+        let before = try #require(session.document?.layers)
+        #expect(before.filter { $0.maskSourceID == photo }.map(\.id) == [paint, invert])
+
+        session.selectLayer(photo)
+        session.splitChannels()
+        let layers = try #require(session.document?.layers)
+        #expect(layers.map(\.name) == ["Backdrop", "Photo", "Alpha", "Blue", "Green", "Red", "Paint", before[3].name, "Mark"])
+        let red = layers[5]
+        #expect(session.activeLayerID == red.id)
+        #expect(layers[6...7].allSatisfy { $0.maskSourceID == red.id && $0.parentID == red.parentID } && layers[8].parentID == nil)
+        let snapshot = try #require(session.projectSnapshot())
+        let shown = try SnapshotCompositor.composite(snapshot)
+        let pixels = try #require(shown.dataProvider?.data as Data?)
+        func gray(_ x: Int, _ y: Int) -> Int { Int(pixels[y * shown.bytesPerRow + x * 4]) }
+        #expect(gray(5, 5) == 0 && abs(gray(5, 15) - 102) <= 1, "the paint and the photo, inverted: \(gray(5, 5)), \(gray(5, 15))")
+        #expect(abs(gray(30, 5) - 51) <= 1, "the backdrop as it was: \(gray(30, 5))")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).comp")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await ProjectStore.shared.save(snapshot, to: url)
+        #expect(try await ProjectStore.shared.load(from: url).manifest.layers.count == 9)
+        session.undo()
+        #expect(session.document?.layers == before)
+
+        // Split while it is itself clipped, it breaks that stack: what's above it is released, as when a folder is moved there.
+        session.selectLayer(photo)
+        session.toggleClippingMask(paint)
+        session.toggleClippingMask(photo)
+        session.toggleClippingMask(paint)
+        #expect(session.document?.layers.first { $0.id == paint }?.maskSourceID == backdrop)
+        session.selectLayer(photo)
+        session.splitChannels()
+        #expect(session.document?.layers.allSatisfy { $0.maskSourceID == nil } == true)
+        #expect(throws: Never.self) { try LiveMaskGraph.validate(session.document?.layers.map(\.hierarchyRecord) ?? []) }
+    }
 }

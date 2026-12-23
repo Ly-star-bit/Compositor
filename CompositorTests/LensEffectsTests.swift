@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Testing
 @testable import Compositor
 
@@ -170,6 +171,113 @@ struct LensEffectsTests {
             #expect(settings.isIdentity == (effect != .bokeh), "Bokeh is always a full lens blur")
             settings.flareAmount = 50; settings.starAmount = 50; settings.mistStrength = 50; settings.prismAmount = 50
             #expect(!settings.isIdentity)
+        }
+    }
+
+    /// Sizes only, worked out and never drawn: a 2 × 20,000 px picture's streaks once jammed the GPU for the whole Mac.
+    @Test func bigPicturesAreWorkedOnSmaller() {
+        for (width, height) in [(1080, 20_000), (1290, 28_000), (2, 30_000), (1, 20_000), (30_000, 30), (30_000, 6_600), (14_204, 10_652), (12_000, 12_000)] {
+            let picture = CGSize(width: width, height: height), size = LensSize(picture, side: CGFloat(max(width, height)))
+            #expect(size.scale < 1 && max(size.width, size.height) <= 12_000 && min(size.width, size.height) >= 2, "\(width) × \(height): \(size)")
+            #expect(hypot(Double(size.width), Double(size.height)) <= 16_000, "turned, too: \(size)")
+            #expect(CGFloat(max(width, height)) * size.scale <= LensSize.longestSide)
+            // The copy keeps the picture's proportions, but for one too thin to.
+            if min(width, height) > 100 {
+                #expect(abs(Double(size.width) / Double(size.height) * Double(height) / Double(width) - 1) < 0.01, "\(width) × \(height): \(size)")
+            }
+            for length in [width, height] {
+                let parts = LensSize.parts(of: length)
+                #expect(parts.allSatisfy { $0.count <= 12_000 } && parts.map(\.count).reduce(0, +) == length, "\(parts)")
+                #expect(parts.first?.lowerBound == 0 && zip(parts, parts.dropFirst()).allSatisfy { $0.upperBound == $1.lowerBound })
+            }
+        }
+        // A part of a big document, or the canvas zoomed far in: small itself, its sizes a big picture's.
+        let part = LensSize(CGSize(width: 1600, height: 900), side: 64_000)
+        #expect(part.scale == 0.1875 && part.width == 300 && part.height == 168)
+    }
+
+    @Test func ordinaryPicturesAreWorkedOnAsTheyAre() {
+        for (width, height) in [(6000, 4000), (4000, 6000), (8256, 5504), (11_648, 8736), (1080, 2400), (1290, 11_000), (300, 200), (12_000, 3000), (2, 12_000), (1, 1)] {
+            let size = LensSize(CGSize(width: width, height: height), side: CGFloat(max(width, height)))
+            #expect(size == LensSize(CGSize(width: width, height: height), side: 1) && size.scale == 1 && size.width == width && size.height == height)
+        }
+        // Nor does any streak of theirs, however long, meet the least width: from square to 1:4, at any size.
+        for side in stride(from: CGFloat(16), through: 12_000, by: 61) {
+            for proportion in [CGFloat(0.25), 0.45, 0.6667, 1] {
+                for (along, across) in [(side, side * 0.0008), (side * 0.4, side * 0.0006)] {
+                    let across = max(0.5, across), squeeze = LensSize.squeeze(width: side * proportion, along: along, across: across)
+                    #expect(squeeze.by == max(1, along / across) && squeeze.strength == 1, "\(side) at \(proportion): \(squeeze)")
+                }
+            }
+        }
+    }
+
+    @Test func noStreakIsSqueezedToNothing() {
+        for width in [CGFloat(1), 2, 30, 648] {
+            for side in [CGFloat(3000), 12_000] {
+                let along = side * 0.6, across = side * 0.0008
+                let (by, strength) = LensSize.squeeze(width: width, along: along, across: across)
+                #expect(by >= 1 && width / by >= min(width, 0.125), "\(width) wide: \(by)")
+                // As much light on the picture as the whole streak would leave there.
+                #expect(abs(by * across / along - strength) < 1e-9 && strength <= 1)
+            }
+        }
+        // No opening reaches farther than on the longest side worked at.
+        #expect(LensSize.opening(0) == 3 && LensSize.opening(144) == 145 && LensSize.opening(1_000_000) == 301)
+        #expect(LensSize.gather(side: 12_000, density: 1) == 360 && LensSize.gather(side: 64_000, density: 1) == 360)
+        #expect(LensSize.gather(side: 4000, density: 0.5) == 60)
+    }
+
+    /// A big picture's way, on one small enough to draw both ways: the same light, and the picture's own pixels sharp.
+    @Test(arguments: LensEffect.allCases) func aBigPicturesLightIsTheSame(_ effect: LensEffect) throws {
+        var settings = LensEffectSettings()
+        settings.effect = effect
+        for deep in [false, true] {
+            // A hairline, which a smaller copy would smear, and clear on the right.
+            let context = try deep ? DeepLayer.context(width: width, height: height) : BrushRaster.context(width: width, height: height, mask: false)
+            BrushRaster.draw(try night(), in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
+            context.setFillColor(CGColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+            context.fill(CGRect(x: 60, y: 0, width: 1, height: height))
+            context.clear(CGRect(x: 380, y: 0, width: 20, height: height))
+            let picture = try #require(context.makeImage())
+            func draw(longest: CGFloat) throws -> CGImage {
+                try settings.apply(to: picture, side: CGFloat(width), longest: longest) {
+                    #expect(max($1, $2) <= Int(longest), "drawn a part at a time")
+                    return try deep ? DeepLayer.render($0, width: $1, height: $2) : PixelAdjust.render($0, width: $1, height: $2, isMask: false)
+                }
+            }
+            let whole = try draw(longest: 400), parts = try draw(longest: 210)
+            #expect(parts.width == width && parts.height == height && parts.bitsPerComponent == (deep ? 16 : 8))
+            var worst = 0
+            for (x, y) in [(200, 120), (300, 120), (100, 120), (200, 160), (30, 30), (120, 200), (220, 100), (60, 40), (199, 60), (201, 60)] {
+                let one = try color(whole, x, y), other = try color(parts, x, y)
+                worst = max(worst, zip(one, other).map { abs($0 - $1) }.max()!)
+            }
+            // A spike is never thinner than half a pixel, so on a copy this small it's thicker.
+            #expect(worst <= (effect == .starburst ? 30 : 12), "\(effect.rawValue): \(worst) levels apart")
+            #expect(try color(parts, 390, 120) == [0, 0, 0])
+            if effect != .bokeh {
+                let line = try color(parts, 60, 40)[0] - color(parts, 62, 40)[0]
+                #expect(line > 90, "the hairline stays one: \(line)")
+            }
+        }
+    }
+
+    /// The canvas zoomed far in makes the light of a smaller copy too, within the frame's own drawing.
+    @Test(arguments: LensEffect.allCases) func theCanvasZoomedInHasTheSameLight(_ effect: LensEffect) throws {
+        var settings = LensEffectSettings()
+        settings.effect = effect
+        // Off the origin, as the frame has it.
+        let picture = CIImage(cgImage: try night()).transformed(by: CGAffineTransform(translationX: 37, y: -21)), side = CGFloat(width)
+        func draw(longest: CGFloat) throws -> CGImage {
+            let made = try settings.apply(to: picture, side: side, size: LensSize(picture.extent.size, side: side, longest: longest))
+            #expect(made.extent == picture.extent)
+            return try PixelAdjust.render(made.transformed(by: CGAffineTransform(translationX: -37, y: 21)), width: width, height: height, isMask: false)
+        }
+        let whole = try draw(longest: 400), shown = try draw(longest: 210)
+        for (x, y) in [(200, 120), (300, 120), (100, 120), (200, 160), (30, 30), (220, 100), (199, 60), (5, 120)] {
+            let one = try color(whole, x, y), other = try color(shown, x, y)
+            #expect(zip(one, other).allSatisfy { abs($0 - $1) <= (effect == .starburst ? 30 : 12) }, "\(x), \(y): \(one), \(other)")
         }
     }
 }

@@ -2,8 +2,9 @@ import AppKit
 import Combine
 import CoreGraphics
 
-/// A portrait retouch written down: the Auto Portrait's settings, the makeup, the body and face reshape, the background's blur
-/// and the color looks, each optional, so the same look can be put on another photo, by hand, in a batch or from an AI app.
+/// A portrait retouch written down: the Auto Portrait's settings, the makeup, the body and face reshape, the background's blur,
+/// the color looks and a Camera Raw grade, each optional, so the same look can be put on another photo, by hand, in a batch or
+/// from an AI app.
 /// Every field but the name may be missing: what's missing keeps its default, so a recipe stays readable and short.
 nonisolated struct PortraitRecipe: Codable, Equatable, Sendable {
     var version = 1
@@ -15,11 +16,13 @@ nonisolated struct PortraitRecipe: Codable, Equatable, Sendable {
     var faceShape: [String: Double]?
     var blur: BlurRecipe?
     var looks: LooksRecipe?
+    /// Over the whole picture, the same for everyone in it.
+    var cameraRaw: GradeRecipe?
     /// The versions for "women", "men" and "children", over the amounts everyone else gets.
     var variants: [String: VariantRecipe]?
 
     init(name: String, auto: AutoRecipe? = nil, makeup: MakeupRecipe? = nil, body: BodyRecipe? = nil, faceShape: [String: Double]? = nil,
-         blur: BlurRecipe? = nil, looks: LooksRecipe? = nil, variants: [String: VariantRecipe]? = nil) {
+         blur: BlurRecipe? = nil, looks: LooksRecipe? = nil, cameraRaw: GradeRecipe? = nil, variants: [String: VariantRecipe]? = nil) {
         self.name = name
         self.auto = auto
         self.makeup = makeup
@@ -27,6 +30,7 @@ nonisolated struct PortraitRecipe: Codable, Equatable, Sendable {
         self.faceShape = faceShape
         self.blur = blur
         self.looks = looks
+        self.cameraRaw = cameraRaw
         self.variants = variants
     }
 
@@ -41,11 +45,13 @@ nonisolated struct PortraitRecipe: Codable, Equatable, Sendable {
         faceShape = try container.decodeIfPresent([String: Double].self, forKey: .faceShape)
         blur = try container.decodeIfPresent(BlurRecipe.self, forKey: .blur)
         looks = try container.decodeIfPresent(LooksRecipe.self, forKey: .looks)
+        cameraRaw = try container.decodeIfPresent(GradeRecipe.self, forKey: .cameraRaw)
         variants = try container.decodeIfPresent([String: VariantRecipe].self, forKey: .variants)
     }
 
     var isEmpty: Bool {
         auto == nil && makeup == nil && (body?.adjustments.isNeutral ?? true) && faceAdjustments.isNeutral && blur == nil && (looks?.isEmpty ?? true)
+            && (cameraRaw?.isEmpty ?? true)
     }
 
     var faceAdjustments: FaceAdjustments { FaceShapeRecipe.adjustments(faceShape ?? [:]) }
@@ -67,6 +73,7 @@ nonisolated struct PortraitRecipe: Codable, Equatable, Sendable {
         if makeup != nil { parts.append(String(localized: "Makeup")) }
         if blur != nil { parts.append(String(localized: "Background Blur")) }
         if looks?.isEmpty == false { parts.append(String(localized: "Looks")) }
+        if cameraRaw?.isEmpty == false { parts.append(String(localized: "Camera Raw")) }
         return parts.joined(separator: " · ")
     }
 }
@@ -488,8 +495,8 @@ extension EditorSession {
     }
 
     /// A recipe on the photo: the body and the faces reshaped first (that moves pixels, which would leave the masks behind),
-    /// then the Auto Portrait, the makeup, the background's blur and the color looks, as they lie over each other. Stops at the
-    /// first part that can't be done, with `brushError` saying why. `people` says who is who, for a recipe with versions.
+    /// then the Auto Portrait, the makeup, the background's blur, the color looks and the Camera Raw grade, as they lie over each
+    /// other. Stops at the first part that can't be done, with `brushError` saying why. `people` says who is who, for a recipe with versions.
     ///
     /// A recipe that can't be finished leaves the photo as it found it: what it had done is undone. And nothing is reshaped
     /// twice: applied again to the pixels its reshape made (Apply clicked twice, a recipe tried again), that part is
@@ -500,7 +507,7 @@ extension EditorSession {
                              findPerson: @escaping @Sendable (CGImage) throws -> CGImage? = { try PortraitLookMasks.person(in: $0) }) async -> Bool {
         brushError = nil
         let body = recipe.body?.adjustments ?? BodyAdjustments(), shape = recipe.faceAdjustments.isNeutral ? [:] : recipe.faceShape ?? [:]
-        let versions = recipe.versions(for: people), reshaped = ReshapeMemory.last
+        let versions = recipe.versions(for: people), reshaped = ReshapeMemory.of(retouchPhotoLayer?.asset?.image)
         for look in [recipe.looks?.person, recipe.looks?.background].compactMap({ $0?.look }) where ColorLook.recipe(look) == nil {
             brushError = String(localized: "The recipe’s color look “\(look)” isn’t one this version of the app has.")
             return false
@@ -511,12 +518,11 @@ extension EditorSession {
         func fail() -> Bool {
             let problem = brushError
             for _ in 0..<steps where history.canUndo { undo() }
-            ReshapeMemory.last = reshaped
             brushError = problem
             return false
         }
         if !body.isNeutral || !shape.isEmpty {
-            let current = retouchPhotoLayer?.asset?.image, last = reshaped.flatMap { current != nil && $0.result === current ? $0 : nil }
+            let current = retouchPhotoLayer?.asset?.image, last = reshaped
             let bodyShares = body.isNeutral ? [] : versions.reshapeShares(\.bodyShare), faceShares = shape.isEmpty ? [] : versions.reshapeShares(\.faceShapeShare)
             if last == nil || last?.body != body || last?.shape != shape || last?.bodyShares != bodyShares || last?.faceShares != faceShares {
                 // The rest needs a face: looked for before the body is moved, not found out after.
@@ -549,7 +555,7 @@ extension EditorSession {
                     guard await applyFaceShape(shape, versions: versions) else { return fail() }
                     count(since: revision)
                 }
-                ReshapeMemory.last = ReshapeMemory(result: retouchPhotoLayer?.asset?.image, body: body, shape: shape, bodyShares: bodyShares, faceShares: faceShares, before: before)
+                ReshapeMemory.remember(ReshapeMemory(result: retouchPhotoLayer?.asset?.image, body: body, shape: shape, bodyShares: bodyShares, faceShares: faceShares, before: before))
             }
         }
         if let auto = recipe.auto {
@@ -579,6 +585,11 @@ extension EditorSession {
             guard brushError == nil else { return fail() }
             count(since: revision)
         }
+        if let grade = recipe.cameraRaw, !grade.isEmpty {
+            let revision = history.currentRevision
+            guard await applyPortraitGrade(grade) else { return fail() }
+            count(since: revision)
+        }
         // Whoever was said to be who still is, on the pixels the reshape made.
         if let photo = retouchPhotoLayer, let image = photo.asset?.image, !people.faces.isEmpty, PortraitFaceBook.shared.people(in: image, layer: photo.id) == nil {
             await findPortraitFaces()
@@ -589,9 +600,17 @@ extension EditorSession {
 
 /// A recipe's reshape as last applied: the pixels it made and the settings it made them with, so applying the same recipe to
 /// those pixels again doesn't reshape them a second time, and the pixels it made them from, for another face shape to start
-/// from. Held weakly: once the photo's pixels change (an undo, another edit), there is nothing to remember.
+/// from. Held weakly: once those pixels are gone, there is nothing to remember. One for each photo reshaped, as a batch has
+/// several at once, and none of them the one on screen.
 @MainActor private struct ReshapeMemory {
-    static var last: ReshapeMemory?
+    private static var all: [ReshapeMemory] = []
+
+    /// The reshape that made `image`; nil for any other picture.
+    static func of(_ image: CGImage?) -> ReshapeMemory? { image.flatMap { image in all.last { $0.result === image } } }
+
+    static func remember(_ made: ReshapeMemory) {
+        all = all.filter { $0.result != nil && $0.result !== made.result } + [made]
+    }
 
     weak var result: CGImage?
     var body: BodyAdjustments
@@ -618,7 +637,7 @@ extension EditorSession {
 
 extension EditorSession {
     /// The look the project has, everything of it a recipe can hold: `auto` and `makeup` as the panel has them, and the face
-    /// shape, the background's blur (at `blur`) and the color looks if there are any. With `variants` the amounts are the
+    /// shape, the background's blur (at `blur`), the color looks and the Camera Raw grade if there are any. With `variants` the amounts are the
     /// look's own again, without what one kind of people was spared of them, as the recipe will take that off again.
     func portraitLook(named name: String, auto: AutoPortraitOptions, makeup: MakeupOptions, blur: BackgroundBlurSettings,
                       variants: [String: VariantRecipe]?) -> PortraitRecipe {
@@ -626,104 +645,13 @@ extension EditorSession {
         let shape = appliedFaceShape, shares = variants == nil ? (nil, nil) : portraitShares
         return PortraitRecipe(name: name, auto: AutoRecipe(shares.0?.whole(auto) ?? auto), makeup: MakeupRecipe(shares.1?.whole(makeup) ?? makeup),
                               faceShape: shape.isEmpty ? nil : shape, blur: hasBackgroundBlur ? BlurRecipe(blur) : nil,
-                              looks: looks.isEmpty ? nil : looks, variants: variants)
+                              looks: looks.isEmpty ? nil : looks, cameraRaw: portraitGrade, variants: variants)
     }
 
     /// The face shape the photo has, by the names a recipe uses: what a recipe last gave it, whole, or Face-Aware Liquify's
     /// sliders as last applied, of the face its panel showed.
     var appliedFaceShape: [String: Double] {
-        if let last = ReshapeMemory.last, let image = retouchPhotoLayer?.asset?.image, last.result === image { return last.shape }
+        if let last = ReshapeMemory.of(retouchPhotoLayer?.asset?.image) { return last.shape }
         return FaceShapeRecipe.values(filterSettings.faceLiquify.current)
-    }
-}
-
-/// A recipe on a lot of photos: each opened in a tab of its own, retouched, written to a folder as a new file and closed.
-/// The originals are never touched.
-@MainActor final class PortraitBatch: ObservableObject {
-    enum Format: String, CaseIterable { case jpeg = "JPEG", png = "PNG" }
-
-    @Published private(set) var isRunning = false
-    @Published private(set) var done = 0
-    @Published private(set) var total = 0
-    @Published private(set) var current = ""
-    /// Files that didn't come out, each with why.
-    @Published private(set) var failures: [String] = []
-    /// What looking at the photos found that the person may want to know (shut eyes, soft focus, blown light), photo by photo.
-    /// Only said: every photo is still retouched.
-    @Published private(set) var notes: [String] = []
-    private var cancelled = false
-
-    func cancel() { cancelled = true }
-
-    /// A name in `folder` for `base`'s retouched copy that nothing has yet.
-    nonisolated static func destination(for base: String, in folder: URL, format: Format, taken: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL {
-        let suffix = format == .jpeg ? "jpg" : "png"
-        var url = folder.appendingPathComponent("\(base)-retouched.\(suffix)")
-        var number = 2
-        while taken(url) {
-            url = folder.appendingPathComponent("\(base)-retouched-\(number).\(suffix)")
-            number += 1
-        }
-        return url
-    }
-
-    /// `everyone` is who the people in the photos are, for a recipe with versions, and `people` who they are in the photos where
-    /// that is another; nil, there or here, is the recipe as it is for anyone.
-    func run(files: [URL], recipe: PortraitRecipe, into folder: URL, format: Format, quality: Double = 0.92,
-             everyone: PersonKind? = nil, people: [URL: PersonKind?] = [:], workspace: ProjectWorkspace) async {
-        guard !isRunning, workspace.canSwitch, !files.isEmpty else { return }
-        isRunning = true; cancelled = false
-        done = 0; total = files.count; failures = []; notes = []
-        let scoped = folder.startAccessingSecurityScopedResource()
-        defer { if scoped { folder.stopAccessingSecurityScopedResource() }; isRunning = false; current = "" }
-        let returnTo = workspace.selectedID
-        for file in files {
-            if cancelled { break }
-            current = file.lastPathComponent
-            let kind = people[file] ?? everyone
-            do { try await retouch(file, recipe: recipe, people: PortraitPeople(everyone: kind), into: folder, format: format, quality: quality, workspace: workspace) }
-            catch { failures.append("\(file.lastPathComponent): \(error.localizedDescription)") }
-            done += 1
-        }
-        if workspace.tabs.contains(where: { $0.id == returnTo }) { workspace.select(returnTo) }
-    }
-
-    private struct Failure: LocalizedError {
-        let errorDescription: String?
-        init(_ message: String) { errorDescription = message }
-    }
-
-    private func retouch(_ file: URL, recipe: PortraitRecipe, people: PortraitPeople, into folder: URL, format: Format, quality: Double,
-                         workspace: ProjectWorkspace) async throws {
-        let tab = workspace.addTab(reuseEmpty: false)
-        defer { workspace.removeTab(tab.id) }
-        let session = tab.session
-        // A RAW file is developed as shot, with no Develop sheet to wait on; a Photoshop file's conversion sheet can't be
-        // answered in a batch, so it isn't opened.
-        if RawImporter.matches(file) {
-            if let problem = await session.importRaw(file, overrides: { $0 }) { throw Failure(problem) }
-        } else if PSDReader.matches(file) {
-            throw Failure(String(localized: "Photoshop files can’t be retouched in a batch. Open it and use the panel instead."))
-        } else {
-            await session.importImages([file])
-        }
-        guard session.document != nil else { throw Failure(session.importError ?? String(localized: "Couldn’t open the picture.")) }
-        if let image = session.retouchPhotoLayer?.asset?.image {
-            let report = await Task.detached(priority: .utility) {
-                PhotoCheck.inspect(image, faces: (try? FaceDetection.faces(in: image)) ?? [])
-            }.value
-            if !report.notes.isEmpty { notes.append("\(file.lastPathComponent): " + report.notes.joined(separator: " ")) }
-        }
-        guard await session.applyPortraitRecipe(recipe, people: people) else { throw Failure(session.brushError ?? String(localized: "The recipe couldn’t be applied.")) }
-        guard let snapshot = session.projectSnapshot() else { throw Failure(String(localized: "Couldn’t read the retouched picture.")) }
-        let target = Self.destination(for: file.deletingPathExtension().lastPathComponent, in: folder, format: format)
-        switch format {
-        case .png:
-            try await ImageExporter.shared.exportPNG(snapshot, to: target)
-        case .jpeg:
-            let raster = try await ImageExporter.shared.render(snapshot)
-            let result = try await ImageExporter.shared.jpeg(raster, options: JPEGOptions(quality: quality))
-            try result.data.write(to: target, options: .withoutOverwriting)
-        }
     }
 }

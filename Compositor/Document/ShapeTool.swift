@@ -308,6 +308,11 @@ extension EditorSession {
     /// height, or a line's length, with the point being dragged, in document pixels. Nil between drags.
     var dragOutSize: (text: String, corner: CGPoint)? {
         if let resizeSize, transformEdit != nil { return resizeSize }
+        // Straighten's line says the angle it will turn the picture to.
+        if let line = cropLine, line.end != line.start, let document {
+            let angle = CropTurn(canvas: document.size, angle: cropAngle).straightening(from: line.start, to: line.end)
+            return ("\(angle.formatted(.number.precision(.fractionLength(1))))°", line.end)
+        }
         func farthest(_ points: [CGPoint], from anchor: CGPoint) -> CGPoint? {
             points.max { hypot($0.x - anchor.x, $0.y - anchor.y) < hypot($1.x - anchor.x, $1.y - anchor.y) }
         }

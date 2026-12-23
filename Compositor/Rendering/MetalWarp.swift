@@ -39,8 +39,13 @@ import Metal
     private var encoder: MTLComputeCommandEncoder?
     private var last: MTLCommandBuffer?
 
+    /// Whether a working copy `width` × `height` fits the GPU: its textures are that large.
+    static func fits(width: Int, height: Int) -> Bool { max(width, height) <= DocumentLimits.maxTextureSide }
+
+    /// Nil when the GPU can't hold it; the CPU moves the pixels then (`WarpStroke`).
     init?(pixels: CGContext) {
-        guard let renderer = GPUCanvasRenderer.shared, Self.pipelines != nil, let data = pixels.data else { return nil }
+        guard let renderer = GPUCanvasRenderer.shared, Self.pipelines != nil, let data = pixels.data,
+              Self.fits(width: pixels.width, height: pixels.height) else { return nil }
         let deep = pixels.bitsPerComponent == 16, hdr = pixels.bitmapInfo.contains(.floatComponents)
         let format: MTLPixelFormat = hdr ? .rgba16Float : deep ? .rgba16Unorm : .rgba8Unorm
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: pixels.width,

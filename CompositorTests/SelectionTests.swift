@@ -654,4 +654,23 @@ struct SelectionTests {
         try pressL()
         #expect(session.tool == .lasso && session.lassoKind == .polygonal, "the mode stays as last set")
     }
+
+    /// Judged by the box round its control points, an outline is empty just when nothing can be inside it.
+    @Test func emptyOutlinesAreTheOnesWithNoAreaToThem() {
+        func path(_ make: (CGMutablePath) -> Void) -> CGPath { let path = CGMutablePath(); make(path); return path }
+        let outlines: [(CGPath, Bool)] = [
+            (path { _ in }, true),
+            (path { $0.addRect(CGRect(x: 3, y: 4, width: 0, height: 9)) }, true),
+            (path { $0.addLines(between: [CGPoint(x: 1, y: 7), CGPoint(x: 8, y: 7)]); $0.closeSubpath() }, true),
+            (path { $0.move(to: CGPoint(x: 0, y: 5)); $0.addCurve(to: CGPoint(x: 9, y: 5), control1: CGPoint(x: 3, y: 5), control2: CGPoint(x: 6, y: 5)) }, true),
+            (path { $0.addRect(CGRect(x: -4, y: -4, width: 2, height: 1)) }, false),
+            (path { $0.addEllipse(in: CGRect(x: 0, y: 0, width: 5, height: 0.25)) }, false),
+            // Its ends and its middle are level; only the bends between leave the line.
+            (path { $0.move(to: .zero); $0.addCurve(to: CGPoint(x: 10, y: 0), control1: CGPoint(x: 3, y: 5), control2: CGPoint(x: 7, y: -5)) }, false),
+        ]
+        for (outline, isEmpty) in outlines {
+            #expect(DocumentSelection(path: outline).isEmpty == isEmpty)
+            #expect((outline.isEmpty || outline.boundingBoxOfPath.isNull || outline.boundingBoxOfPath.isEmpty) == isEmpty, "as the outline's own box says")
+        }
+    }
 }

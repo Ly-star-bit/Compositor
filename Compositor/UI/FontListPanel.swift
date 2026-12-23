@@ -27,6 +27,7 @@ final class FontListPanel: NSPanel, NSTableViewDataSource, NSTableViewDelegate, 
     private static let searchHeight: CGFloat = 46
 
     init(names: [String], selected: String, styledName: @escaping (String) -> NSAttributedString?) {
+        let names = FontMenuFaces.listed(names)
         self.names = names
         shown = names
         self.selected = selected
@@ -179,17 +180,18 @@ final class FontListPanel: NSPanel, NSTableViewDataSource, NSTableViewDelegate, 
         dismiss(choosing: shown[table.clickedRow])
     }
 
-    /// Shows only the faces whose names hold every word typed, first listing any family it names that macOS leaves
-    /// out, and highlights the first one left for Return.
+    /// Shows only the faces with a name that holds every word typed (the family's, the style's or the face's own, in any
+    /// language its file has them in), first listing any family it names that macOS leaves out, and highlights the first
+    /// one left for Return.
     private func filter(_ query: String) {
         clear.isHidden = query.isEmpty
         let query = query.trimmingCharacters(in: .whitespaces)
         let found = FontMenuFaces.family(named: query).filter { !names.contains($0) }
         if !found.isEmpty {
-            names = (names + found).sorted()
+            names = FontMenuFaces.listed((names + found).sorted())
             onFound?(found)
         }
-        shown = query.isEmpty ? names : names.filter { FontMenuFaces.matches($0, query) }
+        shown = query.isEmpty ? names : FontMenuFaces.found(query, in: names)
         table.reloadData()
         if shown.isEmpty { table.deselectAll(nil) } else {
             table.selectRowIndexes([0], byExtendingSelection: false)
@@ -235,7 +237,7 @@ final class FontListPanel: NSPanel, NSTableViewDataSource, NSTableViewDelegate, 
         }()
         let name = shown[row]
         if let styled = styledName(name) { label.attributedStringValue = styled } else {
-            label.stringValue = name
+            label.stringValue = FontNames.of(name).shown
             label.font = .systemFont(ofSize: NSFont.systemFontSize)
         }
         return label

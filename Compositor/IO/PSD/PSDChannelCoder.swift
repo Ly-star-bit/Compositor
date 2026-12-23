@@ -17,6 +17,10 @@ nonisolated enum PSDChannelCoder {
     static func decode(compression: Int, width: Int, height: Int, data: Data, largeDocument: Bool = false,
                        crop: PSDCrop? = nil, bytesPerSample: Int = 1) throws -> [UInt8] {
         guard width > 0, height > 0 else { return [] }
+        // The most these bytes could unpack to: as they are, 128 pixels from two, or ZIP's 1032 from one. Only a damaged
+        // file's layer is larger, and no memory is set aside for it.
+        let (pixels, isTooLarge) = width.multipliedReportingOverflow(by: height)
+        guard !isTooLarge, pixels / (compression == 0 ? 1 : compression == 1 ? 64 : 1032) <= data.count else { throw PSDError.truncated }
         if compression == 2 || compression == 3 {
             let plane = try inflate(data, width: width, height: height, bytesPerSample: bytesPerSample, predicted: compression == 3)
             guard let crop else { return plane }

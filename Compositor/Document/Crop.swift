@@ -240,42 +240,118 @@ extension EditorSession {
     /// Keep the tool frame visible without creating an uncommitted edit.
     var visibleCropRect: CGRect? {
         guard tool == .crop, let document else { return nil }
-        return cropRect ?? CGRect(origin: .zero, size: document.size)
+        return cropRect ?? cropTurn?.largest(document.size.width / document.size.height) ?? CGRect(origin: .zero, size: document.size)
     }
     var cropRatio: CGFloat? {
         switch cropRatioChoice {
         case "Canvas": return document.map { CGFloat($0.width) / CGFloat($0.height) }
+        case "Output Size": return cropOutput.map { $0.width / $0.height }
         default: return CropGeometry.ratio(cropRatioChoice)
         }
     }
-    func cancelCrop() { cropRect = nil; cropCorners = nil }
+    /// Whether the frame is still as large as the canvas allows, and not one drawn, dragged or typed.
+    var cropFillsCanvas: Bool {
+        guard let cropRect, let document else { return true }
+        return cropRect == CGRect(origin: .zero, size: document.size) || cropRect == cropFilled
+    }
+    func cancelCrop() {
+        cropRect = nil; cropCorners = nil
+        cropAngle = 0; cropStraightens = false; cropLine = nil
+        cropFilled = nil; cropBeforeTurn = nil
+    }
+    /// The Crop tool taken up: the frame is the canvas, or the largest of the ratio used last. With a selection it starts
+    /// at its bounds, as Photoshop's does: C, then Return, crops to it.
+    func beginCrop() {
+        guard let document else { return }
+        let canvas = CGRect(origin: .zero, size: document.size)
+        cropRect = canvas
+        if let selection, !selection.isEmpty {
+            cropRatioChoice = "Free"
+            let bounds = selection.path.boundingBoxOfPath.integral.intersection(canvas)
+            if CropGeometry.valid(bounds) { cropRect = bounds }
+        } else {
+            cropRatioChoice = lastCropRatio
+            changeCropRatio()
+        }
+    }
+    /// The frame in the ratio just chosen: the largest inside the canvas while it hasn't been touched. One drawn inside
+    /// keeps its width as far as it stays inside; one dragged past the canvas on purpose may go on past it.
     func changeCropRatio() {
-        guard !cropPerspective else { return }
+        guard !cropPerspective else {
+            turnCrop(to: 0)
+            cropStraightens = false
+            return
+        }
+        lastCropRatio = cropRatioChoice
         // Leaving Perspective starts the new crop from the four corners' bounds.
         if cropCorners != nil, let rect = cropRect {
             let snapped = CropGeometry.snapped(rect)
             cropRect = CropGeometry.valid(snapped) ? snapped : nil
         }
         cropCorners = nil
-        guard let rect = visibleCropRect, let ratio = cropRatio else { return }
-        let height = min(DocumentLimits.maxSideExtent, max(1, rect.width / ratio))
-        let width = height * ratio
-        // Round the origin and size independently so a half-pixel origin can't add a pixel to the height.
-        let next = CGRect(x: rect.minX.rounded(), y: (rect.midY - height / 2).rounded(),
-                          width: width.rounded(), height: height.rounded())
+        guard let document, let rect = visibleCropRect else { return }
+        if cropRatioChoice == "Output Size", cropOutput == nil { cropOutput = rect.size }
+        guard let ratio = cropRatio else { return }
+        let turn = CropTurn(canvas: document.size, angle: cropAngle), middle = CGPoint(x: rect.midX, y: rect.midY)
+        if cropFillsCanvas {
+            cropFilled = turn.largest(ratio)
+            cropRect = cropFilled
+            return
+        }
+        let height = min(DocumentLimits.maxSideExtent, max(1, rect.width / ratio)), size = CGSize(width: height * ratio, height: height)
+        let next = cropAngle != 0 || turn.holds(rect) ? turn.fitted(size, around: middle) : CropTurn.whole(size, around: middle)
         if CropGeometry.valid(next) { cropRect = next }
+    }
+    /// The frame's size typed: about its middle, the other side in step while a ratio is in force. It goes past the canvas
+    /// only when it's larger than that, and never while the picture is turned.
+    func resizeCrop(width: CGFloat? = nil, height: CGFloat? = nil) {
+        guard !cropPerspective, let document, let rect = visibleCropRect else { return }
+        let sides: ClosedRange<CGFloat> = 1...DocumentLimits.maxSideExtent
+        var size = CGSize(width: width ?? rect.width, height: height ?? rect.height)
+        guard size.width.isFinite, size.height.isFinite else { return }
+        if let ratio = cropRatio {
+            if width != nil { size.height = size.width / ratio } else { size.width = size.height * ratio }
+            let scale = min(1, sides.upperBound / max(size.width, size.height, 1))
+            size = CGSize(width: size.width * scale, height: size.height * scale)
+        }
+        size = CGSize(width: min(sides.upperBound, max(1, size.width)), height: min(sides.upperBound, max(1, size.height)))
+        let turn = CropTurn(canvas: document.size, angle: cropAngle), middle = CGPoint(x: rect.midX, y: rect.midY)
+        let fits = size.width.rounded() <= document.size.width && size.height.rounded() <= document.size.height
+        let next = cropAngle != 0 || (fits && turn.holds(rect)) ? turn.fitted(size, around: middle) : CropTurn.whole(size, around: middle)
+        if CropGeometry.valid(next) { cropRect = next }
+    }
+    /// The size the crop is resampled to. The frame takes its ratio.
+    func setCropOutput(width: CGFloat? = nil, height: CGFloat? = nil) {
+        guard var output = cropOutput else { return }
+        func side(_ value: CGFloat) -> CGFloat { min(DocumentLimits.maxSideExtent, max(1, value.rounded())) }
+        if let width, width.isFinite { output.width = side(width) }
+        if let height, height.isFinite { output.height = side(height) }
+        guard output != cropOutput else { return }
+        cropOutput = output
+        changeCropRatio()
     }
     func commitCrop() async {
         if let corners = cropCorners { return await commitPerspectiveCrop(corners) }
         guard canStartProjectOperation, let rect = cropRect, CropGeometry.valid(rect),
               let snapshot = projectSnapshot() else { return }
+        let turn = cropTurn, output = cropRatioChoice == "Output Size" ? cropOutput : nil
         isProjectBusy = true
         defer { isProjectBusy = false }
         do {
-            let result = try await CanvasResizer.shared.resize(snapshot,
-                to: CanvasSizeOptions(width: Int(rect.width), height: Int(rect.height),
-                    contentOffset: CGPoint(x: -rect.minX, y: -rect.minY)))
-            cropRect = nil
+            var result = if let turn {
+                try await Task.detached(priority: .userInitiated) { try turn.crop(snapshot, to: rect) }.value
+            } else {
+                try await CanvasResizer.shared.resize(snapshot,
+                    to: CanvasSizeOptions(width: Int(rect.width), height: Int(rect.height),
+                        contentOffset: CGPoint(x: -rect.minX, y: -rect.minY)))
+            }
+            if let output, output != rect.size {
+                let cropped = result.move
+                result = try await ImageResizer.shared.resize(result,
+                    to: ImageSizeOptions(width: Int(output.width), height: Int(output.height), resolution: result.manifest.resolution ?? 72))
+                result.move = cropped.map { move in result.move.map(move.then) ?? move } ?? result.move
+            }
+            cancelCrop()
             applyDocumentSize(result, actionName: "Crop")
         } catch { cropError = error.localizedDescription }
     }

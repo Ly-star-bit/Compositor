@@ -11,7 +11,7 @@ nonisolated struct ExportRasters: Sendable {
 extension ImageExporter {
     /// The flattenings `settings` are made from.
     func rasters(_ snapshot: ProjectSnapshot, for settings: [ExportSettings]) throws -> ExportRasters {
-        let deep = settings.contains { $0.format == .png && $0.sixteenBit } && snapshot.images.values.contains { $0.deep != nil }
+        let deep = settings.contains(where: \.writesSixteenBits) && snapshot.images.values.contains { $0.deep != nil }
         let hdr = settings.contains { $0.format == .exr } && snapshot.images.values.contains { $0.isHDR }
         return ExportRasters(raster: try render(snapshot), deepRaster: deep ? try render(snapshot, sixteenBit: true) : nil,
                              hdrRaster: hdr ? try render(snapshot, sixteenBit: true, hdr: true) : nil)
@@ -19,13 +19,22 @@ extension ImageExporter {
 
     /// One export of the flattened document in the formats that hold a single picture, and how it looks read back.
     /// `cmyk`: the profile whose inks it's written in, for print.
-    func file(_ settings: ExportSettings, from rasters: ExportRasters, cmyk: CMYKProfile? = nil) throws -> (data: Data, preview: CGImage) {
+    func file(_ settings: ExportSettings, from rasters: ExportRasters, cmyk: CMYKProfile? = nil) throws -> ExportedFile {
         try Task.checkCancellation()
         let source = settings.format == .exr ? rasters.hdrRaster ?? rasters.raster
-            : settings.format == .png && settings.sixteenBit ? rasters.deepRaster ?? rasters.raster : rasters.raster
+            : settings.writesSixteenBits ? rasters.deepRaster ?? rasters.raster : rasters.raster
         let size = settings.size.pixels(width: source.image.width, height: source.image.height)
-        var sized = try resized(source, width: size.width, height: size.height)
-        sized.includesLocation = settings.includesLocation
+        func picture(_ width: Int, _ height: Int) throws -> ExportRaster {
+            var sized = try resized(source, width: width, height: height)
+            sized.includesLocation = settings.includesLocation
+            sized.image = try settings.watermark.drawn(on: sized.image)
+            return sized
+        }
+        if settings.isLimited { return try limited(settings, width: size.width, height: size.height, cmyk: cmyk, picture: picture) }
+        let made = try encoded(picture(size.width, size.height), settings: settings, cmyk: cmyk)
+        return ExportedFile(data: made.data, preview: made.preview, width: size.width, height: size.height, quality: settings.quality)
+    }
+    private func encoded(_ sized: ExportRaster, settings: ExportSettings, cmyk: CMYKProfile?) throws -> (data: Data, preview: CGImage) {
         let matte = CGColor(srgbRed: settings.red, green: settings.green, blue: settings.blue, alpha: 1)
         switch settings.format {
         case .jpeg:
@@ -51,6 +60,8 @@ struct ExportRequest {
         let settings: ExportSettings
         /// The file itself, when the dialog has made it already for its preview.
         var data: Data?
+        /// That file is larger than its limit, as the dialog has said.
+        var isOverLimit = false
     }
     let outputs: [Output]
     var folder: ExportFolder?

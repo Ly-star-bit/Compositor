@@ -85,9 +85,11 @@ tool("save_project_copy", "Write a .comp copy to a new local path, leaving the o
 tool("export_png", "Export the full canvas as a flattened PNG to a new local path.", ["path": string])
 tool("add_layer", "Add a blank pixel layer or group above the selection.", [:],
      ["kind": ["enum": ["pixel", "group"]], "name": string])
-tool("add_text", "Create an editable text layer. Position is the layer’s top-left corner in canvas pixels.",
+tool("add_text", "Create an editable text layer. Position is the layer’s top-left corner in canvas pixels. Vertical text "
+     + "runs top to bottom in columns from right to left, a line break starting the next one: Chinese, Japanese and Korean "
+     + "stand upright, Latin letters and digits lie on their sides.",
      ["text": string, "x": number, "y": number, "font_size": ["type": "number", "minimum": 1, "maximum": 2000],
-      "color": string], ["font": string])
+      "color": string], ["font": string, "direction": ["enum": ["horizontal", "vertical"]]])
 tool("add_shape", "Create an editable rectangle or ellipse in canvas pixels.",
      ["kind": ["enum": ["rectangle", "ellipse"]], "x": number, "y": number, "width": dimension, "height": dimension,
       "color": string])
@@ -182,6 +184,9 @@ let recipeSchema: Schema = [
                             "properties": ["amount": percent, "byDistance": boolean], "additionalProperties": false] as Schema,
                    "looks": ["type": "object", "description": "Color looks on the person and on the background.",
                              "properties": ["person": lookSettings, "background": lookSettings], "additionalProperties": false] as Schema,
+                   "cameraRaw": ["type": "object", "description": "A Camera Raw grade over the whole picture, as a layer above the retouch. settings holds the sliders by name, each at its default when left out: exposure in stops -5 to 5; contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance, saturation, texture, clarity, dehaze and vignetteAmount -100 to 100; grainAmount 0 to 100; and the rest as get_portrait_recipe shows them. blend is a blend mode's name.",
+                                 "properties": ["settings": ["type": "object"] as Schema, "opacity": percent, "blend": string, "underLooks": boolean],
+                                 "required": ["settings"], "additionalProperties": false] as Schema,
                    "variants": ["type": "object", "description": "The recipe's versions for women, men and children, used for people who were said to be one.",
                                 "properties": ["women": variantSettings, "men": variantSettings, "children": variantSettings], "additionalProperties": false] as Schema],
     "required": ["name"],
@@ -199,7 +204,7 @@ tool("portrait_body", "Reshape the body in the photo: waist, shoulders, arms, le
      + "-100 to 100, positive slimmer, longer or smaller. Moves the photo's pixels, so do it before portrait_auto.",
      ["settings": bodySettings])
 tool("apply_portrait_recipe", "Apply a saved or built-in portrait recipe (body, face shape, auto portrait, makeup, background "
-     + "blur, then color looks) to the photo. Name one from list_portrait_recipes, or pass a recipe object. For a recipe with versions, "
+     + "blur, color looks, then a Camera Raw grade) to the photo. Name one from list_portrait_recipes, or pass a recipe object. For a recipe with versions, "
      + "people says who everyone in the photo is: only as the person told you, never guessed from the picture. Left out, the recipe is applied as it is.",
      [:], ["name": string, "recipe": recipeSchema, "people": ["enum": ["women", "men", "children"]]])
 tool("list_portrait_recipes", "List the built-in and saved portrait recipes.", active: false, readOnly: true)

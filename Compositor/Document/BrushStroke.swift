@@ -110,8 +110,11 @@ nonisolated enum BrushRaster {
             return context
         }
         let row = image.width * 4
-        for y in 0..<image.height {
-            memcpy(target + y * context.bytesPerRow, bytes + y * image.bytesPerRow, row)
+        // Held to the end: a painted layer's bytes stay only while its data does.
+        withExtendedLifetime(source) {
+            for y in 0..<image.height {
+                memcpy(target + y * context.bytesPerRow, bytes + y * image.bytesPerRow, row)
+            }
         }
         return context
     }
@@ -1228,33 +1231,21 @@ final class BrushStroke {
         result.origin = CGPoint(x: center.x - result.size.width / 2, y: center.y - result.size.height / 2)
         return result
     }
-    /// Spot Healing, once the stroke ends: rebuilds the painted area from nearby texture
-    /// (`HealPixels.c`) and writes it into the stroke's tiles, so the usual commit applies it as
-    /// one undo step. Reads the layer's original pixels, never the dark wash shown while painting.
-    func heal() throws {
-        guard settings.healing, !isMask else { return }
-        guard let painted = paintedArea else { return }
+    /// Spot Healing from this layer alone, once the stroke ends: everything it takes, to be worked out away from the main
+    /// thread. It reads the layer's original pixels, never the dark wash shown while painting. Nil when nothing was painted.
+    func layerHealing() -> LayerHealing? {
+        guard settings.healing, !isMask, let painted = paintedArea else { return nil }
         // Room for the kernel's patch search, which looks up to about three spot-widths away.
         let reach = (max(painted.width, painted.height) + 32) * 3.2
         let region = painted.insetBy(dx: -reach, dy: -reach)
             .intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
-        let w = Int(region.width), h = Int(region.height)
-        let pixels = try BrushRaster.context(width: w, height: h, mask: false)
-        let placed = sourceRect.offsetBy(dx: -region.minX, dy: -region.minY)
-        if let raster = layer.asset?.raster { raster.draw(in: placed, context: pixels) }
-        else if let source { BrushRaster.draw(source, in: placed, mask: false, context: pixels) }
-        let painting = try BrushRaster.context(width: w, height: h, mask: true)
-        for (key, context) in coverage {
-            guard let tile = tiles[key], let image = context.makeImage() else { continue }
-            BrushRaster.draw(image, in: tile.rect.offsetBy(dx: -region.minX, dy: -region.minY), mask: true, context: painting)
-        }
-        guard let rgba = pixels.data, let gray = painting.data else { throw ExportError.render }
-        let mode = Int32(SpotHealingMode.allCases.firstIndex(of: settings.healingMode) ?? 0)
-        guard spot_heal(rgba.assumingMemoryBound(to: UInt8.self), gray.assumingMemoryBound(to: UInt8.self), w, h,
-                        pixels.bytesPerRow, Float(settings.opacity), mode, UInt32.random(in: .min ... .max)) == 0 else {
-            throw ProjectError.tooLarge
-        }
-        guard let healed = pixels.makeImage() else { throw ExportError.render }
+        return LayerHealing(raster: layer.asset?.raster, source: source, sourceRect: sourceRect, painted: painted, region: region,
+                            coverage: paintedCoverage, mode: settings.healingMode, opacity: settings.opacity)
+    }
+
+    /// Writes `healed`, what `layerHealing` came to, at `region` of the stroke's grid into its tiles, so the usual commit
+    /// applies it as one undo step.
+    func takeHealed(_ healed: CGImage, at region: CGRect) {
         for key in coverage.keys {
             guard let tile = tiles[key] else { continue }
             let local = CGRect(origin: .zero, size: tile.rect.size)

@@ -160,7 +160,7 @@ final class ProjectController {
         guard let snapshot = session.projectSnapshot() else { return }
         do {
             let raster = try await ImageExporter.shared.render(snapshot)
-            // With a 16-bit layer in it, a PNG can be written at 16 bits a channel too.
+            // With a 16-bit layer in it, a PNG or TIFF can be written at 16 bits a channel too.
             let deepRaster = snapshot.images.values.contains { $0.deep != nil }
                 ? try await ImageExporter.shared.render(snapshot, sixteenBit: true) : nil
             // With an HDR layer in it, it can go out as an EXR, light brighter than white kept.
@@ -513,8 +513,11 @@ final class ProjectController {
     private func confirmReplacement(_ answer: NSApplication.ModalResponse? = nil) async -> Bool {
         // A save still writing finishes before the project can be closed or replaced, so its file is never cut short.
         await finishWriting()
-        guard session.isModified, session.document != nil else { return true }
+        guard session.isModified || session.holdsEffectsWork, session.document != nil else { return true }
         let response = if let answer { answer } else { await askToSave() }
+        // Asked about while the effects panel is open, as Camera Raw's is: Cancel leaves it as it was, and either other
+        // answer is its OK too.
+        if response != .alertSecondButtonReturn { session.finishEffectsEditing(commit: true) }
         if response == .alertFirstButtonReturn { return await saveCurrent() }
         return response == .alertThirdButtonReturn
     }

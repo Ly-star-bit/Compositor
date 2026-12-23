@@ -437,7 +437,7 @@ extension EditorSession {
         // A liquify layer takes the Liquify brush itself: it moves the picture under it.
         if activeLayer?.isLiquifyLayer == true, !isMaskSelected { return beginLiquifyLayerStroke(at: point, pressure: pressure) }
         guard canPaint, !isMaskSelected, let active = activeLayer, let document else {
-            brushError = isMaskSelected ? String(localized: "Smudge and Liquify work on a layer's pixels, not its mask.") : paintRefusal
+            if isMaskSelected { brushError = String(localized: "Smudge and Liquify work on a layer's pixels, not its mask.") } else { refusePaint() }
             return
         }
         pauseGIFForEditing(for: active.id)
@@ -449,6 +449,10 @@ extension EditorSession {
         // Reconstruct, Smooth and the freeze mask work on what the session has moved, which only the GPU keeps.
         if liquifying, brushSettings.liquify.needsSession, MetalWarp.pipelines == nil {
             brushError = String(localized: "Reconstruct, Smooth and the freeze mask need the graphics processor, which isn’t available.")
+            return
+        }
+        if liquifying, brushSettings.liquify.needsSession, !MetalWarp.fits(width: document.width, height: document.height) {
+            brushError = String(localized: "Reconstruct, Smooth and the freeze mask work on canvases up to \(DocumentLimits.maxTextureSide) pixels a side.")
             return
         }
         // Liquify carries on the session for this layer if nothing else has changed it since; otherwise starts one.

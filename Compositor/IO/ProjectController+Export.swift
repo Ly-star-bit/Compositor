@@ -7,7 +7,7 @@ extension ProjectController {
         guard let first = request.outputs.first else { return }
         guard request.outputs.count > 1 else {
             guard let url = await savePanel(for: first.settings.format, suffix: first.settings.suffix) else { return }
-            let data = try await data(for: first, from: rasters, snapshot: snapshot)
+            let data = try await data(for: first, from: rasters, snapshot: snapshot).data
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             try await ImageExporter.shared.write(data, to: url)
@@ -100,9 +100,9 @@ extension ProjectController {
         guard let url = folder.url else { throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: folder.path]) }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        var written: [String] = []
+        var written: [String] = [], overLimit = 0
         for output in outputs {
-            let data = try await data(for: output, from: rasters, snapshot: snapshot)
+            let (data, isOverLimit) = try await data(for: output, from: rasters, snapshot: snapshot)
             // Looked for only now: making the files takes a while, and something else may have come in.
             let name = ExportName.files([output.settings], stem: stem) { name in
                 written.contains { $0.lowercased() == name.lowercased() }
@@ -110,22 +110,30 @@ extension ProjectController {
             }[0]
             try await ImageExporter.shared.write(data, to: url.appendingPathComponent(name))
             written.append(name)
+            if isOverLimit { overLimit += 1 }
         }
-        session.notice = EditorNotice(text: written.count == 1 ? String(localized: "Exported “\(written[0])” to “\(url.lastPathComponent)”.")
-                                      : String(localized: "Exported \(written.count) files to “\(url.lastPathComponent)”."))
+        var text = written.count == 1 ? String(localized: "Exported “\(written[0])” to “\(url.lastPathComponent)”.")
+            : String(localized: "Exported \(written.count) files to “\(url.lastPathComponent)”.")
+        if overLimit > 0 {
+            text += " " + (written.count == 1 ? String(localized: "It is over its size limit even at the lowest quality.")
+                           : String(localized: "Over their size limit even at the lowest quality: \(overLimit)."))
+        }
+        session.notice = EditorNotice(text: text)
     }
 
-    /// One output's file: the one the dialog already made, or a new one.
-    private func data(for output: ExportRequest.Output, from rasters: ExportRasters, snapshot: ProjectSnapshot) async throws -> Data {
-        if let data = output.data { return data }
+    /// One output's file: the one the dialog already made, or a new one. And whether it's larger than its limit all the same.
+    private func data(for output: ExportRequest.Output, from rasters: ExportRasters, snapshot: ProjectSnapshot) async throws -> (data: Data, isOverLimit: Bool) {
+        if let data = output.data { return (data, output.isOverLimit) }
         let settings = output.settings
         switch settings.format {
         case .gif:
             let size = settings.size.pixels(width: rasters.raster.image.width, height: rasters.raster.image.height)
-            return try await GIFExporter.shared.encode(snapshot, width: size.width, height: size.height, options: settings.gif).data
-        case .psd: return try await ImageExporter.shared.psdData(snapshot, keepsAdjustments: settings.keepsAdjustments).data
+            return (try await GIFExporter.shared.encode(snapshot, width: size.width, height: size.height, options: settings.gif,
+                                                       watermark: settings.watermark).data, false)
+        case .psd: return (try await ImageExporter.shared.psdData(snapshot, keepsAdjustments: settings.keepsAdjustments).data, false)
         default:
-            return try await ImageExporter.shared.file(settings, from: rasters, cmyk: settings.cmyk && settings.format.takesCMYK ? cmykProfile : nil).data
+            let file = try await ImageExporter.shared.file(settings, from: rasters, cmyk: settings.cmyk && settings.format.takesCMYK ? cmykProfile : nil)
+            return (file.data, file.isOverLimit)
         }
     }
 

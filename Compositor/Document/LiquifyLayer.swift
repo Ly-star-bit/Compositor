@@ -686,7 +686,8 @@ nonisolated enum WarpPixels {
         guard let provided = source.dataProvider?.data, let bytes = CFDataGetBytePtr(provided),
               CFDataGetLength(provided) >= rowBytes * height else { throw ExportError.render }
         let output = NSMutableData(bytes: bytes, length: rowBytes * height)
-        warp(bytes, output.mutableBytes, rowBytes, format)
+        // Held to the end of the call: optimized, Swift may let go of it right after its last use, its bytes.
+        withExtendedLifetime(provided) { warp(bytes, output.mutableBytes, rowBytes, format) }
         guard let provider = CGDataProvider(data: output),
               let result = CGImage(width: width, height: height, bitsPerComponent: source.bitsPerComponent,
                                    bitsPerPixel: source.bitsPerPixel, bytesPerRow: rowBytes,

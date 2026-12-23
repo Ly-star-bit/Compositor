@@ -27,6 +27,8 @@ enum ImageFileDrop {
         else if let projects { await projects.receive(urls, at: point) }
         else { await session.importImages(urls, at: point) }
         if unreadable, !providers.isEmpty {
+            // On the tab that shows now.
+            let session = workspace?.current.session ?? session
             let message = String(localized: "Some dropped items couldn’t be read. Drag JPEG, PNG, GIF, HEIC, HEIF, TIFF, WebP, PDF, or Photoshop (PSD) files from Finder.")
             session.importError = [session.importError, message].compactMap { $0 }.joined(separator: "\n\n")
         }

@@ -37,6 +37,17 @@ struct ToolRailTests {
         #expect(size(2).height == ToolRailLayout.height(tools: ToolRailItem.all.count, columns: 2))
     }
 
+    /// macOS draws some symbols in the app's language: Type's letters came out as the word 格式 in Chinese.
+    @Test(arguments: ["zh-Hans", "ja", "ar"]) func theToolsLookTheSameInEveryLanguage(language: String) throws {
+        let session = EditorSession()
+        func drawn(_ language: String) throws -> Data {
+            let renderer = ImageRenderer(content: ToolRailStack(session: session, columns: 1).environment(\.locale, Locale(identifier: language)))
+            return try #require(renderer.cgImage?.dataProvider?.data) as Data
+        }
+        // A word in a symbol's place is there every time; a rendering that once came out otherwise on a busy machine isn't.
+        #expect(try (0..<3).contains { _ in try drawn(language) == drawn("en") })
+    }
+
     @Test func theRailTakesASecondColumnOnlyWhenOneDoesNotFit() {
         let needed = ToolRailLayout.height(tools: ToolRailItem.all.count, columns: 1)
         let host = NSHostingView(rootView: HStack(spacing: 0) { ToolRail(session: EditorSession()); Color.clear })

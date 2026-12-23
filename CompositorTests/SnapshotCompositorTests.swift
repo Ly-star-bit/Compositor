@@ -302,6 +302,86 @@ struct SnapshotCompositorTests {
         #expect(abs(try brightest(deep) - before) < 0.01, "\(before)")
     }
 
+    /// A folder selected along with a layer inside it merges whole, as one layer where the folder was.
+    @Test func aFolderAndALayerInItMergeTogether() async throws {
+        let session = try session(.eight)
+        let one = try Self.ramp(90, 70, soft: true)
+        session.addGroup()
+        let folder = try #require(session.activeLayerID)
+        session.insert(ImportedImage(image: one, thumbnail: one, name: "Inside"))
+        let inside = try #require(session.activeLayerID)
+        #expect(session.placeLayer(inside, in: folder))
+        session.selectLayers([folder, inside], primary: inside)
+        await session.mergeLayers()
+        #expect(session.document?.layers.count == 2, "the photo and the merged layer")
+        #expect(session.activeLayer?.parentID == nil && session.activeLayer?.isGroup == false && session.brushError == nil)
+        #expect(throws: Never.self) { try LayerHierarchy.validate(session.document?.layers.map(\.hierarchyRecord) ?? []) }
+    }
+
+    /// Layers clipped to one base are clipped to it still once merged; one that isn't takes the clipping of the other into
+    /// its pixels. Either way the picture stays as it was.
+    @Test(arguments: ["down", "selected", "unclipped"], [false, true])
+    func mergingClippedLayersKeepsThePicture(_ how: String, sixteenBit: Bool) async throws {
+        let session = try session(.eight), background = try #require(session.activeLayerID)
+        // See-through in places where the result is clipped to it, and solid where the clipping goes into the pixels.
+        session.insert(image(try Self.ramp(70, 60, soft: how != "unclipped"), "Base"))
+        let base = try #require(session.activeLayerID)
+        try change(session) { $0.transform.origin = CGPoint(x: 40, y: 25) }
+        var above: [UUID] = []
+        for (name, origin) in [("One", CGPoint(x: 10, y: 5)), ("Two", CGPoint(x: 50, y: 40)), ("Three", CGPoint(x: 30, y: 50))] {
+            session.insert(image(try Self.ramp(90, 50, soft: true), name))
+            try change(session) { $0.transform.origin = origin; $0.opacity = 0.8 }
+            if sixteenBit { session.convertLayers(toSixteenBit: true) }
+            let id = try #require(session.activeLayerID)
+            above.append(id)
+            if how != "unclipped" || name == "One" { session.toggleClippingMask(id) }
+        }
+        #expect(session.document?.layers.filter { $0.maskSourceID == base }.count == (how == "unclipped" ? 1 : 3))
+        if how == "selected" { session.selectLayers(Set(above), primary: above[2]) } else { session.selectLayer(above[1]) }
+        func shown() throws -> Data { try bytes(try SnapshotCompositor.composite(try #require(session.shownSnapshot()))) }
+        let before = try shown(), layers = session.document?.layers, steps = session.history.undoCount
+        await session.mergeLayers()
+        #expect(session.brushError == nil && session.history.undoCount == steps + 1)
+        let merged = try #require(session.activeLayer), after = try #require(session.document?.layers)
+        #expect(after.map(\.id) == [background, base, merged.id] + (how == "selected" ? [] : [above[2]]))
+        #expect(merged.maskSourceID == (how == "unclipped" ? nil : base) && (merged.asset?.deep != nil) == sixteenBit)
+        #expect(throws: Never.self) { try LiveMaskGraph.validate(after.map(\.hierarchyRecord)) }
+        let worst = zip(before, try shown()).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        #expect(worst <= 4, "rounded once more, and a 16-bit layer dithered: \(worst)")
+        session.undo()
+        #expect(session.document?.layers == layers)
+    }
+
+    /// Layers clipped to different ones, or with the base between them, take each its own clipping into the pixels.
+    @Test(arguments: ["two bases", "base between"]) func mergingLayersClippedApartKeepsThePicture(_ how: String) async throws {
+        let session = try session(.eight)
+        func add(_ name: String, _ width: Int, _ height: Int, at origin: CGPoint, soft: Bool = false) throws -> UUID {
+            session.insert(image(try Self.ramp(width, height, soft: soft), name))
+            try change(session) { $0.transform.origin = origin }
+            return try #require(session.activeLayerID)
+        }
+        // Side by side, so it makes no difference which is over which.
+        let left = try add("Left", 40, 40, at: CGPoint(x: 5, y: 10))
+        var merged = [left]
+        if how == "two bases" {
+            merged = [try add("On Left", 50, 30, at: CGPoint(x: 0, y: 20))]
+            session.toggleClippingMask(merged[0])
+        }
+        let right = try add("Right", 30, 40, at: CGPoint(x: 70, y: 10))
+        merged.append(try add("On Right", 60, 20, at: CGPoint(x: 60, y: 20)))
+        session.toggleClippingMask(merged[1])
+        #expect(session.activeLayer?.maskSourceID == right)
+        session.selectLayers(Set(merged), primary: merged[1])
+        func shown() throws -> Data { try bytes(try SnapshotCompositor.composite(try #require(session.shownSnapshot()))) }
+        let before = try shown(), count = try #require(session.document?.layers.count), snapshot = try #require(session.shownSnapshot())
+        #expect(try bytes(try SnapshotCompositor.composite(snapshot, masking: [left, right], strips: 5))
+            == bytes(try SnapshotCompositor.composite(snapshot, masking: [left, right], strips: 1)))
+        await session.mergeLayers()
+        #expect(session.brushError == nil && session.document?.layers.count == count - 1 && session.activeLayer?.maskSourceID == nil)
+        let worst = zip(before, try shown()).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        #expect(worst <= 2, "\(worst)")
+    }
+
     /// ⌘E pressed twice merges down twice: the second waits for the first, which is composited off the main thread.
     @Test func mergingAgainMeanwhileWaitsItsTurn() async throws {
         let session = try session(.eight)

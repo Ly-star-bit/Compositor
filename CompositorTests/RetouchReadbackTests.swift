@@ -97,7 +97,8 @@ import Testing
         session.beginEdit("Drag")
         set(30)
         for part in AutoPortraitPart.allCases {
-            #expect(abs(try #require(session.autoPortraitLayer(part)).opacity - (try #require(before[part])) / 2) < 0.001, "\(part)")
+            // But for the blemishes, which go by their own amount alone.
+            #expect(abs(try #require(session.autoPortraitLayer(part)).opacity - (try #require(before[part])) / (part == .blemishes ? 1 : 2)) < 0.001, "\(part)")
         }
         // Through nothing and through the top, and back to where it was.
         for strength in [0, 100, 60] as [Double] { set(strength) }
@@ -105,6 +106,20 @@ import Testing
         for part in AutoPortraitPart.allCases {
             #expect(abs(try #require(session.autoPortraitLayer(part)).opacity - (try #require(before[part]))) < 0.001, "\(part)")
         }
+    }
+
+    /// The blemishes' amount is what their layer is at, whatever the strength: in a project from before that too, where a
+    /// strength of 60 had them at less.
+    @Test func theBlemishesAreReadByThemselves() throws {
+        var options = Self.everything(); options.strength = 35; options.style = .refined; options.amounts[.blemishes] = 70
+        var state = PortraitPanelState(reading: try Self.project(options))
+        #expect(state.auto.strength == 35 && abs(state.auto.amount(.blemishes) - 70) < 0.1 && state.auto.amount(.lips) == 100)
+        let old = try Self.project(Self.everything())
+        try Self.change(old, .blemishes) { $0.opacity = 0.48 }
+        state = PortraitPanelState(reading: old)
+        #expect(state.auto.strength == 60 && abs(state.auto.amount(.blemishes) - 48) < 0.1)
+        options = state.auto; options.strength = 100; state.change(options, in: old)
+        #expect(abs(try #require(old.autoPortraitLayer(.blemishes)).opacity - 0.48) < 1e-6)
     }
 
     /// Even with settings that don't know of it, a part set by hand is scaled, not reset.

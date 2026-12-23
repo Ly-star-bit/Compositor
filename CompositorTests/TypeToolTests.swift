@@ -51,6 +51,25 @@ struct TypeToolTests {
         #expect(session.activeLayer?.liveText != nil)
     }
 
+    /// An empty line is as wide as nothing, however the lines line up: the same picture as with a letter of no width in it.
+    @Test(arguments: Compositor.TextAlignment.allCases) func emptyLinesTakeNoWidth(alignment: Compositor.TextAlignment) throws {
+        for (content, filled) in [("Title\n\nMore", "Title\n\u{200B}\nMore"), ("春眠\n\n", "春眠\n\u{200B}\n"), ("\n\na\n", "\u{200B}\n\u{200B}\na\n")] {
+            var style = LayerTextStyle()
+            style.alignment = alignment
+            style.content = filled
+            let expected = try EditorSession.textImage(style)
+            style.content = content
+            let image = try EditorSession.textImage(style)
+            #expect(image.width == expected.width && image.height == expected.height && image.width < 400)
+            #expect(image.dataProvider?.data == expected.dataProvider?.data)
+
+            let session = makeSession()
+            session.beginText(at: CGPoint(x: 300, y: 200))
+            session.textDraft?.style = style
+            #expect(session.finishText() && session.activeLayer?.liveText?.style == style)
+        }
+    }
+
     @Test func textColorPickerPreviewsAndRestoresDraft() throws {
         let session = makeSession()
         session.beginText(at: CGPoint(x: 30, y: 40))

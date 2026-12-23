@@ -31,6 +31,8 @@ nonisolated enum MaskExtent {
         if let known = lock.withLock({ entries[key] }), known.image === mask { return known.extent }
         guard let data = mask.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
               CFDataGetLength(data) >= mask.bytesPerRow * (mask.height - 1) + mask.width else { return whole }
+        // Held to the end: a painted mask's bytes stay only while its data does.
+        defer { withExtendedLifetime(data) {} }
         var top = mask.height, bottom = -1, left = mask.width, right = -1
         for row in 0..<mask.height {
             let line = bytes + row * mask.bytesPerRow

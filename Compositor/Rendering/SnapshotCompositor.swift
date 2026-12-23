@@ -34,13 +34,18 @@ nonisolated struct SnapshotCompositor {
     private var below: CGImage?
     /// Camera Raw layers' pictures worked out already, each in its place in the document, and at this depth.
     private var made: [UUID: (image: CGImage, frame: CGRect)] = [:]
+    /// HDR layers drawn without their light brighter than white, as nothing over them recolors it.
+    private var clipped: Set<UUID> = []
 
     /// `region` of the document (all of it, when left out) flattened: at 8 bits a channel; with `sixteenBit` at 16; and
     /// with `hdr` too in half floats, keeping light brighter than white. Where strips can be used there is one for each
     /// of `cores`, or as many as `strips` says, for the tests that check any number comes out alike. `below`: the region of
     /// the layers under these, composited already. `made`: the pictures of Camera Raw layers there are (`picture(under:)`).
+    /// `clipping`: HDR layers to cut off at white before anything is drawn over them. `masking`: layers not drawn, there only
+    /// for the ones clipped to them.
     static func composite(_ snapshot: ProjectSnapshot, region: CGRect? = nil, sixteenBit: Bool = false, hdr: Bool = false,
-                          over below: CGImage? = nil, made: [UUID: (image: CGImage, frame: CGRect)] = [:],
+                          over below: CGImage? = nil, made: [UUID: (image: CGImage, frame: CGRect)] = [:], clipping: Set<UUID> = [],
+                          masking: Set<UUID> = [],
                           cores: Int = ProcessInfo.processInfo.activeProcessorCount, strips: Int? = nil) throws -> CGImage {
         for layer in snapshot.manifest.layers {
             guard layer.imageFile == nil || snapshot.images[layer.id] != nil,
@@ -52,8 +57,33 @@ nonisolated struct SnapshotCompositor {
             var compositor = SnapshotCompositor(snapshot, sixteenBit: sixteenBit, hdr: hdr && sixteenBit)
             compositor.below = below
             compositor.made = made
+            compositor.clipped = clipping
+            compositor.visible.removeAll(where: masking.contains)
             return try compositor.composite(region, cores: cores, strips: strips)
         }
+    }
+
+    /// `region` of the document (all of it, when left out) flattened as the canvas shows it, at 8 bits a channel or 16: an
+    /// adjustment over an HDR layer works on the light it has brighter than white, and only what comes of it is cut off
+    /// at white. Without such a layer it's `composite`'s.
+    static func shown(_ snapshot: ProjectSnapshot, region: CGRect? = nil, sixteenBit: Bool = false,
+                      cores: Int = ProcessInfo.processInfo.activeProcessorCount) throws -> CGImage {
+        let (recolored, others) = brightLayers(snapshot)
+        guard !recolored.isEmpty else { return try composite(snapshot, region: region, sixteenBit: sixteenBit, cores: cores) }
+        let flat = try composite(snapshot, region: region, sixteenBit: true, hdr: true, clipping: others, cores: cores)
+        return try autoreleasepool { sixteenBit ? try DeepLayer.image(flat) : try DeepLayer.dithered(flat) }
+    }
+
+    /// The HDR layers that show, in two: those with an adjustment drawn over them, whose brighter light the canvas uses
+    /// too (`EditorCanvas.gpuLayers`), and the others.
+    static func brightLayers(_ snapshot: ProjectSnapshot) -> (recolored: Set<UUID>, others: Set<UUID>) {
+        guard snapshot.images.values.contains(where: \.isHDR) else { return ([], []) }
+        let visible = LayerHierarchy.visibleLayers(snapshot.manifest.layers)
+        let top = visible.lastIndex { $0.adjustment != nil } ?? 0
+        func bright(_ layers: ArraySlice<ProjectLayerRecord>) -> Set<UUID> {
+            Set(layers.map(\.id).filter { snapshot.images[$0]?.isHDR == true })
+        }
+        return (bright(visible[..<top]), bright(visible[top...]))
     }
 
     /// What the Camera Raw layer `id` works on, and where that lies in the document: everything under it, or with the
@@ -172,7 +202,7 @@ nonisolated struct SnapshotCompositor {
         let made = ids.reduce(0) { total, id in
             guard let layer = records[id], let asset = snapshot.images[id] else { return total }
             let pixels = asset.image.width * asset.image.height
-            return total + (sixteenBit && asset.deep != nil && asset.raster != nil ? pixels * 8 : 0)
+            return total + (sixteenBit && asset.deep != nil && (asset.raster != nil || clipped.contains(id)) ? pixels * 8 : 0)
                 + (layer.effects?.visible.isEmpty == false ? pixels * 4 : 0)
         }
         return made <= Self.preparedBudget
@@ -198,9 +228,14 @@ nonisolated struct SnapshotCompositor {
         return pictures
     }
 
+    private func pixels(of asset: ImportedImage, _ id: UUID) -> CGImage {
+        guard sixteenBit, let deep = try? DeepLayer.flattened(asset) else { return asset.image }
+        return clipped.contains(id) ? (try? DeepLayer.image(deep)) ?? asset.image : deep
+    }
+
     private func picture(of id: UUID) -> Picture? {
         guard let layer = records[id], let asset = snapshot.images[id] else { return nil }
-        let image = sixteenBit ? (try? DeepLayer.flattened(asset)) ?? asset.image : asset.image
+        let image = pixels(of: asset, id)
         let mask = snapshot.mask(for: layer).flatMap { $0.clipImage(placement: $0.placement, over: layer.transform, width: image.width, height: image.height) }
         return Picture(image: image, mask: mask, effects: LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects))
     }
@@ -261,7 +296,7 @@ nonisolated struct SnapshotCompositor {
         }
         live.drawPicture = { id, target in
             guard let layer = records[id], layer.effects?.visible.isEmpty != false, let asset = snapshot.images[id] else { return false }
-            let image = sixteenBit ? (try? DeepLayer.flattened(asset)) ?? asset.image : asset.image
+            let image = pixels(of: asset, id)
             LayerRenderer.draw(image, transform: layer.transform, center: layer.transform.center, in: target)
             return true
         }
