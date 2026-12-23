@@ -13,7 +13,7 @@ struct CameraRawLensControls: View {
         _match = State(initialValue: profiles.flatMap { profiles in session.lensPhoto.map { profiles.match($0) } })
     }
 
-    private var lens: CameraRawLensProfile? { session.filterEdit?.settings.cameraRaw.optics.lens }
+    private var lens: CameraRawLensProfile? { session.filterEdit?.panelOptics.lens }
     /// The picked lens in the database, which one from another version's needn't be.
     private var measured: LensProfiles.Lens? { lens.flatMap { profiles?.lens(maker: $0.maker, model: $0.model) } }
     /// The photo's own lens, when it isn't what is set.

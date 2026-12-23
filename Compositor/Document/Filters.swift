@@ -780,7 +780,26 @@ final class FilterEdit {
     /// The layer's sides at or past the canvas's edge, where Gaussian and Motion Blur carry its edge pixels on rather
     /// than spreading into clear ones: they're given no padding.
     private(set) var canvasSides: LayerSides = []
-    var settings: FilterSettings
+    var settings: FilterSettings { didSet { sharePanelParts() } }
+    /// The parts of `settings.cameraRaw` that sections of the Camera Raw panel show, each set only when it changes: a section
+    /// that read `settings` itself would be made again for every slider anywhere in the panel.
+    private(set) var panelCurve = CameraRawCurveSettings()
+    private(set) var panelMixer = CameraRawMixerSettings()
+    private(set) var panelGrading = CameraRawGradingSettings()
+    private(set) var panelDetail = CameraRawDetailSettings()
+    private(set) var panelOptics = CameraRawOpticsSettings()
+    private(set) var panelGeometry = CameraRawGeometrySettings()
+    private(set) var panelCalibration = CameraRawCalibrationSettings()
+    private func sharePanelParts() {
+        let raw = settings.cameraRaw
+        if panelCurve != raw.curve { panelCurve = raw.curve }
+        if panelMixer != raw.mixer { panelMixer = raw.mixer }
+        if panelGrading != raw.grading { panelGrading = raw.grading }
+        if panelDetail != raw.detail { panelDetail = raw.detail }
+        if panelOptics != raw.optics { panelOptics = raw.optics }
+        if panelGeometry != raw.geometry { panelGeometry = raw.geometry }
+        if panelCalibration != raw.calibration { panelCalibration = raw.calibration }
+    }
     var preview = true
     var committing = false
     var previewError: String?
@@ -935,6 +954,8 @@ final class FilterEdit {
             try grow(to: area.applying(toPixels).integral)
         }
         try growForBlur()
+        // Not set by `didSet` here.
+        sharePanelParts()
     }
 
     /// The room a blur needs around the layer: about three standard deviations, or half a streak.

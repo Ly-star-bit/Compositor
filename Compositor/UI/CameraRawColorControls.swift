@@ -2,7 +2,7 @@ import SwiftUI
 
 struct CameraRawCurveControls: View {
     @Bindable var session: EditorSession
-    private var raw: CameraRawSettings { session.filterEdit?.settings.cameraRaw ?? CameraRawSettings() }
+    private var curveSettings: CameraRawCurveSettings { session.filterEdit?.panelCurve ?? CameraRawCurveSettings() }
     private var edit: FilterEdit? { session.filterEdit }
     /// What a drag on the parametric page is moving, picked when it starts and kept until it ends: a divider, or a tonal
     /// region and the amount it started at. The Point page's drags are the edit's `curveEditor`'s, as Image › Curves' are.
@@ -78,7 +78,7 @@ struct CameraRawCurveControls: View {
                 ToneGraph.grid(context, in: plot, color: palette.grid)
                 ToneGraph.baseline(context, in: plot, color: palette.baseline)
                 if parametric {
-                    let splits = [raw.curve.shadowSplit, raw.curve.darkSplit, raw.curve.lightSplit]
+                    let splits = [curveSettings.shadowSplit, curveSettings.darkSplit, curveSettings.lightSplit]
                     func x(_ split: Double) -> CGFloat { plot.minX + split / 100 * plot.width }
                     // The region being dragged, shaded across the plot.
                     if case .region(let key, _) = drag {
@@ -103,12 +103,12 @@ struct CameraRawCurveControls: View {
                         if case .divider(index) = drag { active = true }
                         context.fill(handle, with: .color(active ? Color.accentColor : palette.ink.opacity(0.7)))
                     }
-                    ToneGraph.strokeCurve(context, ToneGraph.curve((0..<128).map { raw.curve.parametric(Double($0) / 127) }, in: plot),
+                    ToneGraph.strokeCurve(context, ToneGraph.curve((0..<128).map { curveSettings.parametric(Double($0) / 127) }, in: plot),
                                           color: palette.ink)
                 } else {
                     let channel = CameraRawPointChannel.allCases.firstIndex(of: edit?.cameraRawPointChannel ?? .rgb) ?? 0
                     let color = palette.channel(channel)
-                    ToneGraph.strokeCurve(context, ToneGraph.curve(raw.curve.channelTable(currentPoints).map(Double.init), in: plot),
+                    ToneGraph.strokeCurve(context, ToneGraph.curve(curveSettings.channelTable(currentPoints).map(Double.init), in: plot),
                                           color: color)
                     let selected = edit?.curveEditor.selected(in: currentPoints)
                     for (index, point) in currentPoints.enumerated() {
@@ -136,12 +136,15 @@ struct CameraRawCurveControls: View {
             })
         }
         .toneGraphWell(palette)
-        .task(id: edit?.curveTones, priority: .utility) {
-            // They wait for a slider to rest; drawing the curve doesn't change them.
-            if tones != nil { try? await Task.sleep(for: .milliseconds(80)) }
-            guard !Task.isCancelled, let counted = await edit?.curveTones.count(), !Task.isCancelled else { return }
-            tones = counted
-        }
+        // On its own: what the tones are counted from changes with sliders outside the curve.
+        .background { OnItsOwn { Color.clear
+            .task(id: edit?.curveTones, priority: .utility) {
+                // They wait for a slider to rest; drawing the curve doesn't change them.
+                if tones != nil { try? await Task.sleep(for: .milliseconds(80)) }
+                guard !Task.isCancelled, let counted = await edit?.curveTones.count(), !Task.isCancelled else { return }
+                tones = counted
+            }
+        } }
         .curveKeys($graphFocused, isActive: edit?.cameraRawCurvePage == .point, change: changeCurve)
         .accessibilityElement()
         .accessibilityLabel(edit?.cameraRawCurvePage == .point ? "Curve, \((edit?.cameraRawPointChannel ?? .rgb).title)" : "Parametric curve")
@@ -160,12 +163,12 @@ struct CameraRawCurveControls: View {
 
     /// What VoiceOver says of the parametric curve. The sliders under it set the same four.
     private var spokenRegions: String {
-        let curve = raw.curve
+        let curve = curveSettings
         func whole(_ value: Double) -> Int { Int(value.rounded()) }
         return String(localized: "Highlights \(whole(curve.highlights)), lights \(whole(curve.lights)), darks \(whole(curve.darks)), shadows \(whole(curve.shadows))")
     }
 
-    private var currentPoints: [CurvePoint] { raw.curve[edit?.cameraRawPointChannel ?? .rgb] }
+    private var currentPoints: [CurvePoint] { curveSettings[edit?.cameraRawPointChannel ?? .rgb] }
 
     /// Something done to the point curve through the edit's editor.
     private func changeCurve(_ action: CurveChange) {
@@ -179,7 +182,7 @@ struct CameraRawCurveControls: View {
     }
 
     private func slider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawCurveSettings, Double>, _ range: ClosedRange<Double>, _ reset: Double, _ help: LocalizedStringResource) -> some View {
-        RawSliderRow(title: title, value: raw.curve[keyPath: key], range: range, defaultValue: reset, help: help,
+        RawSliderRow(title: title, value: curveSettings[keyPath: key], range: range, defaultValue: reset, help: help,
                      set: { value in update { $0.curve[keyPath: key] = value } },
                      drag: { value in update { $0.curve[keyPath: key] = value } },
                      reset: { update { $0.curve[keyPath: key] = reset } }, target: key)
@@ -190,14 +193,14 @@ struct CameraRawCurveControls: View {
     private func parametricDrag(at start: CGPoint, in size: CGSize) -> Drag {
         let plot = plot(in: size)
         let tone = Double(ToneGraph.level(at: start, in: plot).x) * 100
-        let splits = [raw.curve.shadowSplit, raw.curve.darkSplit, raw.curve.lightSplit]
+        let splits = [curveSettings.shadowSplit, curveSettings.darkSplit, curveSettings.lightSplit]
         // The dividers' strip, and the foot of the plot just above it.
         if start.y > plot.maxY - 6 {
             return .divider(splits.indices.min { abs(splits[$0] - tone) < abs(splits[$1] - tone) } ?? 0)
         }
         let key: WritableKeyPath<CameraRawCurveSettings, Double> = tone < splits[0] ? \.shadows : tone < splits[1] ? \.darks
             : tone < splits[2] ? \.lights : \.highlights
-        return .region(key, raw.curve[keyPath: key])
+        return .region(key, curveSettings[keyPath: key])
     }
 
     private func continueDrag(_ value: DragGesture.Value, in size: CGSize) {
@@ -263,7 +266,7 @@ private enum CurvePreset: Hashable {
 
 struct CameraRawMixerControls: View {
     @Bindable var session: EditorSession
-    private var raw: CameraRawSettings { session.filterEdit?.settings.cameraRaw ?? CameraRawSettings() }
+    private var mixer: CameraRawMixerSettings { session.filterEdit?.panelMixer ?? CameraRawMixerSettings() }
     private var edit: FilterEdit? { session.filterEdit }
     /// What a drag in the graph is moving, picked when it starts and kept until it ends, as Image › Curves does: a
     /// point (by index), a divider, or a tonal region and the amount it started at.
@@ -306,7 +309,7 @@ struct CameraRawMixerControls: View {
 
     private func colorSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawMixerSettings, [Double]>, _ help: LocalizedStringResource) -> some View {
         let index = min(7, edit?.cameraRawMixerSwatch ?? 0)
-        return RawSliderRow(title: title, value: raw.mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
+        return RawSliderRow(title: title, value: mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
                             set: { value in update { $0.mixer[keyPath: key][index] = value } },
                             drag: { value in update { $0.mixer[keyPath: key][index] = value } },
                             reset: { update { $0.mixer[keyPath: key][index] = 0 } }, target: [AnyHashable(key), index])
@@ -316,7 +319,7 @@ struct CameraRawMixerControls: View {
         let key = mixerKey
         let name = CameraRawMixerSettings.names[index].localized
         let help: LocalizedStringResource = "\((edit?.cameraRawMixerTab ?? .hue).title) of \(name)."
-        return RawSliderRow(title: "\(name)", value: raw.mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
+        return RawSliderRow(title: "\(name)", value: mixer[keyPath: key][index], range: -100...100, track: familyTrack(index, key), help: help,
                             set: { value in update { $0.mixer[keyPath: key][index] = value } },
                             drag: { value in update { $0.mixer[keyPath: key][index] = value } },
                             reset: { update { $0.mixer[keyPath: key][index] = 0 } }, target: [AnyHashable(key), index])
@@ -354,8 +357,8 @@ struct CameraRawMixerControls: View {
                 } label: { Image(systemName: "eyedropper") }
                 .help("Click the picture to save a color. Up to eight colors.")
                 .tint(edit?.samplesPointColor == true ? Color.accentColor : Color.secondary)
-                ForEach(raw.mixer.points.indices, id: \.self) { index in
-                    let point = raw.mixer.points[index]
+                ForEach(mixer.points.indices, id: \.self) { index in
+                    let point = mixer.points[index]
                     Button { session.filterEdit?.cameraRawPointIndex = index } label: {
                         Circle().fill(Color(hue: point.hue / 360, saturation: point.saturation, brightness: point.luminance))
                             .frame(width: 16, height: 16)
@@ -365,17 +368,17 @@ struct CameraRawMixerControls: View {
                     .help("Select this picked color.")
                 }
             }
-            if raw.mixer.points.indices.contains(edit?.cameraRawPointIndex ?? 0) {
+            if mixer.points.indices.contains(edit?.cameraRawPointIndex ?? 0) {
                 pointSlider("Hue Shift", \.hueShift, help: "Shifts the picked color around the color wheel.",
-                           track: .hue(raw.mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
+                           track: .hue(mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
                 pointSlider("Saturation Shift", \.saturationShift, help: "Makes the picked color stronger or quieter.",
-                           track: .saturation(raw.mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
+                           track: .saturation(mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
                 pointSlider("Luminance Shift", \.luminanceShift, help: "Makes the picked color lighter or darker.",
-                           track: .luminance(raw.mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
+                           track: .luminance(mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
                 pointSlider("Hue Range", \.hueRange, help: "How far in hue the adjustment reaches.", range: 5...180, reset: 30)
                 pointSlider("Saturation Range", \.saturationRange, help: "How far in saturation the adjustment reaches.", range: 0.05...1, reset: 0.4)
                 pointSlider("Luminance Range", \.luminanceRange, help: "How far in brightness the adjustment reaches.", range: 0.05...1, reset: 0.4)
-                Toggle("Visualize Range", isOn: Binding(get: { raw.mixer.points[edit?.cameraRawPointIndex ?? 0].visualize },
+                Toggle("Visualize Range", isOn: Binding(get: { mixer.points[edit?.cameraRawPointIndex ?? 0].visualize },
                                                        set: { value in updatePoint { $0.visualize = value } }))
                     .help("Dims the picture outside this color's range. It is not kept when you press OK.")
             }
@@ -392,7 +395,7 @@ struct CameraRawMixerControls: View {
     private func pointSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawPointColor, Double>, help: LocalizedStringResource,
                              range: ClosedRange<Double> = -100...100, reset: Double = 0, track: CameraRawSliderTrack = .plain) -> some View {
         let index = edit?.cameraRawPointIndex ?? 0
-        return RawSliderRow(title: title, value: raw.mixer.points[index][keyPath: key], range: range, track: track, defaultValue: reset,
+        return RawSliderRow(title: title, value: mixer.points[index][keyPath: key], range: range, track: track, defaultValue: reset,
                             help: help,
                             set: { value in updatePoint { $0[keyPath: key] = value } },
                             drag: { value in updatePoint { $0[keyPath: key] = value } },
@@ -416,7 +419,7 @@ struct CameraRawMixerControls: View {
 
 struct CameraRawGradingControls: View {
     @Bindable var session: EditorSession
-    private var raw: CameraRawSettings { session.filterEdit?.settings.cameraRaw ?? CameraRawSettings() }
+    private var grading: CameraRawGradingSettings { session.filterEdit?.panelGrading ?? CameraRawGradingSettings() }
     private var page: CameraRawGradePage { session.filterEdit?.cameraRawGradePage ?? .threeWay }
 
     var body: some View {
@@ -439,10 +442,10 @@ struct CameraRawGradingControls: View {
             } else {
                 wheel(LocalizedStringResource(String.LocalizationValue(page.rawValue)), pageKey)
             }
-            slider("Blending", raw.grading.blending, 0...100, 50, "Controls how much the three tonal wheels overlap.") { value in
+            slider("Blending", grading.blending, 0...100, 50, "Controls how much the three tonal wheels overlap.") { value in
                 update { $0.grading.blending = value }
             }
-            slider("Balance", raw.grading.balance, -100...100, 0, "Shifts the wheels toward shadows or highlights.") { value in
+            slider("Balance", grading.balance, -100...100, 0, "Shifts the wheels toward shadows or highlights.") { value in
                 update { $0.grading.balance = value }
             }
         }
@@ -458,7 +461,7 @@ struct CameraRawGradingControls: View {
     }
 
     private func wheel(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawGradingSettings, CameraRawGradeWheel>) -> some View {
-        let wheel = raw.grading[keyPath: key]
+        let wheel = grading[keyPath: key]
         return VStack(spacing: 4) {
             Text(title).font(.caption).help("Drag inside the wheel. Angle sets hue, distance sets saturation.")
             GradeWheel(hue: wheel.hue, saturation: wheel.saturation,

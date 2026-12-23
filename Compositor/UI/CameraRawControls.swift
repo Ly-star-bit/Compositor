@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Draws `content` on its own, so that what it alone reads doesn't have the view around it made again.
-private struct OnItsOwn<Content: View>: View {
+struct OnItsOwn<Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View { content() }
 }

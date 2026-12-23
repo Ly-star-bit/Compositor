@@ -4,7 +4,7 @@ import SwiftUI
 struct CameraRawGeometryControls: View {
     @Bindable var session: EditorSession
     private var settings: FilterSettings { session.filterEdit?.settings ?? FilterSettings() }
-    private var raw: CameraRawSettings { settings.cameraRaw }
+    private var geometry: CameraRawGeometrySettings { session.filterEdit?.panelGeometry ?? CameraRawGeometrySettings() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -14,7 +14,7 @@ struct CameraRawGeometryControls: View {
                 Text($0.title)
             }
             .help("Off leaves the picture as it is. Guided straightens from lines you draw on the picture.")
-            if raw.geometry.upright == .guided {
+            if geometry.upright == .guided {
                 Button {
                     session.filterEdit?.drawingCameraRawGeometryGuide.toggle()
                     session.brushRevision += 1
@@ -27,7 +27,7 @@ struct CameraRawGeometryControls: View {
                     Text("Drag on the layer to place a guide. Draw at least two lines.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if !raw.geometry.guides.isEmpty {
+                if !geometry.guides.isEmpty {
                     Button("Clear Guides") {
                         update { $0.cameraRaw.geometry.guides = [] }
                     }
@@ -51,19 +51,19 @@ struct CameraRawGeometryControls: View {
     }
 
     private var uprightBinding: Binding<CameraRawUprightMode> {
-        Binding(get: { raw.geometry.upright }, set: { mode in
+        Binding(get: { geometry.upright }, set: { mode in
             update { $0.cameraRaw.geometry.upright = mode }
             if mode != .guided { session.filterEdit?.drawingCameraRawGeometryGuide = false }
         })
     }
 
     private func binding<T>(_ key: WritableKeyPath<CameraRawGeometrySettings, T>) -> Binding<T> {
-        Binding(get: { raw.geometry[keyPath: key] }, set: { value in update { $0.cameraRaw.geometry[keyPath: key] = value } })
+        Binding(get: { geometry[keyPath: key] }, set: { value in update { $0.cameraRaw.geometry[keyPath: key] = value } })
     }
 
     private func geometrySlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawGeometrySettings, Double>,
                                 range: ClosedRange<Double> = CameraRawGeometrySettings.toneRange, help: LocalizedStringResource) -> some View {
-        RawSliderRow(title: title, value: raw.geometry[keyPath: key], range: range, help: help,
+        RawSliderRow(title: title, value: geometry[keyPath: key], range: range, help: help,
                      set: { newValue in update { $0.cameraRaw.geometry[keyPath: key] = newValue } },
                      reset: { update { $0.cameraRaw.geometry[keyPath: key] = 0 } }, target: key)
     }
@@ -78,7 +78,7 @@ struct CameraRawGeometryControls: View {
 struct CameraRawCalibrationControls: View {
     @Bindable var session: EditorSession
     private var settings: FilterSettings { session.filterEdit?.settings ?? FilterSettings() }
-    private var raw: CameraRawSettings { settings.cameraRaw }
+    private var calibration: CameraRawCalibrationSettings { session.filterEdit?.panelCalibration ?? CameraRawCalibrationSettings() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -86,11 +86,11 @@ struct CameraRawCalibrationControls: View {
                 ForEach(CameraRawProcessVersion.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .help("Chooses how strongly the calibration sliders below are applied. Version 6 is the current default.")
-            Text(raw.calibration.process.summary)
+            Text(calibration.process.summary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .help(raw.calibration.process.summary)
+                .help(calibration.process.summary)
             Text("Shadows").font(.subheadline)
             calibrationSlider("Tint", \.shadowTint, help: "Adds green or magenta to the darkest tones.")
             Text("Red Primary").font(.subheadline)
@@ -106,11 +106,11 @@ struct CameraRawCalibrationControls: View {
     }
 
     private func binding<T>(_ key: WritableKeyPath<CameraRawCalibrationSettings, T>) -> Binding<T> {
-        Binding(get: { raw.calibration[keyPath: key] }, set: { value in update { $0.cameraRaw.calibration[keyPath: key] = value } })
+        Binding(get: { calibration[keyPath: key] }, set: { value in update { $0.cameraRaw.calibration[keyPath: key] = value } })
     }
 
     private func calibrationSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawCalibrationSettings, Double>, help: LocalizedStringResource) -> some View {
-        RawSliderRow(title: title, value: raw.calibration[keyPath: key], range: CameraRawCalibrationSettings.toneRange, help: help,
+        RawSliderRow(title: title, value: calibration[keyPath: key], range: CameraRawCalibrationSettings.toneRange, help: help,
                      set: { newValue in update { $0.cameraRaw.calibration[keyPath: key] = newValue } },
                      reset: { update { $0.cameraRaw.calibration[keyPath: key] = 0 } }, target: key)
     }

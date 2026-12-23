@@ -4,7 +4,7 @@ import SwiftUI
 struct CameraRawDetailControls: View {
     @Bindable var session: EditorSession
     private var settings: FilterSettings { session.filterEdit?.settings ?? FilterSettings() }
-    private var raw: CameraRawSettings { settings.cameraRaw }
+    private var detail: CameraRawDetailSettings { session.filterEdit?.panelDetail ?? CameraRawDetailSettings() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -26,8 +26,8 @@ struct CameraRawDetailControls: View {
                 slider("Luminance Contrast", \.noiseLuminanceContrast, range: CameraRawDetailSettings.unitRange, decimals: 0, reset: 0,
                        help: "Keeps local contrast after luminance smoothing.")
             }
-            .opacity(raw.detail.noiseLuminance > 0 ? 1 : 0.45)
-            .disabled(raw.detail.noiseLuminance <= 0)
+            .opacity(detail.noiseLuminance > 0 ? 1 : 0.45)
+            .disabled(detail.noiseLuminance <= 0)
             slider("Color", \.noiseColor, range: CameraRawDetailSettings.unitRange, decimals: 0, reset: 0,
                    help: "Smooths colored speckles.")
             Group {
@@ -36,15 +36,15 @@ struct CameraRawDetailControls: View {
                 slider("Color Smoothness", \.noiseColorSmoothness, range: CameraRawDetailSettings.unitRange, decimals: 0, reset: 50,
                        help: "Makes the color smoothing softer or tighter.")
             }
-            .opacity(raw.detail.noiseColor > 0 ? 1 : 0.45)
-            .disabled(raw.detail.noiseColor <= 0)
+            .opacity(detail.noiseColor > 0 ? 1 : 0.45)
+            .disabled(detail.noiseColor <= 0)
         }
     }
 
     private func sharpenSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawDetailSettings, Double>, range: ClosedRange<Double>,
                                decimals: Int, reset: Double, maskingPreview: Bool = false, help: LocalizedStringResource) -> some View {
         let step = pow(10, Double(decimals))
-        return RawSliderRow(title: title, value: raw.detail[keyPath: key], range: range, decimals: decimals, defaultValue: reset, help: help,
+        return RawSliderRow(title: title, value: detail[keyPath: key], range: range, decimals: decimals, defaultValue: reset, help: help,
                             set: { assignDetail(key, $0, maskingPreview: false) },
                             drag: { assignDetail(key, ($0 * step).rounded() / step, maskingPreview: maskingPreview) },
                             reset: { assignDetail(key, reset, maskingPreview: false) }, target: key)
@@ -75,26 +75,26 @@ struct CameraRawOpticsControls: View {
     @Bindable var session: EditorSession
     @State private var search: Task<Void, Never>?
     private var settings: FilterSettings { session.filterEdit?.settings ?? FilterSettings() }
-    private var raw: CameraRawSettings { settings.cameraRaw }
+    private var optics: CameraRawOpticsSettings { session.filterEdit?.panelOptics ?? CameraRawOpticsSettings() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             // The profile's measured fringing is taken out in its place.
-            let isMeasured = raw.optics.usesLens && raw.optics.lens?.red.isEmpty == false
+            let isMeasured = optics.usesLens && optics.lens?.red.isEmpty == false
             Toggle("Remove Chromatic Aberration", isOn: binding(\.removeChromaticAberration))
                 .disabled(isMeasured)
                 .help(isMeasured ? "The lens profile already takes out the color fringing measured for this lens."
                       : "Pulls red and blue fringes apart toward the center to reduce color edging.")
             Toggle("Enable Lens Profile Corrections", isOn: enablesProfile)
                 .help("Corrects by the measurements of the lens the photo was taken with, or generically when none is chosen.")
-            if raw.optics.enableLensProfile {
+            if optics.enableLensProfile {
                 CameraRawLensControls(session: session)
                 opticsSlider("Distortion", \.profileDistortion, range: CameraRawOpticsSettings.unitRange, reset: 100,
                              help: "How much of the profile distortion correction is applied.")
-                    .disabled(raw.optics.lens?.distortion.isEmpty == true)
+                    .disabled(optics.lens?.distortion.isEmpty == true)
                 opticsSlider("Vignetting", \.profileVignetting, range: CameraRawOpticsSettings.unitRange, reset: 100,
                              help: "How much of the profile vignetting correction is applied.")
-                    .disabled(raw.optics.lens?.vignetting.isEmpty == true)
+                    .disabled(optics.lens?.vignetting.isEmpty == true)
             }
             Text("Manual").font(.subheadline)
             opticsSlider("Distortion", \.distortion, range: CameraRawOpticsSettings.toneRange, reset: 0,
@@ -133,7 +133,7 @@ struct CameraRawOpticsControls: View {
 
     /// Switched on, it looks for the photo's lens first; the switch doesn't wait for it to be found.
     private var enablesProfile: Binding<Bool> {
-        Binding(get: { raw.optics.enableLensProfile || search != nil }, set: { on in
+        Binding(get: { optics.enableLensProfile || search != nil }, set: { on in
             search?.cancel()
             search = nil
             guard on else { update { $0.cameraRaw.optics.enableLensProfile = false }; return }
@@ -145,12 +145,12 @@ struct CameraRawOpticsControls: View {
     }
 
     private func binding(_ key: WritableKeyPath<CameraRawOpticsSettings, Bool>) -> Binding<Bool> {
-        Binding(get: { raw.optics[keyPath: key] }, set: { newValue in update { $0.cameraRaw.optics[keyPath: key] = newValue } })
+        Binding(get: { optics[keyPath: key] }, set: { newValue in update { $0.cameraRaw.optics[keyPath: key] = newValue } })
     }
 
     private func opticsSlider(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawOpticsSettings, Double>, range: ClosedRange<Double>,
                               reset: Double, help: LocalizedStringResource) -> some View {
-        RawSliderRow(title: title, value: raw.optics[keyPath: key], range: range, defaultValue: reset, help: help,
+        RawSliderRow(title: title, value: optics[keyPath: key], range: range, defaultValue: reset, help: help,
                      set: { newValue in update { $0.cameraRaw.optics[keyPath: key] = newValue } },
                      drag: { rawValue in
                          let stepped = range.lowerBound < 0 ? rawValue : rawValue.rounded()
@@ -165,12 +165,12 @@ struct CameraRawOpticsControls: View {
             Text(title).font(.caption).foregroundStyle(.secondary).help(help)
             HStack(spacing: 8) {
                 Text("Low").font(.caption2).help("Start of the hue range, in degrees.")
-                CameraRawSlider(value: raw.optics[keyPath: low], range: CameraRawOpticsSettings.hueRange, track: .plain,
+                CameraRawSlider(value: optics[keyPath: low], range: CameraRawOpticsSettings.hueRange, track: .plain,
                                 help: "Start of the hue range, in degrees.",
                                 onChange: { value in update { $0.cameraRaw.optics[keyPath: low] = value.rounded() } },
                                 onReset: { update { $0.cameraRaw.optics[keyPath: low] = low == \.purpleHueLow ? 270 : 60 } })
                 Text("High").font(.caption2).help("End of the hue range, in degrees.")
-                CameraRawSlider(value: raw.optics[keyPath: high], range: CameraRawOpticsSettings.hueRange, track: .plain,
+                CameraRawSlider(value: optics[keyPath: high], range: CameraRawOpticsSettings.hueRange, track: .plain,
                                 help: "End of the hue range, in degrees.",
                                 onChange: { value in update { $0.cameraRaw.optics[keyPath: high] = value.rounded() } },
                                 onReset: { update { $0.cameraRaw.optics[keyPath: high] = high == \.purpleHueHigh ? 310 : 120 } })

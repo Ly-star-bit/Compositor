@@ -21,6 +21,43 @@ struct CameraRawSliderTests {
         }
     }
 
+    /// Each section is shown its own part of the settings, and follows what's set from elsewhere, as by a preset or Undo.
+    @Test func aSectionShowsWhatIsSetFromElsewhere() async throws {
+        let session = try CameraRawLayerRenderingTests.session()
+        session.beginFilter(.cameraRaw)
+        let edit = try #require(session.filterEdit)
+        defer { session.cancelFilter() }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: CameraRawMixerControls(session: session))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func rest() async throws { try await Task.sleep(for: .milliseconds(200)) }
+        func shown(_ view: NSView) -> [String] { ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(shown) }
+        try await rest()
+        var settings = edit.settings
+        settings.cameraRaw.curve.shadows = 11
+        settings.cameraRaw.mixer.hue[2] = 37
+        settings.cameraRaw.grading.blending = 61
+        settings.cameraRaw.detail.sharpenAmount = 21
+        settings.cameraRaw.optics.distortion = 4
+        settings.cameraRaw.geometry.vertical = 5
+        settings.cameraRaw.calibration.shadowTint = 6
+        session.updateFilter(settings, preview: true)
+        func agree() -> Bool {
+            let raw = edit.settings.cameraRaw
+            return edit.panelCurve == raw.curve && edit.panelMixer == raw.mixer && edit.panelGrading == raw.grading && edit.panelDetail == raw.detail
+                && edit.panelOptics == raw.optics && edit.panelGeometry == raw.geometry && edit.panelCalibration == raw.calibration
+        }
+        #expect(agree())
+        try await rest()
+        #expect(shown(host).contains("+37"))
+        session.undoFilterChange()
+        #expect(agree() && edit.panelMixer.hue[2] == 0)
+        try await rest()
+        #expect(!shown(host).contains("+37"))
+    }
+
     /// A row that looks as it did isn't made again, unless what it changes is another thing: a number typed after picking
     /// the second goes to the second.
     @Test func aRowThatLooksTheSameChangesWhatIsPickedNow() async throws {
