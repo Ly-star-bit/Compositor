@@ -4386,6 +4386,12 @@ extension CanvasView {
                 placed = placement.place(image, transform: transform)
             } else { return nil }
             guard var image = placed else { unsupported = true; return nil }
+            // A Camera Raw filter's preview that the sliders have moved on from follows them until the next one is there.
+            if let edit = session.filterEdit, edit.layerID == layer.id, session.adjustmentEditingID == nil, edit.showsFollowable,
+               let source = placement.place(edit.previewSource, transform: transform),
+               let followed = edit.following.apply(to: image, from: source, renderer: placement.renderer, shows: placement.shows) {
+                image = followed
+            }
             if let mask {
                 guard let placedMask = placement.place(mask, transform: transform, mask: true) else { unsupported = true; return nil }
                 image = GPUBlend.masked(image, by: placedMask)

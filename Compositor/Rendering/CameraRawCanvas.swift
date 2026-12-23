@@ -581,12 +581,74 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         return cube
     }
 
-    private static func look(_ image: CIImage, _ cube: Data, hdr: Bool) -> CIImage? {
+    fileprivate static func look(_ image: CIImage, _ cube: Data, hdr: Bool) -> CIImage? {
         func looked(_ image: CIImage) -> CIImage {
             image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": CameraRawLayer.dimension(of: cube), "inputCubeData": cube])
         }
         return hdr ? GPUAdjustment.dividingHighlights(of: image, looked) : looked(image)
     }
+}
+
+/// The Camera Raw filter's preview following its sliders on the canvas while the preview they make is on its way:
+/// grading all of a large photo takes longer than a frame, and zoomed in, a smaller copy would be seen as one. It takes
+/// two color tables: what the settings of the preview that shows make of each color alone, brought along with it, and
+/// what the sliders' newest do, made off the main thread in a few milliseconds.
+@MainActor final class CameraRawFilterFollowing {
+    /// Settings, what they make of each color alone (`perPixelCube`), and how many changes had been made when they were set.
+    struct Table {
+        let settings: CameraRawSettings
+        let cube: Data
+        let change: Int
+    }
+    /// The showing preview's. Nil when it isn't one to follow from.
+    var shown: Table?
+    private var next: Table?
+    /// The changes made to the sliders since the panel opened.
+    private(set) var changes = 0
+    private var wanted: CameraRawSettings?
+    private var isMaking = false
+
+    /// The sliders are at `settings` now. `ready` is told when there's a table to draw them by.
+    func follow(_ settings: CameraRawSettings, brightness: CameraRawTables.Brightness, ready: @escaping () -> Void) {
+        changes += 1
+        wanted = settings
+        make(brightness, ready)
+    }
+
+    /// One table at a time: the newest settings there are go next.
+    private func make(_ brightness: CameraRawTables.Brightness, _ ready: @escaping () -> Void) {
+        guard !isMaking, let settings = wanted else { return }
+        let change = changes
+        wanted = nil
+        isMaking = true
+        Task { [weak self] in
+            let cube = await Task.detached(priority: .userInitiated) { try? settings.perPixelCube(brightness: brightness) }.value
+            guard let self else { return }
+            isMaking = false
+            if let cube {
+                next = Table(settings: settings, cube: cube, change: change)
+                ready()
+            }
+            make(brightness, ready)
+        }
+    }
+
+    /// `preview`, made from `source` and placed as it is, changed by what going on to the sliders' newest settings comes
+    /// to. Nil when it shows them already, or when that can't be told color by color.
+    func apply(to preview: CIImage, from source: CIImage, renderer: GPUCanvasRenderer, shows: CGRect?) -> CIImage? {
+        guard let shown, let next, next.change > shown.change, next.cube != shown.cube, next.settings.reach == shown.settings.reach,
+              next.settings.optics == shown.settings.optics, let looked = CameraRawPictures.look(source, next.cube, hdr: false) else { return nil }
+        // Into a texture of its own first, as a layer's is: worked out in one render with the old table's colors, Core
+        // Image can take the two tables for one.
+        let after = renderer.keep(looked.cropped(to: shows?.intersection(preview.extent) ?? preview.extent)) ?? looked
+        guard let before = CameraRawPictures.look(source, shown.cube, hdr: false) else { return nil }
+        return FollowingKernel.apply(preview, now: after, then: before, keepsCoverage: true)
+    }
+}
+
+extension CameraRawSettings {
+    /// Whether a picture graded with these has each pixel where its source does, to be followed color by color.
+    var keepsPixelsInPlace: Bool { !adjustsGeometry && !optics.movesPixels && optics.lensCorrection == nil }
 }
 
 nonisolated private extension CameraRawSettings {

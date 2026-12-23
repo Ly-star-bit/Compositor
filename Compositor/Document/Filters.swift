@@ -904,6 +904,18 @@ final class FilterEdit {
     @ObservationIgnored var pendingTransform: LayerTransform?
     /// Reject a render started before the blur's padded pixel grid changed.
     @ObservationIgnored var previewSourceVersion: UInt64 = 0
+    /// Carries `preparedPreview` on to newer settings on the canvas until the next one is made.
+    @ObservationIgnored let following = CameraRawFilterFollowing()
+    /// Whether that can be done color by color: the Camera Raw filter on a large 8-bit picture, with nothing keeping
+    /// parts of it as they were.
+    var canBeFollowed: Bool {
+        kind == .cameraRaw && selection == nil && cameraRawMask == nil && hdrPreviewSource == nil
+            && previewSource.bitsPerComponent == 8 && previewSource.width * previewSource.height > 2_500_000
+    }
+    /// Whether the picture showing now is one to carry on from: a whole preview of the grade itself.
+    var showsFollowable: Bool {
+        preview && !drawsBefore && preparedPreview != nil && preparedIsGrade && !preparedIsSmall && !showsCameraRawView && canBeFollowed
+    }
     /// Camera Raw's adaptive sliders read the picture before any change, which stays the same while the panel is open:
     /// measured once from the preview's source, again only when that changes.
     @ObservationIgnored private var cameraRawBrightness: (version: UInt64, value: CameraRawTables.Brightness)?
@@ -1411,6 +1423,11 @@ extension EditorSession {
         }
         edit.pending = edit.previewJob
         edit.pendingTransform = edit.grownTransform
+        // Until that's made, the canvas carries the preview there is on to these settings, unless a small one comes as soon.
+        if adjustmentEditingID == nil, edit.canBeFollowed, dragFactor(for: edit) == nil, let brightness = edit.previewBrightness,
+           let settings = edit.pending?.settings.cameraRaw, settings.keepsPixelsInPlace {
+            edit.following.follow(settings.asLayer, brightness: brightness) { [weak self] in self?.cameraRawPictures.whenReady?() }
+        }
         renderFilterPreview(edit)
     }
 
@@ -1432,6 +1449,15 @@ extension EditorSession {
         // to 120 ms for one of them. A Camera Raw layer's canvas follows the slider meanwhile, so while one is dragged only
         // the first preview is: the others give way until one comes late, and no more once that happened twice in a row, as
         // on a Mac with much else to do.
+        // A whole preview brings the table its settings make of each color, for the canvas to follow the sliders from.
+        let change = edit.following.changes
+        let followed = adjustmentEditingID == nil && factor == nil && edit.canBeFollowed && job.settings.cameraRaw.keepsPixelsInPlace
+            ? job.settings.cameraRaw.asLayer : nil
+        let table = followed.flatMap { settings in
+            job.cameraRawBrightness.map { brightness in
+                Task.detached(priority: .userInitiated) { try? settings.perPixelCube(brightness: brightness) }
+            }
+        }
         let press = adjustmentEditingID != nil && edit.latePresses < 2 ? edit.changePress : nil
         let pace = edit.previewPace.flatMap { $0.press == press ? $0 : nil }, givesWay = pace?.isLate == false
         edit.previewTask = Task { @MainActor [weak self, weak edit] in
@@ -1461,6 +1487,7 @@ extension EditorSession {
                 }
             }.value
             if let self, let edit, edit.preview, let image = result.0 { await self.sendPreview(image, of: edit, at: placement) }
+            let cube = await table?.value
             guard let self, let edit, self.filterEdit === edit, !Task.isCancelled else {
                 if let image = result.0, image !== job.image { GPUCanvasRenderer.shared?.release(image) }
                 if job.cameraRawUsesGPU { Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() } }
@@ -1489,6 +1516,9 @@ extension EditorSession {
                 edit.preparedTransform = placement
                 edit.preparedSettings = current ? job.settings : nil
                 edit.preparedIsGrade = !job.showsCameraRawView
+                edit.following.shown = followed.flatMap { settings in
+                    cube.map { CameraRawFilterFollowing.Table(settings: settings, cube: $0, change: change) }
+                }
                 self.brushRevision += 1
             }
             self.renderFilterPreview(edit)
