@@ -59,6 +59,69 @@ import Testing
         #expect(shown.allSatisfy { renderer.cachedLevels(of: $0).isEmpty })
     }
 
+    /// While a slider of the filter is held, its preview is made only as sharp as the screen shows the layer, and close to
+    /// the whole one made small. Let go, or rested, the whole one comes, the same bytes as without the press, and OK while
+    /// it's held keeps every pixel.
+    @Test(arguments: [false, true]) func aHeldSlidersPreviewIsOnlyAsSharpAsTheScreen(isSelected: Bool) async throws {
+        let session = try Made.session(.eight, Made.picture(2400, 1600))
+        if isSelected {
+            session.document?.selection = DocumentSelection(path: CGPath(rect: CGRect(x: 0, y: 0, width: 1100, height: 1600), transform: nil))
+        }
+        let (canvas, window) = try canvas(session)
+        defer { _ = window }
+        session.viewport.fit(documentSize: try #require(session.document).size)
+        session.beginFilter(.cameraRaw)
+        let edit = try #require(session.filterEdit)
+        func wait() async throws { for _ in 0..<2000 where edit.previewTask != nil || edit.pending != nil { try await Task.sleep(for: .milliseconds(5)) } }
+        func set(_ exposure: Double) async throws {
+            var settings = edit.settings
+            settings.cameraRaw.exposure = exposure; settings.cameraRaw.clarity = 20
+            session.updateFilter(settings, preview: true)
+            try await wait()
+        }
+        func waitForTheWholeOne() async throws { for _ in 0..<2000 where edit.preparedIsSmall || edit.previewTask != nil { try await Task.sleep(for: .milliseconds(5)) } }
+        try await set(0.6)
+        let whole = try Made.bytes(#require(edit.preparedPreview))
+        let wholePicture = try #require(edit.preparedPreview)
+        #expect(!edit.preparedIsSmall && wholePicture.width == 2400)
+
+        edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
+        try await set(0.3)
+        try await set(0.6)
+        let small = try #require(edit.preparedPreview)
+        #expect(edit.preparedIsSmall && edit.wholePreview == nil)
+        #expect(small.width < 1200, "\(small.width) across")
+        _ = try shot(canvas)
+        let reduced = try BrushRaster.context(width: small.width, height: small.height, mask: false)
+        BrushRaster.draw(wholePicture, in: CGRect(x: 0, y: 0, width: small.width, height: small.height), mask: false, context: reduced)
+        let wanted = try Made.bytes(#require(reduced.makeImage())), made = try Made.bytes(small)
+        // Over the rows themselves: a picture's data can run on past them.
+        #expect(reduced.width == small.width && reduced.height == small.height)
+        let length = small.height * small.width * 4
+        let apart = Double(zip(wanted.prefix(length), made.prefix(length)).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(length)
+        print("a held slider's preview against the whole one made small: \(apart) levels apart on average")
+        #expect(apart < 2)
+
+        edit.curveEditor.isTyping(false)
+        try await waitForTheWholeOne()
+        #expect(!edit.preparedIsSmall)
+        #expect(try Made.bytes(#require(edit.preparedPreview)) == whole, "let go, it's what it was without the press")
+
+        // Held and left where it is.
+        edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
+        try await set(0.4)
+        #expect(edit.preparedIsSmall)
+        try await Task.sleep(for: .milliseconds(300))
+        try await waitForTheWholeOne()
+        #expect(!edit.preparedIsSmall && edit.preparedPreview?.width == 2400, "rested")
+
+        try await set(0.5)
+        #expect(edit.preparedIsSmall, "moved again")
+        await session.commitFilter()
+        #expect(session.filterEdit == nil)
+        #expect(session.activeLayer?.asset?.image.width == 2400)
+    }
+
     /// While a slider of a layer's panel is dragged the previews after the first give way to the canvas, until one comes late
     /// for it, and no more after two such presses in a row. Typing a curve point's value is one press too, and a test can do that.
     @Test func aDragsPreviewsGiveWayWhileTheyKeepUp() async throws {

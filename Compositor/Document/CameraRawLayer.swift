@@ -157,7 +157,7 @@ extension EditorSession {
         layer.adjustment = adjustment
         layer.parentID = photo.parentID
         if !document.showsOnly(photo, image) { layer.maskSourceID = photo.id }
-        let shown = edit.preview && edit.preparedIsGrade && edit.preparedSettings?.cameraRaw == applied.cameraRaw ? edit.preparedPreview : nil
+        let shown = edit.preview && edit.preparedIsGrade && edit.preparedSettings?.cameraRaw == applied.cameraRaw ? edit.wholePreview : nil
 
         // Taken along, with its textures.
         if shown != nil { edit.preparedPreview = nil }

@@ -249,9 +249,9 @@ nonisolated struct FilterJob: @unchecked Sendable {
     var image: CGImage
     let settings: FilterSettings
     /// Pixels in `image` per original layer pixel, so a downscaled preview blurs proportionally less.
-    let scale: CGFloat
+    var scale: CGFloat
     let selection: SelectionClip?
-    let mapping: CGAffineTransform
+    var mapping: CGAffineTransform
     /// One seed for the whole edit so previews and OK give the same grain.
     var seed: UInt32 = 0
     /// Lens Effects' measure, in this image's pixels: the whole document's longer side, when the image is only part of
@@ -288,6 +288,26 @@ nonisolated struct FilterJob: @unchecked Sendable {
     var visualizesPointColor = -1
     /// Option-drag on Sharpening Masking. Preview only.
     var showsSharpenMask = false
+
+    /// Reads a copy of its picture `factor` the size instead, and returns it: `kept` when that's near enough the size.
+    mutating func shrink(by factor: CGFloat, or kept: CGImage?) throws -> CGImage {
+        let width = max(1, Int(CGFloat(image.width) * factor)), height = max(1, Int(CGFloat(image.height) * factor))
+        let small: CGImage
+        if let kept, kept.width >= width * 9 / 10, kept.width <= width * 5 / 4 {
+            small = kept
+        } else {
+            let context = try BrushRaster.context(width: width, height: height, mask: false)
+            BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
+            guard let made = context.makeImage() else { throw ExportError.render }
+            small = made
+        }
+        let across = CGFloat(image.width) / CGFloat(small.width), down = CGFloat(image.height) / CGFloat(small.height)
+        scale /= across
+        mapping = CGAffineTransform(scaleX: across, y: down).concatenating(mapping)
+        image = small
+        cameraRawUsesGPU = small.width * small.height >= MetalCameraRawLookup.minimumPixels
+        return small
+    }
 }
 
 nonisolated enum PixelFilter {
@@ -845,6 +865,19 @@ final class FilterEdit {
     /// The layer had no pixels yet (an empty layer); the filter started it from clear ones.
     @ObservationIgnored var startedEmpty = false
     @ObservationIgnored var preparedPreview: CGImage?
+    /// Whether `preparedPreview` was made from a smaller copy of the source, for a slider being held: it's shown, but
+    /// nothing reads its pixels or keeps it.
+    @ObservationIgnored var preparedIsSmall = false
+    /// `preparedPreview` where its pixels are the source's.
+    var wholePreview: CGImage? { preparedIsSmall ? nil : preparedPreview }
+    /// That copy, and what it was made from.
+    @ObservationIgnored var dragSource: (of: CGImage, image: CGImage)?
+    /// Its own, so a lens profile isn't worked over the whole picture again each time the slider is let go.
+    @ObservationIgnored let dragLensCache = CameraRawLensCache()
+    /// Set when a slider has rested while held: its preview is made whole.
+    @ObservationIgnored var dragRests = false
+    /// Waits for the slider to be let go, or to rest, after a small preview.
+    @ObservationIgnored var wholeTask: Task<Void, Never>?
     /// Where `preparedPreview` goes: the grown layer it was made from, or nil for the layer's own place. A blur grows
     /// the layer as it gets bigger; the last preview stays up where it belongs until the next one replaces it.
     @ObservationIgnored var preparedTransform: LayerTransform?
@@ -1333,6 +1366,8 @@ extension EditorSession {
                 edit.cameraRawMask?.recordStep(ofSettings: true)
             }
             edit.changePress = press
+            edit.dragRests = false
+            edit.wholeTask?.cancel()
         }
         edit.settings = settings
         edit.preview = preview
@@ -1364,6 +1399,9 @@ extension EditorSession {
         guard filterEdit === edit, edit.previewTask == nil, var job = edit.pending else { return }
         if job.kind == .cameraRaw { job.cameraRawBrightness = edit.previewBrightness; job.cameraRawLensCache = edit.lensCache }
         edit.pending = nil
+        let factor = dragFactor(for: edit), source = edit.previewSource
+        let kept = edit.dragSource.flatMap { $0.of === source ? $0.image : nil }
+        if factor != nil { job.cameraRawLensCache = edit.dragLensCache }
         let placement = edit.pendingTransform
         let sourceVersion = edit.previewSourceVersion
         let hdrSource = edit.kind.isAutomatic ? nil : edit.hdrPreviewSource
@@ -1376,7 +1414,7 @@ extension EditorSession {
         let press = adjustmentEditingID != nil && edit.latePresses < 2 ? edit.changePress : nil
         let pace = edit.previewPace.flatMap { $0.press == press ? $0 : nil }, givesWay = pace?.isLate == false
         edit.previewTask = Task { @MainActor [weak self, weak edit] in
-            let result = await Task.detached(priority: givesWay ? .utility : .userInitiated) { () -> (CGImage?, CameraRawScope?, String?, CameraRawTables.Brightness?, Duration) in
+            let result = await Task.detached(priority: givesWay ? .utility : .userInitiated) { () -> (CGImage?, CameraRawScope?, String?, CameraRawTables.Brightness?, Duration, CGImage?) in
                 var run = job
                 let start = ContinuousClock.now
                 // Measure once on the worker, then reuse it for every slider update in this session.
@@ -1384,19 +1422,21 @@ extension EditorSession {
                     run.cameraRawBrightness = CameraRawTables.brightness(of: run.image)
                 }
                 do {
+                    var small: CGImage?
+                    if let factor { small = try run.shrink(by: factor, or: kept) }
                     // An HDR layer previews from its HDR pixels, as OK makes it, shown clipped to white.
                     if let hdrSource {
                         let made = try PixelFilter.previewHDR(run, from: hdrSource)
                         let scope = run.kind == .cameraRaw ? try CameraRawScope.preview(run).scope : nil
-                        return (try DeepLayer.dithered(made), scope, nil, run.cameraRawBrightness, .now - start)
+                        return (try DeepLayer.dithered(made), scope, nil, run.cameraRawBrightness, .now - start, nil)
                     }
                     if run.kind == .cameraRaw {
                         let made = try CameraRawScope.preview(run)
-                        return (made.image, made.scope, nil, run.cameraRawBrightness, .now - start)
+                        return (made.image, made.scope, nil, run.cameraRawBrightness, .now - start, small)
                     }
-                    return (try PixelFilter.run(run), nil, nil, run.cameraRawBrightness, .now - start)
+                    return (try PixelFilter.run(run), nil, nil, run.cameraRawBrightness, .now - start, small)
                 } catch {
-                    return (nil, nil, error.localizedDescription, run.cameraRawBrightness, .now - start)
+                    return (nil, nil, error.localizedDescription, run.cameraRawBrightness, .now - start, nil)
                 }
             }.value
             if let self, let edit, edit.preview, let image = result.0 { await self.sendPreview(image, of: edit, at: placement) }
@@ -1418,16 +1458,49 @@ extension EditorSession {
             // render from the grown layer replaces it.
             let current = sourceVersion == edit.previewSourceVersion
             if current, let brightness = result.3 { edit.cachePreviewBrightness(brightness) }
+            if let small = result.5 { edit.dragSource = (source, small) }
             edit.previewError = result.2
             if let scope = result.1 { edit.cameraRawScope = scope }
             if (edit.preview || edit.kind.isAutomatic), current || !edit.kind.isAutomatic {
                 self.releasePreview(of: edit)
                 edit.preparedPreview = result.0
+                edit.preparedIsSmall = result.5 != nil
                 edit.preparedTransform = placement
                 edit.preparedSettings = current ? job.settings : nil
                 edit.preparedIsGrade = !job.showsCameraRawView
                 self.brushRevision += 1
             }
+            self.renderFilterPreview(edit)
+            if edit.previewTask == nil, edit.preparedIsSmall { self.makeWholeWhenLetGo(edit) }
+        }
+    }
+
+    /// While a slider of Camera Raw's filter is held, its preview is made only as sharp as the screen shows the layer, and
+    /// whole once the slider is let go or rests: grading all of a 24-megapixel photo takes 20 to 125 ms a step, and about as
+    /// long again to reach the GPU. How small to make it, or nil for a whole one.
+    private func dragFactor(for edit: FilterEdit) -> CGFloat? {
+        guard edit.kind == .cameraRaw, adjustmentEditingID == nil, edit.hdrPreviewSource == nil, !edit.dragRests,
+              edit.changePress != nil, edit.changePress == (MouseGesture.current ?? edit.curveEditor.typing) else { return nil }
+        let image = edit.previewSource
+        let shown = (edit.grownTransform ?? edit.transform).size.width * viewport.pointsPerPixel * viewport.backingScale / CGFloat(image.width)
+        // A picture this small is quick whole, and a copy near its own size would save little.
+        guard image.width * image.height > 2_500_000, shown < 0.8 else { return nil }
+        return max(shown, 1024 / CGFloat(max(image.width, image.height)))
+    }
+
+    /// Makes the whole preview once the slider is let go, or has rested a quarter of a second under the pointer.
+    private func makeWholeWhenLetGo(_ edit: FilterEdit) {
+        edit.wholeTask?.cancel()
+        edit.wholeTask = Task { @MainActor [weak self, weak edit] in
+            let rested = ContinuousClock.now + .milliseconds(250)
+            while (MouseGesture.current ?? edit?.curveEditor.typing) != nil, ContinuousClock.now < rested {
+                try? await Task.sleep(for: .milliseconds(30))
+                if Task.isCancelled { return }
+            }
+            guard !Task.isCancelled, let self, let edit, self.filterEdit === edit, !edit.committing, edit.preview, edit.preparedIsSmall else { return }
+            edit.dragRests = true
+            edit.pending = edit.previewJob
+            edit.pendingTransform = edit.grownTransform
             self.renderFilterPreview(edit)
         }
     }
@@ -1489,6 +1562,7 @@ extension EditorSession {
         if finishAdjustmentEditing(commit: false) { return }
         guard let edit = filterEdit, !edit.committing else { return }
         edit.previewTask?.cancel()
+        edit.wholeTask?.cancel()
         if edit.kind == .cameraRaw, edit.previewJob.cameraRawUsesGPU {
             Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() }
         }
@@ -1552,6 +1626,7 @@ extension EditorSession {
             || (edit.kind == .cameraRaw && rendered.cameraRaw.isIdentity) { cancelFilter(); return }
         edit.committing = true
         edit.previewTask?.cancel()
+        edit.wholeTask?.cancel()
         if edit.kind != .cameraRaw {
             filterSettings = edit.settings
             filterSettings.fillExclusions = []

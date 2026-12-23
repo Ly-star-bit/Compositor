@@ -591,7 +591,7 @@ extension EditorSession {
     /// RGB under the pointer while Camera Raw is open. Outside the layer clears the readout.
     func updateCameraRawReadout(at point: CGPoint) {
         guard let edit = filterEdit, edit.kind == .cameraRaw else { return }
-        let image = showsCameraRawBefore(at: point) ? edit.previewSource : edit.preparedPreview ?? edit.previewSource
+        let image = showsCameraRawBefore(at: point) ? edit.previewSource : edit.wholePreview ?? edit.previewSource
         let pixel = point.applying(edit.previewMapping.inverted())
         let rect = CGRect(x: floor(pixel.x), y: floor(pixel.y), width: 1, height: 1)
         guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(image.width), pixel.y < CGFloat(image.height),
@@ -651,7 +651,7 @@ extension EditorSession {
         guard let brightness = edit.previewBrightness, !shown.adjustsOptics, !shown.adjustsGeometry else {
             // Before the first preview, or with the picture's pixels moved from where they were: from the preview, taking
             // the curve back off.
-            guard let preview = edit.preparedPreview else { return tone(edit.previewSource, pixel) }
+            guard let preview = edit.wholePreview else { return tone(edit.previewSource, pixel) }
             guard let seen = tone(preview, pixel) else { return nil }
             let curved = shown.curve.channelTable(shown.curve[channel])
             return curved.indices.min { abs(Double(curved[$0]) - seen) < abs(Double(curved[$1]) - seen) }.map { Double($0) / 255 }
@@ -757,7 +757,7 @@ extension EditorSession {
 
     private func cameraRawSample(at point: CGPoint) -> (tone: Double, hue: Double, saturation: Double, luminance: Double)? {
         guard let edit = filterEdit else { return nil }
-        let image = edit.preparedPreview ?? edit.previewSource
+        let image = edit.wholePreview ?? edit.previewSource
         guard let (red, green, blue) = Self.straightColor(of: image, at: point.applying(edit.previewMapping.inverted())) else { return nil }
         let maxChannel = max(red, green, blue), minChannel = min(red, green, blue)
         let chroma = maxChannel - minChannel
