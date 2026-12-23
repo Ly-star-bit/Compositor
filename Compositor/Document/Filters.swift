@@ -997,8 +997,8 @@ final class FilterEdit {
     private static func prepared(kind: FilterKind, from source: CGImage, placed: LayerTransform) throws
         -> (mapping: CGAffineTransform, previewSource: CGImage, previewScale: CGFloat, previewMapping: CGAffineTransform) {
         let mapping = BrushRaster.pixelToDocument(placed, width: source.width, height: source.height)
-        // Camera Raw keeps native detail throughout slider drags. Pixel patterns need full-size previews
-        // so their spacing and placement match what OK makes.
+        // Camera Raw previews at native detail; while a slider is held it reads a smaller copy (`dragFactor`). Pixel
+        // patterns need full-size previews so their spacing and placement match what OK makes.
         let fullSize: [FilterKind] = [.cameraRaw, .addNoise, .grain, .dither, .retroPrint, .scanlines,
                                       .pixelate, .contentAwareFill, .removeBackground]
         let factor = fullSize.contains(kind) ? 1 : min(1, previewLimit / CGFloat(max(source.width, source.height)))

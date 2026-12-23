@@ -539,6 +539,9 @@ final class MetalCanvasView: NSView {
     /// Frame pixels per document pixel.
     let scale: CGFloat
     let renderer: GPUCanvasRenderer
+    /// The part of the frame that's on screen, in the frame's pixels, for what would otherwise work out the whole of a
+    /// picture that's zoomed into. Nil when that isn't known.
+    var shows: CGRect? = nil
 
     /// `source` (an image or a painted raster, `width` × `height` pixels) placed where `transform` puts it. Large
     /// reductions draw from a sharp smaller copy; pixel for pixel, or with Nearest sampling, pixels are copied.

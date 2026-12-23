@@ -385,9 +385,9 @@ import Testing
     }
 
     /// A large picture's Camera Raw layer, opened again, with its slider dragged while the panel goes on making previews:
-    /// the canvas keeps changing. It once stood still until the slider did, Core Image having worked the colors before and
+    /// the canvas keeps changing, fitted in the window or zoomed to its own pixels. It once stood still until the slider did, Core Image having worked the colors before and
     /// after the change out into one texture for the kernel that follows the slider.
-    @Test func aLargePictureGoesOnFollowingADraggedSlider() async throws {
+    @Test(arguments: [false, true]) func aLargePictureGoesOnFollowingADraggedSlider(isZoomed: Bool) async throws {
         let width = 2400, height = 1600, picture = try BrushRaster.context(width: width, height: height, mask: false)
         let bytes = try #require(picture.data).assumingMemoryBound(to: UInt8.self)
         var seed: UInt32 = 1
@@ -407,6 +407,7 @@ import Testing
         defer { _ = window }
         session.viewport.resize(to: canvas.bounds.size, backingScale: 1, documentSize: session.document?.size)
         session.viewport.fit(documentSize: try #require(session.document).size)
+        if isZoomed { session.zoom(to: 1) }
         canvas.synchronizeDisplay()
         let renderer = try #require(GPUCanvasRenderer.shared)
         func frame() throws -> Data {

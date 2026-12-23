@@ -3952,7 +3952,9 @@ extension CanvasView {
         frame = checkerboard.composited(over: frame)
         // From 200% the document's own pixels are composited one to one and enlarged as crisp squares.
         let crisp = viewport.zoom >= Self.crispZoom
-        let placement = GPUPlacement(mapping: crisp ? .identity : mapping, scale: crisp ? 1 : perPixel, renderer: renderer)
+        // Turned, or split for a before and after, what's on screen isn't a plain rectangle of the frame's pixels.
+        let shows = turn != nil || session.cameraRawCompare != nil ? nil : crisp ? full.applying(mapping.inverted()).integral : full
+        let placement = GPUPlacement(mapping: crisp ? .identity : mapping, scale: crisp ? 1 : perPixel, renderer: renderer, shows: shows)
         func shown(_ document: CanvasDocument) -> CIImage? {
             guard let layers = gpuLayers(document, placement: placement) else { return nil }
             return crisp ? layers.cropped(to: pixels).samplingNearest().transformed(by: mapping) : layers

@@ -221,7 +221,12 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
             if now.settings.reach != then.settings.reach, let small = now.small, let old = then.small {
                 (after, before) = (placement.place(small, transform: edit.transform), placement.place(old, transform: edit.transform))
             } else if now.cube != then.cube {
-                (after, before) = (Self.look(below, now.cube, hdr: depth == .hdr), Self.look(below, then.cube, hdr: depth == .hdr))
+                // The new table's colors go into a texture of their own first. Worked out in one render with the old one's,
+                // Core Image can take the two tables for one: nothing has changed, then, and the canvas stood still for as
+                // long as a slider of a large picture's layer was dragged. Only what's on screen of them.
+                let looked = Self.look(below, now.cube, hdr: depth == .hdr)
+                let apart = looked.flatMap { placement.renderer.keep($0.cropped(to: placement.shows?.intersection(image.extent) ?? image.extent)) }
+                (after, before) = (apart ?? looked, Self.look(below, then.cube, hdr: depth == .hdr))
             } else { return nil }
             guard let after, let before, let image = FollowingKernel.apply(image, now: after, then: before, keepsCoverage: true) else { return nil }
             return (image, "as \(now.number) from \(then.number)")
@@ -610,15 +615,10 @@ private extension LayerTransform {
 /// A finished picture following a change under it: its colors, plus what the change comes to once each color is graded
 /// alone (`now` less `then`). Where nothing has changed it is the picture as it stands. The result covers what `now` does,
 /// or, when only the settings have changed, what the picture did.
-///
-/// `now` is drawn into a texture of its own first. Worked out in one render with `then`, Core Image can take their two color
-/// tables for one and hand the kernel the same colors twice: nothing has changed, then, and the canvas stood still for as
-/// long as a slider of a large picture's layer was dragged.
 final class FollowingKernel: CIImageProcessorKernel {
     static func apply(_ picture: CIImage, now: CIImage, then: CIImage, keepsCoverage: Bool = false) -> CIImage? {
         let extent = keepsCoverage ? picture.extent : now.extent
         guard pipeline != nil, !extent.isInfinite, !extent.isEmpty else { return nil }
-        let now = now === then ? now : GPUCanvasRenderer.shared?.keep(now.cropped(to: extent)) ?? now
         return try? apply(withExtent: extent.integral, inputs: [picture, now, then], arguments: ["keepsCoverage": keepsCoverage]).cropped(to: extent)
     }
 

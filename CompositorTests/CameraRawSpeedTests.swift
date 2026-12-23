@@ -62,7 +62,7 @@ import Testing
     /// While a slider of the filter is held, its preview is made only as sharp as the screen shows the layer, and close to
     /// the whole one made small. Let go, or rested, the whole one comes, the same bytes as without the press, and OK while
     /// it's held keeps every pixel.
-    @Test(arguments: [false, true]) func aHeldSlidersPreviewIsOnlyAsSharpAsTheScreen(isSelected: Bool) async throws {
+    @Test(arguments: [(false, false), (true, false), (false, true)]) func aHeldSlidersPreviewIsOnlyAsSharpAsTheScreen(isSelected: Bool, isBent: Bool) async throws {
         let session = try Made.session(.eight, Made.picture(2400, 1600))
         if isSelected {
             session.document?.selection = DocumentSelection(path: CGPath(rect: CGRect(x: 0, y: 0, width: 1100, height: 1600), transform: nil))
@@ -72,6 +72,13 @@ import Testing
         session.viewport.fit(documentSize: try #require(session.document).size)
         session.beginFilter(.cameraRaw)
         let edit = try #require(session.filterEdit)
+        if isBent {
+            // Settings that move pixels: they must land where the whole picture's do.
+            var settings = edit.settings
+            settings.cameraRaw.optics.distortion = 40
+            settings.cameraRaw.geometry.vertical = 30
+            session.updateFilter(settings, preview: true)
+        }
         func wait() async throws { for _ in 0..<2000 where edit.previewTask != nil || edit.pending != nil { try await Task.sleep(for: .milliseconds(5)) } }
         func set(_ exposure: Double) async throws {
             var settings = edit.settings
@@ -100,7 +107,8 @@ import Testing
         let length = small.height * small.width * 4
         let apart = Double(zip(wanted.prefix(length), made.prefix(length)).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(length)
         print("a held slider's preview against the whole one made small: \(apart) levels apart on average")
-        #expect(apart < 2)
+        // Bent edges fall between pixels differently at the two sizes.
+        #expect(apart < (isBent ? 4 : 2))
 
         edit.curveEditor.isTyping(false)
         try await waitForTheWholeOne()
