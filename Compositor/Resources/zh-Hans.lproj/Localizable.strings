@@ -1614,7 +1614,7 @@
 "Spreads a glow from the bright areas." = "从明亮区域向外扩散辉光。";
 "Square" = "方形";
 "Stability AI's content filter blocked the result." = "结果被 Stability AI 的内容过滤器拦截。";
-"Stability AI's image editing: Erase to remove, Inpaint to fill and replace backgrounds, Outpaint to expand. Get a key at platform.stability.ai." = "Stability AI 的图像编辑：Erase 用于去除，Inpaint 用于填充和替换背景，Outpaint 用于扩图。可在 platform.stability.ai 获取密钥。";
+"Stability AI's image editing: Erase to remove, Inpaint to fill and replace backgrounds, Outpaint to expand. Stability retired it at its own address; Comfy offers it at stability.comfy.org, with a Comfy API key from platform.comfy.org." = "Stability AI 的图像编辑：Erase 用于去除，Inpaint 用于填充和替换背景，Outpaint 用于扩图。Stability 已在自己的地址停用它，现在由 Comfy 在 stability.comfy.org 提供，需要在 platform.comfy.org 获取 Comfy 的 API 密钥。";
 "Stamp" = "盖印";
 "Stamp Visible" = "盖印可见图层";
 "Starburst" = "星芒";
@@ -2988,3 +2988,5 @@
 "Delete “%@”?" = "要删除“%@”吗？";
 "The state it keeps can’t be brought back. The document stays as it is." = "删除后无法再恢复到它保留的状态，当前文档不受影响。";
 "The snapshots in the open documents already take up %@. Delete some to make another." = "已打开文档的快照已占用 %@ 内存，请先删除一些再新建。";
+"Stability AI retired image editing at this address on December 10, 2026. Comfy offers it at stability.comfy.org with a Comfy API key: change the address and the key in Settings › AI." = "Stability AI 已于 2026 年 12 月 10 日在这个地址停用图像编辑。Comfy 在 stability.comfy.org 提供同样的功能，需要 Comfy 的 API 密钥：请在“设置 › AI”里更换地址和密钥。";
+"That is a Stability AI key, and stability.comfy.org takes Comfy’s own. Get one at platform.comfy.org and save it in Settings › AI." = "这是 Stability AI 的密钥，而 stability.comfy.org 只认 Comfy 自己的密钥。请在 platform.comfy.org 获取后保存到“设置 › AI”。";

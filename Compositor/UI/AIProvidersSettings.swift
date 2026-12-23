@@ -287,7 +287,7 @@ private extension AIProviderKind {
         case .comfyUI:
             String(localized: "A ComfyUI server on this Mac or your network, running the workflows below. Start ComfyUI before using the AI panel.")
         case .stability:
-            String(localized: "Stability AI's image editing: Erase to remove, Inpaint to fill and replace backgrounds, Outpaint to expand. Get a key at platform.stability.ai.")
+            String(localized: "Stability AI's image editing: Erase to remove, Inpaint to fill and replace backgrounds, Outpaint to expand. Stability retired it at its own address; Comfy offers it at stability.comfy.org, with a Comfy API key from platform.comfy.org.")
         case .replicate:
             String(localized: "Runs an inpainting model on Replicate: its owner/name, or owner/name:version for a particular version. Get a key at replicate.com.")
         case .fal:

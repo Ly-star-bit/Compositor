@@ -40,6 +40,21 @@ nonisolated struct AIJob: @unchecked Sendable {
 
     /// The longest side sent to a provider: as much detail as any of them works with, and a quick upload.
     nonisolated static let workingSide: CGFloat = 1536
+    /// The fewest pixels across the area sent with a selection, what these models work at: a smaller selection goes at the
+    /// picture's own size, where a wider area would be shrunk to send it and the result stretched back soft.
+    nonisolated static let leastSide: CGFloat = 1024
+
+    /// The area to send with a selection bounded by `bounds`: a third of its size around it, for the model to continue
+    /// from, and at least `leastSide` each way where the canvas has it.
+    nonisolated static func area(around bounds: CGRect, on canvas: CGRect) -> CGRect {
+        let margin = max(max(bounds.width, bounds.height) / 3, 32)
+        var area = bounds.insetBy(dx: -margin, dy: -margin)
+        area = area.insetBy(dx: min(0, (area.width - leastSide) / 2), dy: min(0, (area.height - leastSide) / 2))
+        // Moved back inside before it's cut to the canvas, so a selection by an edge keeps as much around it.
+        area.origin.x = max(canvas.minX, min(area.minX, canvas.maxX - area.width))
+        area.origin.y = max(canvas.minY, min(area.minY, canvas.maxY - area.height))
+        return area.integral.intersection(canvas)
+    }
 
     func stop() {
         running?.cancel()
@@ -244,6 +259,8 @@ nonisolated struct AIJob: @unchecked Sendable {
         let mask: CGImage?
         /// The area of the picture to send.
         let region: CGRect
+        /// The length the mask's growth and softening are measured against.
+        let span: CGFloat
         let canvas: CanvasSizeOptions?
         let sentFrom: CGSize
         let place: CanvasPlace
@@ -282,12 +299,13 @@ nonisolated struct AIJob: @unchecked Sendable {
             let options = CanvasSizeOptions(width: width, height: height,
                                             contentOffset: CGPoint(x: edges.left, y: edges.top))
             return Prepared(task: task, documentID: document.id, layers: layers, mask: nil,
-                            region: CGRect(x: 0, y: 0, width: width, height: height), canvas: options, sentFrom: document.size, place: document.place, expansion: edges,
+                            region: CGRect(x: 0, y: 0, width: width, height: height), span: CGFloat(max(width, height)), canvas: options, sentFrom: document.size, place: document.place, expansion: edges,
                             anchor: nil, name: name)
         }
         guard let layers = session.shownSnapshot(of: below.layers) else { throw ExportError.render }
         var mask: CGImage?
         var region = canvas
+        var span = max(canvas.width, canvas.height)
         if let selection = session.selection, !selection.isEmpty {
             let clip = try selection.clip(canvas: document.size)
             guard clip.coverage != nil, !clip.rect.isEmpty else {
@@ -299,17 +317,17 @@ nonisolated struct AIJob: @unchecked Sendable {
             context.fill(clip.rect)
             mask = context.makeImage()
             if task != .background {
-                // Enough of what's around the selection for the model to continue it: a third of the selection's size
-                // on each side, and never less than a fifth of the picture.
-                let bounds = clip.rect
-                let margin = max(bounds.width, bounds.height) / 3
-                let least = max(document.size.width, document.size.height) / 5
-                region = bounds.insetBy(dx: -max(margin, least, 32), dy: -max(margin, least, 32)).integral.intersection(canvas)
+                region = Self.area(around: clip.rect, on: canvas)
+                // How far the selection is grown and softened goes by the selection and the picture, not by how much is
+                // sent: a third of the selection, or a fifth of the picture if that's more, on each side.
+                let reach = max(max(clip.rect.width, clip.rect.height) / 3, max(document.size.width, document.size.height) / 5, 32)
+                let wide = clip.rect.insetBy(dx: -reach, dy: -reach).integral.intersection(canvas)
+                span = max(wide.width, wide.height)
             }
         } else if task != .background {
             throw AIImageError(errorDescription: String(localized: "Make a selection first."))
         }
-        return Prepared(task: task, documentID: document.id, layers: layers, mask: mask, region: region, canvas: nil,
+        return Prepared(task: task, documentID: document.id, layers: layers, mask: mask, region: region, span: span, canvas: nil,
                         sentFrom: document.size, place: document.place, expansion: nil, anchor: anchor, name: name)
     }
 
@@ -380,7 +398,7 @@ nonisolated struct AIJob: @unchecked Sendable {
                 hard = try PixelAdjust.render(CIImage(cgImage: subject).applyingFilter("CIColorInvert"),
                                               width: subject.width, height: subject.height, isMask: true)
             }
-            let side = max(region.width, region.height)
+            let side = prepared.span
             switch prepared.task {
             case .remove:
                 // A little past the selection, so the model also takes the object's soft edge and the shadow at its rim.

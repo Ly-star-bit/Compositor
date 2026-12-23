@@ -23,7 +23,7 @@ nonisolated enum AIProviderKind: String, CaseIterable, Codable, Sendable {
         case .openAI: "https://api.openai.com/v1"
         case .gemini: "https://generativelanguage.googleapis.com/v1beta"
         case .comfyUI: "http://127.0.0.1:8188"
-        case .stability: "https://api.stability.ai"
+        case .stability: "https://stability.comfy.org"
         case .replicate: "https://api.replicate.com/v1"
         case .fal: "https://fal.run"
         }
@@ -32,11 +32,24 @@ nonisolated enum AIProviderKind: String, CaseIterable, Codable, Sendable {
     /// Empty for ComfyUI, whose workflows choose their own models, and Stability, which has an endpoint for each task.
     var defaultModel: String {
         switch self {
-        case .openAI: "gpt-image-1"
+        case .openAI: "gpt-image-2.6-sunburst"
         case .gemini: "gemini-2.5-flash-image"
         case .comfyUI, .stability: ""
         case .replicate: "black-forest-labs/flux-fill-pro"
         case .fal: "fal-ai/flux-pro/v1/fill"
+        }
+    }
+
+    /// Why nothing can be sent to Stability's image editing at `baseURL` with `key`, or nil. Stability retired it at its
+    /// own address on December 10, 2026; Comfy serves the same paths at another, with keys of its own, so a Stability key
+    /// saved here isn't sent there.
+    static func stabilityRefusal(baseURL: String, key: String?) -> String? {
+        switch URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host()?.lowercased() {
+        case "api.stability.ai":
+            String(localized: "Stability AI retired image editing at this address on December 10, 2026. Comfy offers it at stability.comfy.org with a Comfy API key: change the address and the key in Settings › AI.")
+        case "stability.comfy.org" where key?.hasPrefix("sk-") == true:
+            String(localized: "That is a Stability AI key, and stability.comfy.org takes Comfy’s own. Get one at platform.comfy.org and save it in Settings › AI.")
+        default: nil
         }
     }
 
@@ -141,6 +154,14 @@ nonisolated enum AIKeychain {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.providersKey),
            let saved = try? JSONDecoder().decode([AIProviderConfig].self, from: data) { providers = saved }
+        // OpenAI shut down the model that was the default. A service at another address may still have it.
+        var replaced = false
+        for index in providers.indices where providers[index].kind == .openAI && providers[index].model == "gpt-image-1"
+            && URL(string: providers[index].baseURL)?.host()?.lowercased() == "api.openai.com" {
+            providers[index].model = AIProviderKind.openAI.defaultModel
+            replaced = true
+        }
+        if replaced { save() }
         // A choice that's gone, or none, becomes the first, so the panel's picker shows the one that's used.
         let saved = defaults.string(forKey: Self.selectedKey).flatMap(UUID.init(uuidString:))
         selectedID = providers.contains { $0.id == saved } ? saved : providers.first?.id
@@ -191,11 +212,15 @@ nonisolated enum AIImageService {
     /// Runs off the main actor, since it encodes and resamples whole images. A Stop throws `CancellationError`, never
     /// an `AIImageError`, so it needn't be shown as a failure. Candidates made in separate calls come back even when
     /// some of the calls fail; it throws only when none succeed.
-    @concurrent static func generate(_ request: AIImageRequest, with config: AIProviderConfig,
+    @concurrent static func generate(_ request: AIImageRequest, with config: AIProviderConfig, key given: String? = nil,
                                      progress: @escaping @Sendable (String) -> Void) async throws -> [CGImage] {
         do {
             try Task.checkCancellation()
-            let key = AIKeychain.key(for: config.id)
+            // Tests give their own key, to leave the keychain alone.
+            let key = given ?? AIKeychain.key(for: config.id)
+            if config.kind == .stability, let refusal = AIProviderKind.stabilityRefusal(baseURL: config.baseURL, key: key) {
+                throw AIImageError(refusal)
+            }
             if config.kind.needsAPIKey, key == nil {
                 throw AIImageError(String(localized: "“\(AICall.name(of: config))” has no API key. Add one in Settings › AI."))
             }
@@ -222,10 +247,10 @@ nonisolated enum AIImageService {
 
     // MARK: OpenAI-compatible
 
-    /// The Images API's edit endpoint. GPT Image makes only three sizes, so the picture goes in at the nearest and
-    /// each result is cut back to where it was put.
+    /// The Images API's edit endpoint. The picture goes in at a size the model makes, and each result is cut back to
+    /// where it was put.
     private static func openAI(_ job: AICall) async throws -> [CGImage] {
-        let size = openAISize(width: job.width, height: job.height)
+        let size = openAISize(width: job.width, height: job.height, model: job.model)
         let fitted = job.pixels.fitted(width: size.width, height: size.height)
         let image = try png(fitted.image), mask = try png(fitted.mask)
         let prompt = AIPrompt.instruction(job.task, job.prompt, maskIsImage: false)
@@ -268,8 +293,17 @@ nonisolated enum AIImageService {
         return images
     }
 
-    /// GPT Image's sizes: square, or 3:2 either way, whichever is nearest the picture's shape.
-    static func openAISize(width: Int, height: Int) -> (width: Int, height: Int) {
+    /// GPT Image 2 and later make any size with sides in multiples of 16 up to 3840, no longer than 3:1 and of at least
+    /// 655,360 pixels: the picture's own, or the nearest above it. Other models, and the services that stand in for
+    /// them, make only a square and 3:2 either way, whichever is nearest the picture's shape.
+    static func openAISize(width: Int, height: Int, model: String) -> (width: Int, height: Int) {
+        if model.hasPrefix("gpt-image-2") {
+            var wide = Double(width), tall = Double(height)
+            wide = max(wide, tall / 3); tall = max(tall, wide / 3)
+            let grown = max(1, (655_360 / (wide * tall)).squareRoot())
+            func side(_ length: Double) -> Int { min(3840, Int((length * grown / 16).rounded(.up)) * 16) }
+            return (side(wide), side(tall))
+        }
         let aspect = Double(width) / Double(height), between = 1.5.squareRoot()
         if aspect > between { return (1536, 1024) }
         if aspect < 1 / between { return (1024, 1536) }
