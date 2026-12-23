@@ -384,6 +384,71 @@ import Testing
         #expect(change.mean > 2 && left.worst <= 20 && left.mean < change.mean / 4, "\(change), \(left)")
     }
 
+    /// A large picture's Camera Raw layer, opened again, with its slider dragged while the panel goes on making previews:
+    /// the canvas keeps changing. It once stood still until the slider did, Core Image having worked the colors before and
+    /// after the change out into one texture for the kernel that follows the slider.
+    @Test func aLargePictureGoesOnFollowingADraggedSlider() async throws {
+        let width = 2400, height = 1600, picture = try BrushRaster.context(width: width, height: height, mask: false)
+        let bytes = try #require(picture.data).assumingMemoryBound(to: UInt8.self)
+        var seed: UInt32 = 1
+        for y in 0..<height { for x in 0..<width {
+            seed = seed &* 1664525 &+ 1013904223
+            let at = y * picture.bytesPerRow + x * 4, noise = Int(seed >> 28)
+            bytes[at] = UInt8(min(255, x * 230 / width + noise)); bytes[at + 1] = UInt8(min(255, y * 220 / height + noise))
+            bytes[at + 2] = UInt8(min(255, (x + y) * 200 / (width + height) + noise)); bytes[at + 3] = 255
+        } }
+        let session = try Made.session(.eight, try #require(picture.makeImage()))
+        var start = CameraRawSettings()
+        start.contrast = 10
+        let id = try Made.addRaw(start, to: session)
+        let canvas = CanvasView(session: session)
+        canvas.frame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let window = CanvasWindow(canvas)
+        defer { _ = window }
+        session.viewport.resize(to: canvas.bounds.size, backingScale: 1, documentSize: session.document?.size)
+        session.viewport.fit(documentSize: try #require(session.document).size)
+        canvas.synchronizeDisplay()
+        let renderer = try #require(GPUCanvasRenderer.shared)
+        func frame() throws -> Data {
+            let made = try #require(canvas.gpuFrame(size: canvas.bounds.size))
+            let image = try #require(renderer.context.createCGImage(made, from: canvas.bounds, format: .RGBA8, colorSpace: renderer.space))
+            return try #require(image.dataProvider?.data) as Data
+        }
+        try await settle(canvas)
+        session.adjustmentEditingID = id
+        await session.beginAdjustmentEditing(id)
+        defer { session.cancelFilter() }
+        let edit = try #require(session.filterEdit)
+        for _ in 0..<600 where edit.previewTask != nil || edit.preparedPreview == nil { _ = try frame(); try await Task.sleep(for: .milliseconds(10)) }
+        var last = try frame(), changes = 0
+        func look() throws {
+            let now = try frame()
+            if now != last { changes += 1; last = now }
+        }
+        // As the app does, the canvas goes on drawing while the panel opens and before the slider is touched.
+        for _ in 0..<60 { try look(); try await Task.sleep(for: .milliseconds(10)) }
+        changes = 0
+        let began = ContinuousClock.now
+        var next = began, step = 0
+        while ContinuousClock.now - began < .seconds(3) {
+            step += 1
+            let passed = ContinuousClock.now - began, seconds = Double(passed.components.seconds) + Double(passed.components.attoseconds) / 1e18
+            var settings = edit.settings
+            settings.cameraRaw.exposure = (sin(seconds * 6) * 100).rounded() / 100 + seconds / 1000
+            session.updateFilter(settings, preview: true)
+            // The canvas draws as soon as a setting changes, and again when something it was waiting for has come.
+            try look()
+            next += .milliseconds(16)
+            repeat { try await Task.sleep(for: .milliseconds(2)) } while ContinuousClock.now < next
+            try look()
+            if next < ContinuousClock.now - .milliseconds(100) { next = ContinuousClock.now }
+        }
+        print("a slider dragged over a large picture: \(changes) changed frames in 3 s of \(step) settings")
+        // Standing still it was one frame in fifty; following, a quarter of them even in a debug build. Counted against the
+        // settings asked for, a busy machine asks for fewer and is not failed for it.
+        #expect(changes > step / 10, "the canvas stood still under the slider: \(changes) frames changed for \(step) settings")
+    }
+
     /// Dragging a slider, the picture there is follows each step at once, however long the next one takes, and a large
     /// picture goes to the GPU off the main thread before a frame draws it.
     @Test(arguments: Made.Depth.allCases, [false, true]) func aSliderShowsBeforeItsPictureIsMade(_ depth: Made.Depth, isLarge: Bool) async throws {
