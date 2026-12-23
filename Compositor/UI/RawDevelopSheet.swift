@@ -49,11 +49,11 @@ struct RawDevelopSheet: View {
             .frame(width: 560, height: 340)
 
             Group {
-                slider("Exposure", value: $settings.exposure, range: -3...3, unit: " EV", precision: 2)
-                slider("Temperature", value: $settings.temperature, range: 2000...12000, unit: " K", precision: 0)
-                slider("Tint", value: $settings.tint, range: -150...150, unit: "", precision: 0)
-                slider("Boost", value: $settings.boost, range: 0...1, unit: "", precision: 2)
-                slider("Noise Reduction", value: $settings.noiseReduction, range: 0...1, unit: "", precision: 2)
+                slider("Exposure", \.exposure, range: -3...3, unit: " EV", precision: 2)
+                slider("Temperature", \.temperature, range: 2000...12000, unit: " K", precision: 0)
+                slider("Tint", \.tint, range: -150...150, unit: "", precision: 0)
+                slider("Boost", \.boost, range: 0...1, unit: "", precision: 2)
+                slider("Noise Reduction", \.noiseReduction, range: 0...1, unit: "", precision: 2)
                     .disabled(!settings.supportsNoiseReduction)
                     .help(settings.supportsNoiseReduction ? "Smooths grain, at the cost of fine detail"
                                                           : "Not available for this camera")
@@ -114,14 +114,26 @@ struct RawDevelopSheet: View {
         if revision == 0, image != nil { await RawImporter.Queue.shared.prepare(file, settings: current) }
     }
 
-    private func slider(_ title: LocalizedStringResource, value: Binding<Float>, range: ClosedRange<Float>,
-                        unit: String, precision: Int) -> some View {
-        HStack(spacing: 10) {
+    /// One setting's row: its slider and its number, typed into as well as read. A double-click on the knob goes back to
+    /// what the camera had.
+    private func slider(_ title: LocalizedStringResource, _ key: WritableKeyPath<RawDevelopSettings, Float>,
+                        range: ClosedRange<Float>, unit: String, precision: Int) -> some View {
+        var asShot = settings
+        asShot.reset()
+        let value = Binding(get: { settings[keyPath: key] }, set: { settings[keyPath: key] = $0 })
+        let scale = pow(10, Double(precision))
+        let shown = (Double(value.wrappedValue) * scale).rounded() / scale
+        return HStack(spacing: 10) {
             Text(title).frame(width: 110, alignment: .leading)
-            AppSlider(value: value, in: range).frame(width: 300)
-            Text(String(format: "%.\(precision)f%@", value.wrappedValue, unit))
-                .monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: 80, alignment: .trailing)
+            AppSlider(value: value, in: range, reset: asShot[keyPath: key]).frame(width: 300)
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                TypedNumberField(title: title, value: shown,
+                                 range: min(Double(range.lowerBound), shown)...max(Double(range.upperBound), shown),
+                                 decimals: precision, width: 46, live: true) { value.wrappedValue = Float($0) }
+                Text(verbatim: unit).monospacedDigit().foregroundStyle(.secondary).frame(width: 22, alignment: .leading)
+            }
+            .frame(width: 84)
         }
     }
 }

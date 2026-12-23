@@ -74,7 +74,8 @@ struct PortraitRetouchPanel: View {
     @State private var personLook = ColorLookSettings()
     // No skin protection behind the person: their mask keeps the look off them already, and protection would only hold
     // back warm wood, walls and sand.
-    @State private var backgroundLook = { var look = ColorLookSettings(); look.look = "Muted Gray"; look.skinProtection = 0; return look }()
+    @State private var backgroundLook = Self.backgroundStart
+    private static let backgroundStart = { var look = ColorLookSettings(); look.look = "Muted Gray"; look.skinProtection = 0; return look }()
     @State private var personLookOn = true
     @State private var backgroundLookOn = true
 
@@ -178,11 +179,11 @@ struct PortraitRetouchPanel: View {
                     }
                     HStack(spacing: 8) {
                         Text("Strength").frame(width: 84, alignment: .leading)
-                        AppSlider(value: autoEdits.strength, in: 0...100, step: 1) { editing in
+                        AppSlider(value: autoEdits.strength, in: 0...100, step: 1, reset: AutoPortraitOptions().strength) { editing in
                             tuning = editing
                             if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
                         }
-                        Text("\(Int(auto.strength.rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+                        number(autoEdits.strength, 0...100, unit: "%")
                     }
                     .help("How far every part goes; changing it needs no recalculation")
                     if let note = autoReport.note { Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
@@ -252,11 +253,11 @@ struct PortraitRetouchPanel: View {
                     proPart(session, .blemishes, "Blemishes", symbol: "bandage")
                     proPart(session, .tone, "Even Tone", symbol: "drop.halffull")
                     proPart(session, .pores, "Pores", symbol: "circle.dotted")
-                    proPart(session, .wrinkles, "Wrinkles", symbol: "waveform.path", extra: [("Lift", autoEdits.wrinkleLift, 0...40)])
-                    proPart(session, .deShine, "De-shine", symbol: "drop", extra: [("Depth", autoEdits.deShineDepth, 0...40)])
-                    proPart(session, .glow, "Skin Glow", symbol: "sun.max", extra: [("Lift", autoEdits.glowLift, 0...40)])
+                    proPart(session, .wrinkles, "Wrinkles", symbol: "waveform.path", extra: [("Lift", \.wrinkleLift, 0...40)])
+                    proPart(session, .deShine, "De-shine", symbol: "drop", extra: [("Depth", \.deShineDepth, 0...40)])
+                    proPart(session, .glow, "Skin Glow", symbol: "sun.max", extra: [("Lift", \.glowLift, 0...40)])
                     proPart(session, .skinTone, "Skin Tone", symbol: "thermometer.sun",
-                            extra: [("Fair", autoEdits.skinFair, -100...100), ("Warmth", autoEdits.skinWarmth, -100...100)])
+                            extra: [("Fair", \.skinFair, -100...100), ("Warmth", \.skinWarmth, -100...100)])
                     Text("Skin Tone works on the face and on the body’s skin: fairer or more tanned, warmer or cooler.")
                         .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -266,24 +267,24 @@ struct PortraitRetouchPanel: View {
                 }
                 PanelCard("Eyes", symbol: "eye") {
                     proPart(session, .eyeWhites, "Eye Whites", symbol: "eye",
-                            extra: [("Brighten", autoEdits.eyeWhitesLift, 0...50), ("Veins", autoEdits.eyeVeins, 0...30)])
-                    proPart(session, .catchLight, "Catch Lights", symbol: "sparkle", extra: [("Lift", autoEdits.catchLightLift, 0...100)])
-                    proPart(session, .irises, "Irises", symbol: "circle.circle", extra: [("Contrast", autoEdits.irisContrast, 0...40)])
-                    proPart(session, .underEyes, "Under Eyes", symbol: "moon", extra: [("Lift", autoEdits.underEyeLift, 0...50)])
-                    proPart(session, .brows, "Brows", symbol: "scribble", extra: [("Depth", autoEdits.browDepth, 0...50)])
+                            extra: [("Brighten", \.eyeWhitesLift, 0...50), ("Veins", \.eyeVeins, 0...30)])
+                    proPart(session, .catchLight, "Catch Lights", symbol: "sparkle", extra: [("Lift", \.catchLightLift, 0...100)])
+                    proPart(session, .irises, "Irises", symbol: "circle.circle", extra: [("Contrast", \.irisContrast, 0...40)])
+                    proPart(session, .underEyes, "Under Eyes", symbol: "moon", extra: [("Lift", \.underEyeLift, 0...50)])
+                    proPart(session, .brows, "Brows", symbol: "scribble", extra: [("Depth", \.browDepth, 0...50)])
                 }
                 PanelCard("Mouth", symbol: "mouth") {
                     proPart(session, .teeth, "Teeth", symbol: "sparkle",
-                            extra: [("Brighten", autoEdits.teethLift, 0...50), ("Yellow", autoEdits.teethYellow, 0...40)])
+                            extra: [("Brighten", \.teethLift, 0...50), ("Yellow", \.teethYellow, 0...40)])
                     proPart(session, .lips, "Lips", symbol: "heart",
-                            extra: [("Contrast", autoEdits.lipsContrast, 0...30), ("Red", autoEdits.lipsRed, 0...40), ("Depth", autoEdits.lipsDepth, 0...30)])
+                            extra: [("Contrast", \.lipsContrast, 0...30), ("Red", \.lipsRed, 0...40), ("Depth", \.lipsDepth, 0...30)])
                 }
                 PanelCard("Face", symbol: "person.crop.square") {
-                    proPart(session, .highlights, "Highlights", symbol: "light.max", extra: [("Lift", autoEdits.highlightLift, 0...40)])
-                    proPart(session, .contour, "Contour", symbol: "moon.stars", extra: [("Depth", autoEdits.contourDepth, 0...40)])
+                    proPart(session, .highlights, "Highlights", symbol: "light.max", extra: [("Lift", \.highlightLift, 0...40)])
+                    proPart(session, .contour, "Contour", symbol: "moon.stars", extra: [("Depth", \.contourDepth, 0...40)])
                     proPart(session, .relight, "Relight", symbol: "lightbulb",
-                            extra: [("Lift", autoEdits.relightLift, 0...50), ("Warmth", autoEdits.relightWarmth, -100...100),
-                                    ("Direction", autoEdits.relightAngle, 0...360)])
+                            extra: [("Lift", \.relightLift, 0...50), ("Warmth", \.relightWarmth, -100...100),
+                                    ("Direction", \.relightAngle, 0...360)])
                     Text("Direction takes effect when Auto Portrait is redone.").font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -296,12 +297,13 @@ struct PortraitRetouchPanel: View {
     private func bodyRow(_ session: EditorSession, _ part: AutoPortraitPart, _ title: LocalizedStringKey, _ isOn: Binding<Bool>) -> some View {
         HStack(spacing: 8) {
             Toggle(title, isOn: isOn).toggleStyle(.checkbox).frame(width: 118, alignment: .leading)
-            AppSlider(value: Binding(get: { auto.amount(part) }, set: { autoEdits.wrappedValue.amounts[part] = $0 }), in: 0...100, step: 1) { editing in
+            let amount = Binding(get: { auto.amount(part) }, set: { autoEdits.wrappedValue.amounts[part] = $0 })
+            AppSlider(value: amount, in: 0...100, step: 1, reset: AutoPortraitOptions().amount(part)) { editing in
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
             }
             .disabled(!isOn.wrappedValue)
-            Text("\(Int(auto.amount(part).rounded()))%").font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+            number(amount, 0...100, unit: "%").disabled(!isOn.wrappedValue)
         }
     }
 
@@ -318,18 +320,17 @@ struct PortraitRetouchPanel: View {
                         HStack(spacing: 8) {
                             faceThumbnail(session, box)
                             Text("Face \(index + 1)").font(.callout).frame(width: 52, alignment: .leading)
-                            AppSlider(value: Binding(get: { index < shares.count ? shares[index] : 100 },
-                                                     set: { value in
-                                                         var next = shares
-                                                         if index < next.count { next[index] = value }
-                                                         session.setAutoPortraitFaceShares(next.map { $0 / 100 }, standalone: !tuning)
-                                                     }),
-                                      in: 0...100, step: 1) { editing in
+                            let share = Binding(get: { index < shares.count ? shares[index] : 100 },
+                                                set: { value in
+                                                    var next = shares
+                                                    if index < next.count { next[index] = value }
+                                                    session.setAutoPortraitFaceShares(next.map { $0 / 100 }, standalone: !tuning)
+                                                })
+                            AppSlider(value: share, in: 0...100, step: 1, reset: 100) { editing in
                                 tuning = editing
                                 if editing { session.beginEdit(String(localized: "Auto Portrait Faces")) } else { session.endEdit() }
                             }
-                            Text("\(Int((index < shares.count ? shares[index] : 100).rounded()))%").font(.caption).monospacedDigit()
-                                .frame(width: 38, alignment: .trailing)
+                            number(share, 0...100, unit: "%")
                         }
                     }
                     Text("How much of the retouch each face takes, from left to right in the photo: 0% leaves that face as it was.")
@@ -388,10 +389,11 @@ struct PortraitRetouchPanel: View {
         return VStack(alignment: .leading, spacing: 4) {
             CompositorSegmentedPicker("Version", selection: $variantKind, options: PersonKind.allCases) { Text($0.plural) }.frame(maxWidth: .infinity)
             ForEach(parts.filter { $0.0.isOn(auto) }, id: \.0) { part, title in
-                shareSlider(title, version.share(of: part) * 100) { variants[key, default: VariantRecipe()].amounts = (version.amounts ?? [:]).merging(["\(part)": $0]) { $1 } }
+                shareSlider(title, version.share(of: part) * 100, reset: VariantRecipe.starting(variantKind).share(of: part) * 100) { variants[key, default: VariantRecipe()].amounts = (version.amounts ?? [:]).merging(["\(part)": $0]) { $1 } }
             }
-            shareSlider("Makeup", version.makeupShare(for: variantKind) * 100) { variants[key, default: VariantRecipe()].makeup = $0 }
-            shareSlider("Face Shape", version.faceShapeShare * 100) { variants[key, default: VariantRecipe()].faceShape = $0 }
+            shareSlider("Makeup", version.makeupShare(for: variantKind) * 100,
+                        reset: VariantRecipe.starting(variantKind).makeupShare(for: variantKind) * 100) { variants[key, default: VariantRecipe()].makeup = $0 }
+            shareSlider("Face Shape", version.faceShapeShare * 100, reset: VariantRecipe.starting(variantKind).faceShapeShare * 100) { variants[key, default: VariantRecipe()].faceShape = $0 }
             HStack {
                 Text("Percent of the look’s own amounts.").font(.caption2).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -400,11 +402,12 @@ struct PortraitRetouchPanel: View {
         }
     }
 
-    private func shareSlider(_ title: String, _ value: Double, _ change: @escaping (Double) -> Void) -> some View {
+    private func shareSlider(_ title: String, _ value: Double, reset: Double, _ change: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 8) {
             Text(title.localized).font(.caption).lineLimit(1).frame(width: 118, alignment: .leading)
-            AppSlider(value: Binding(get: { value }, set: change), in: 0...100, step: 5)
-            Text("\(Int(value.rounded()))%").font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+            let share = Binding(get: { value }, set: change)
+            AppSlider(value: share, in: 0...100, step: 5, reset: reset)
+            number(share, 0...100, unit: "%")
         }
     }
 
@@ -422,7 +425,7 @@ struct PortraitRetouchPanel: View {
 
     /// A part's row: its amount, its own settings, and the brush on its mask.
     private func proPart(_ session: EditorSession, _ part: AutoPortraitPart, _ title: LocalizedStringKey, symbol: String,
-                         extra: [(LocalizedStringKey, Binding<Double>, ClosedRange<Double>)] = []) -> some View {
+                         extra: [(LocalizedStringKey, WritableKeyPath<AutoPortraitOptions, Double>, ClosedRange<Double>)] = []) -> some View {
         let there = session.hasAutoPortraitPart(part)
         let amount = Binding(get: { auto.amount(part) }, set: { autoEdits.wrappedValue.amounts[part] = $0 })
         return VStack(alignment: .leading, spacing: 4) {
@@ -434,21 +437,25 @@ struct PortraitRetouchPanel: View {
                 Button { session.paintAutoPortrait(part) } label: { Image(systemName: "paintbrush.pointed") }
                     .buttonStyle(.borderless).help("Paint this part’s mask: white adds, black (X) takes away")
             }
-            proSlider("Strength", amount, 0...100, unit: "%")
-            ForEach(Array(extra.enumerated()), id: \.offset) { _, row in proSlider(row.0, row.1, row.2, unit: "") }
+            proSlider("Strength", amount, 0...100, reset: AutoPortraitOptions().amount(part), unit: "%")
+            ForEach(Array(extra.enumerated()), id: \.offset) { _, row in
+                proSlider(row.0, Binding(get: { auto[keyPath: row.1] }, set: { autoEdits.wrappedValue[keyPath: row.1] = $0 }),
+                          row.2, reset: AutoPortraitOptions()[keyPath: row.1], unit: "")
+            }
         }
         .disabled(!there || !session.canEditLayers)
         .padding(.vertical, 2)
     }
 
-    private func proSlider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>, unit: String) -> some View {
+    private func proSlider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>, reset: Double,
+                           unit: String) -> some View {
         HStack(spacing: 8) {
             Text(title).font(.caption).frame(width: 66, alignment: .leading)
-            AppSlider(value: value, in: range, step: 1) { editing in
+            AppSlider(value: value, in: range, step: 1, reset: reset) { editing in
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
             }
-            Text("\(Int(value.wrappedValue.rounded()))\(unit)").font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+            number(value, range, unit: unit)
         }
     }
 
@@ -509,11 +516,11 @@ struct PortraitRetouchPanel: View {
                             }
                             HStack(spacing: 8) {
                                 Text("Lightness").font(.caption).frame(width: 66, alignment: .leading)
-                                AppSlider(value: makeupEdits.hairLift, in: 0...60, step: 1) { editing in
+                                AppSlider(value: makeupEdits.hairLift, in: 0...60, step: 1, reset: MakeupOptions().hairLift) { editing in
                                     tuning = editing
                                     if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
                                 }
-                                Text("\(Int(makeup.hairLift.rounded()))").font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+                                number(makeupEdits.hairLift, 0...60)
                             }
                             .disabled(!makeup.hair.isOn)
                         }
@@ -564,12 +571,12 @@ struct PortraitRetouchPanel: View {
             }
             HStack(spacing: 8) {
                 Text("Strength").font(.caption).frame(width: 66, alignment: .leading)
-                AppSlider(value: Binding(get: { makeup[keyPath: item].amount }, set: { makeupEdits.wrappedValue[keyPath: item].amount = $0 }),
-                          in: 0...100, step: 1) { editing in
+                let amount = Binding(get: { makeup[keyPath: item].amount }, set: { makeupEdits.wrappedValue[keyPath: item].amount = $0 })
+                AppSlider(value: amount, in: 0...100, step: 1, reset: MakeupOptions()[keyPath: item].amount) { editing in
                     tuning = editing
                     if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
                 }
-                Text("\(Int(makeup[keyPath: item].amount.rounded()))%").font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+                number(amount, 0...100, unit: "%")
             }
             .disabled(!makeup[keyPath: item].isOn)
         }
@@ -899,9 +906,9 @@ struct PortraitRetouchPanel: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 radiusRow("Blemish Size", auto: $autoSmoothing, value: $smoothingRadius, range: 2...300,
                                           help: "About the size of what to smooth away; Auto takes a 60th of the face’s width")
-                                sliderRow("Texture", value: $options.smoothing.texture, range: 0...100, unit: "%",
+                                sliderRow("Texture", value: $options.smoothing.texture, range: 0...100, reset: SkinSmoothingSettings().texture, unit: "%",
                                           help: "How much of the skin’s finest texture, its pores, stays")
-                                sliderRow("Edges", value: $options.smoothing.threshold, range: 4...80, unit: "",
+                                sliderRow("Edges", value: $options.smoothing.threshold, range: 4...80, reset: SkinSmoothingSettings().threshold, unit: "",
                                           help: "A change in lightness this strong (levels) is an edge to keep, such as an eye or a strand of hair; fainter ones are evened out")
                             }
                         }
@@ -1019,11 +1026,12 @@ struct PortraitRetouchPanel: View {
                 let blurred = session.hasBackgroundBlur
                 HStack(spacing: 8) {
                     Text("Strength").frame(width: 66, alignment: .leading)
-                    AppSlider(value: $state.blur.amount, in: 5...100, step: 1) { editing in
-                        // Worked out again when the slider is let go: its mask stays as it was painted.
-                        if !editing, blurred { Task { await session.buildBackgroundBlur(amount: state.blur.amount, usesDepth: state.blur.usesDepth, rebuild: false) } }
+                    // Worked out again when the slider is let go, or a number typed: its mask stays as it was painted.
+                    let reblur = { if blurred { Task { await session.buildBackgroundBlur(amount: state.blur.amount, usesDepth: state.blur.usesDepth, rebuild: false) } } }
+                    AppSlider(value: $state.blur.amount, in: 5...100, step: 1, reset: BackgroundBlurSettings().amount) { editing in
+                        if !editing { reblur() }
                     }
-                    Text("\(Int(state.blur.amount.rounded()))").monospacedDigit().frame(width: 38, alignment: .trailing)
+                    number(Binding(get: { state.blur.amount }, set: { state.blur.amount = $0; reblur() }), 5...100)
                 }
                 Toggle("Blur farther things more", isOn: $state.blur.usesDepth).toggleStyle(.checkbox)
                     .help("Goes by the picture’s depth: what stands beside the person stays sharp. Uses a small depth model, downloaded the first time (about 2.6 MB); without it the whole background blurs alike")
@@ -1083,8 +1091,9 @@ struct PortraitRetouchPanel: View {
                     ColorLookBrowser(settings: look, source: session.retouchPhotoLayer?.asset?.image, isActive: page == .looks,
                                      protectsSkin: isPerson)
                         .id(lookTarget)
-                    lookSlider("Strength", value: look.amount, help: "How much of the look shows")
-                    lookSlider("Skin Protection", value: look.skinProtection,
+                    let starting = isPerson ? ColorLookSettings() : Self.backgroundStart
+                    lookSlider("Strength", value: look.amount, reset: starting.amount, help: "How much of the look shows")
+                    lookSlider("Skin Protection", value: look.skinProtection, reset: starting.skinProtection,
                                help: "Keep skin tones their own color: they still take the look's light, but not the cast it gives everything else")
                         .disabled(ColorLook.recipe(look.wrappedValue.look)?.mono != nil)
                 }
@@ -1136,16 +1145,27 @@ struct PortraitRetouchPanel: View {
     }
 
     /// A Looks page slider, whose drag is one undo step, as the Auto page's are.
-    private func lookSlider(_ title: LocalizedStringKey, value: Binding<Double>, help: LocalizedStringKey) -> some View {
+    private func lookSlider(_ title: LocalizedStringKey, value: Binding<Double>, reset: Double, help: LocalizedStringKey) -> some View {
         HStack(spacing: 8) {
             Text(title).frame(width: 84, alignment: .leading)
-            AppSlider(value: value, in: ColorLookSettings.range, step: 1) { editing in
+            AppSlider(value: value, in: ColorLookSettings.range, step: 1, reset: reset) { editing in
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Portrait Looks")) } else { session.endEdit() }
             }
-            Text("\(Int(value.wrappedValue.rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+            number(value, ColorLookSettings.range, unit: "%")
         }
         .help(help)
+    }
+
+    /// A slider's number, typed into as well as read. What's typed goes the way a drag does, as one undo step.
+    private func number(_ value: Binding<Double>, _ range: ClosedRange<Double>, unit: String = "") -> some View {
+        let shown = value.wrappedValue.rounded()
+        return HStack(spacing: 1) {
+            // Wide enough for a part turned up by hand past what its slider reaches, so leaving the field keeps it.
+            TypedNumberField(title: "Value", value: shown,
+                             range: min(range.lowerBound, shown)...max(range.upperBound, shown)) { value.wrappedValue = $0 }
+            Text(verbatim: unit).font(.caption).frame(width: 11, alignment: .leading)
+        }
     }
 
     private func preset(_ preset: PortraitRetouchOptions) {
@@ -1180,12 +1200,12 @@ struct PortraitRetouchPanel: View {
         .help(help)
     }
 
-    private func sliderRow(_ title: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>, unit: String,
-                           help: LocalizedStringKey) -> some View {
+    private func sliderRow(_ title: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>, reset: Double,
+                           unit: String, help: LocalizedStringKey) -> some View {
         HStack(spacing: 8) {
             Text(title).frame(width: 84, alignment: .leading)
-            AppSlider(value: value, in: range, step: 1)
-            Text("\(Int(value.wrappedValue.rounded()))\(unit)").monospacedDigit().frame(width: 40, alignment: .trailing)
+            AppSlider(value: value, in: range, step: 1, reset: reset)
+            number(value, range, unit: unit)
         }
         .help(help)
     }

@@ -8,13 +8,16 @@ struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFlo
     @Binding var value: Value
     let range: ClosedRange<Value>
     var step: Value?
+    /// What a double-click on the knob goes back to; nil for none.
+    var reset: Value?
     var onEditingChanged: (Bool) -> Void = { _ in }
 
-    init(value: Binding<Value>, in range: ClosedRange<Value>, step: Value? = nil,
+    init(value: Binding<Value>, in range: ClosedRange<Value>, step: Value? = nil, reset: Value? = nil,
          onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
         _value = value
         self.range = range
         self.step = step
+        self.reset = reset
         self.onEditingChanged = onEditingChanged
     }
 
@@ -24,7 +27,8 @@ struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFlo
                         onBegin: { onEditingChanged(true) },
                         onChange: { fraction in value = snapped(fraction) },
                         onEnd: { onEditingChanged(false) },
-                        onReset: nil)
+                        // Begun and ended as a drag is, so it's undone in one step.
+                        onReset: reset.map { reset in { onEditingChanged(true); value = reset; onEditingChanged(false) } })
             .accessibilityValue(Text(String(format: "%.0f", Double(value))))
             .accessibilityAdjustableAction { direction in
                 let nudge = step ?? (range.upperBound - range.lowerBound) / 20
@@ -40,6 +44,70 @@ struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFlo
         var result = range.lowerBound + Value(fraction) * (range.upperBound - range.lowerBound)
         if let step, step > 0 { result = range.lowerBound + ((result - range.lowerBound) / step).rounded() * step }
         return min(range.upperBound, max(range.lowerBound, result))
+    }
+}
+
+/// A slider's number, to type into. What's typed is taken on Return, on a click in another field, or once the typing
+/// stops, not at each key: that would put a 3 in on the way to 37, as an undo step of its own.
+struct TypedNumberField: View {
+    let title: LocalizedStringResource
+    let value: Double
+    let range: ClosedRange<Double>
+    var decimals = 0
+    var width: CGFloat = 28
+    /// Taken as it's typed: for a dialog whose default button takes Return before the field sees it.
+    var live = false
+    let set: (Double) -> Void
+    /// What's in the field while it's being typed in; nil when it shows the value.
+    @State private var draft: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(title, text: Binding(get: { draft ?? Self.text(value, decimals: decimals) },
+                                       set: { typed in
+                                           guard focused else { return }
+                                           draft = typed
+                                           if live { take(typed, done: false) }
+                                       }))
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.trailing)
+            .font(.caption.monospacedDigit())
+            .frame(width: width)
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .focused($focused)
+            .onSubmit { if let draft { take(draft, done: true) } }
+            .onChange(of: focused) { _, focused in if !focused, let draft { take(draft, done: true) } }
+            .task(id: draft) {
+                guard let draft else { return }
+                try? await Task.sleep(for: .milliseconds(800))
+                if !Task.isCancelled { take(draft, done: false) }
+            }
+            // Changed from somewhere else, by the slider or an undo: show that.
+            .onChange(of: value) { _, value in
+                if let draft, Self.number(draft, decimals: decimals).map(within) != value { self.draft = nil }
+            }
+            .arrowSteps(ArrowStep.step(in: range), value: { value }, change: { set(within($0)) })
+    }
+
+    private func take(_ text: String, done: Bool) {
+        if done { draft = nil }
+        guard let number = Self.number(text, decimals: decimals) else { return }
+        // Still typing, a number short of the range may be the start of one inside it; one past it only gets further.
+        if !done, !range.contains(number), number <= max(range.upperBound, 0), number >= min(range.lowerBound, 0) { return }
+        let taken = within(number)
+        if taken != value { set(taken) }
+    }
+
+    private func within(_ number: Double) -> Double { min(range.upperBound, max(range.lowerBound, number)) }
+
+    static func text(_ value: Double, decimals: Int) -> String { String(format: "%.\(decimals)f", value) }
+
+    /// The number `text` says, to `decimals` places; nil when it says none.
+    static func number(_ text: String, decimals: Int) -> Double? {
+        guard let number = Double(text.trimmingCharacters(in: .whitespaces)), number.isFinite else { return nil }
+        let scale = pow(10, Double(decimals))
+        return (number * scale).rounded() / scale
     }
 }
 

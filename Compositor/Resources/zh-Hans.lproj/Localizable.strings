@@ -2990,3 +2990,4 @@
 "The snapshots in the open documents already take up %@. Delete some to make another." = "已打开文档的快照已占用 %@ 内存，请先删除一些再新建。";
 "Stability AI retired image editing at this address on December 10, 2026. Comfy offers it at stability.comfy.org with a Comfy API key: change the address and the key in Settings › AI." = "Stability AI 已于 2026 年 12 月 10 日在这个地址停用图像编辑。Comfy 在 stability.comfy.org 提供同样的功能，需要 Comfy 的 API 密钥：请在“设置 › AI”里更换地址和密钥。";
 "That is a Stability AI key, and stability.comfy.org takes Comfy’s own. Get one at platform.comfy.org and save it in Settings › AI." = "这是 Stability AI 的密钥，而 stability.comfy.org 只认 Comfy 自己的密钥。请在 platform.comfy.org 获取后保存到“设置 › AI”。";
+"Value" = "数值";
