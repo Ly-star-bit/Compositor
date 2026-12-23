@@ -62,10 +62,11 @@ struct PanelPreviewTests {
             : session.hueSaturationTask != nil || session.hueSaturationPending != nil
     }
     /// Gives up after a while, so that nothing coming fails the test rather than holding it.
+    /// Long enough for a busy run: beside suites that fill every core a preview has taken most of a minute to come.
     private func settle(_ panel: Panel, in session: EditorSession) async throws {
         let start = ContinuousClock.now
         while working(panel, in: session) {
-            guard start.duration(to: .now) < .seconds(10) else { Issue.record("the preview never came"); throw Late() }
+            guard start.duration(to: .now) < .seconds(120) else { Issue.record("the preview never came"); throw Late() }
             try await Task.sleep(for: .milliseconds(2))
         }
     }
