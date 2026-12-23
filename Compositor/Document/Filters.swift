@@ -906,11 +906,11 @@ final class FilterEdit {
     @ObservationIgnored var previewSourceVersion: UInt64 = 0
     /// Carries `preparedPreview` on to newer settings on the canvas until the next one is made.
     @ObservationIgnored let following = CameraRawFilterFollowing()
-    /// Whether that can be done color by color: the Camera Raw filter on a large 8-bit picture, with nothing keeping
-    /// parts of it as they were.
+    /// Whether that can be done color by color: the Camera Raw filter on a large picture, with nothing keeping parts of
+    /// it as they were.
     var canBeFollowed: Bool {
         kind == .cameraRaw && selection == nil && cameraRawMask == nil && hdrPreviewSource == nil
-            && previewSource.bitsPerComponent == 8 && previewSource.width * previewSource.height > 2_500_000
+            && previewSource.width * previewSource.height > 2_500_000
     }
     /// Whether the picture showing now is one to carry on from: a whole preview of the grade itself.
     var showsFollowable: Bool {
