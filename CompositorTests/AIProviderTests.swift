@@ -84,6 +84,22 @@ struct AIProviderTests {
         #expect(sent.contains("name=\"size\"\r\n\r\n944x704\r\n"))
     }
 
+    /// The same for Stability's inpainting, on the paths Comfy keeps at its address, with the key as Comfy takes it.
+    @Test func stabilitysFillGoesToItsEditPathWithTheKeyAsABearer() async throws {
+        let server = try await StubServer(answer: try AIImageService.png(Self.gray(64, 48, mask: false)))
+        defer { server.stop() }
+        var config = AIProviderConfig(kind: .stability)
+        config.baseURL = "http://127.0.0.1:\(server.port)"
+        let request = AIImageRequest(task: .fill, image: try Self.gray(64, 48, mask: false), mask: try Self.gray(64, 48, mask: true),
+                                     prompt: "a boat", count: 1, expansion: nil)
+        let images = try await AIImageService.generate(request, with: config, key: "comfyui-test") { _ in }
+        #expect(images.map { "\($0.width)x\($0.height)" } == ["64x48"])
+        let sent = String(decoding: server.received, as: UTF8.self)
+        #expect(sent.hasPrefix("POST /v2beta/stable-image/edit/inpaint "))
+        #expect(sent.contains("Authorization: Bearer comfyui-test\r\n"))
+        #expect(sent.contains("name=\"prompt\"") && sent.contains("name=\"mask\""))
+    }
+
     private static func gray(_ width: Int, _ height: Int, mask: Bool) throws -> CGImage {
         let context = try BrushRaster.context(width: width, height: height, mask: mask)
         context.setFillColor(gray: 0.5, alpha: 1)
@@ -141,8 +157,9 @@ private nonisolated final class StubServer: @unchecked Sendable {
     private func complete(_ request: Data) -> Bool {
         guard let end = request.range(of: Data("\r\n\r\n".utf8)) else { return false }
         let head = String(decoding: request[..<end.lowerBound], as: UTF8.self).lowercased()
+        // A return and line feed are one character to Swift, so the number is read by what is in it.
         let length = head.components(separatedBy: "content-length:").last.flatMap {
-            Int($0.prefix { $0 != "\r" }.trimmingCharacters(in: .whitespaces))
+            Int($0.drop { $0 == " " }.prefix { $0.isNumber })
         } ?? 0
         return request.distance(from: end.upperBound, to: request.endIndex) >= length
     }
