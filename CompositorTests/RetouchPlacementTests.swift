@@ -70,6 +70,26 @@ import Testing
         session.document?.layers += auto + folder(names.makeupFolder, try EditorSession.makeupLayers(makeup, masks: masks, photo: photo))
     }
 
+    /// What may lie under a photo: one color, or a picture of its own.
+    enum Backdrop: CaseIterable { case white, gray, sky }
+
+    /// `session()`'s photo over a backdrop of its size.
+    static func session(over backdrop: Backdrop) throws -> (session: EditorSession, backdrop: UUID, photo: UUID) {
+        let session = EditorSession(), context = try BrushRaster.context(width: width, height: height, mask: false)
+        for y in 0..<height {
+            let level = backdrop == .white ? 1 : backdrop == .gray ? 0.5 : 0.35 + 0.6 * Double(y) / Double(height)
+            context.setFillColor(CGColor(srgbRed: backdrop == .sky ? level * 0.6 : level, green: level, blue: backdrop == .sky ? 1 : level, alpha: 1))
+            context.fill(CGRect(x: 0, y: y, width: width, height: 1))
+        }
+        let filled = try #require(context.makeImage()), photo = try photo()
+        session.viewport.resize(to: CGSize(width: 700, height: 500), backingScale: 1, documentSize: nil)
+        session.createDocument(width: width, height: height)
+        session.insert(ImportedImage(image: filled, thumbnail: try PixelAdjust.thumbnail(of: filled), name: "Backdrop"))
+        let under = try #require(session.activeLayerID)
+        session.insert(ImportedImage(image: photo, thumbnail: try PixelAdjust.thumbnail(of: photo), name: "Photo"))
+        return (session, under, try #require(session.activeLayerID))
+    }
+
     static func bytes(_ image: CGImage) throws -> [UInt8] {
         let context = try BrushRaster.copy(image)
         return Array(UnsafeBufferPointer(start: try #require(context.data).assumingMemoryBound(to: UInt8.self), count: context.bytesPerRow * context.height))
@@ -108,6 +128,67 @@ import Testing
     static func select(_ session: EditorSession) {
         guard let layers = session.document?.layers, let photo = layers.first else { return }
         session.selectLayers(Set(layers.map(\.id)), primary: photo.id)
+    }
+
+    // MARK: The photo a retouch lies on
+
+    /// Over a backdrop a retouch works from the photo it lies on, whichever of its layers is active, so what is made next is
+    /// the photo's too.
+    @Test(arguments: Backdrop.allCases) func aRetouchOverABackdropIsThePhotos(_ backdrop: Backdrop) async throws {
+        let (session, under, photo) = try Self.session(over: backdrop)
+        await session.buildPortraitRetouch(.studio)
+        #expect(session.brushError == nil && session.activeLayerID != photo && session.activeLayerID != under)
+        let made = try #require(session.document?.layers).filter { EditorSession.isRetouch($0, in: session.document?.layers ?? []) }
+        #expect(made.count > 6)
+        for layer in made where !layer.name.hasPrefix(PortraitRetouchNames.inspectionMark) {
+            session.selectLayer(layer.id)
+            #expect(session.retouchPhotoLayer?.id == photo, "from \(layer.name)")
+        }
+        // The looks are made from the photo's pixels, and lie on it.
+        session.selectLayer(try #require(made.first?.id))
+        let pixels = try #require(session.document?.layers.first { $0.id == photo }?.asset?.image)
+        var look = ColorLookSettings()
+        look.look = "Teal & Orange"
+        await session.applyPortraitLooks(person: look, background: nil, findPerson: { image in
+            #expect(image === pixels)
+            return nil
+        })
+    }
+
+    /// A layer healed on between the photo and its retouch isn't the photo, nor is a photo beneath the one retouched; with
+    /// curves alone in the retouch, nothing in it to compare with, as well.
+    @Test(arguments: [false, true]) func theRetouchedPhotoIsToldFromTheOthersUnderIt(curvesOnly: Bool) throws {
+        let (session, _, photo) = try Self.session(over: .sky)
+        try Self.retouch(session, share: false)
+        let context = try BrushRaster.context(width: Self.width, height: Self.height, mask: false)
+        context.setFillColor(CGColor(srgbRed: 0.8, green: 0.5, blue: 0.4, alpha: 1))
+        context.fill(CGRect(x: 100, y: 100, width: 20, height: 20))
+        let spot = try #require(context.makeImage()), healed = ImageLayer(asset: ImportedImage(image: spot, thumbnail: spot, name: "Healed"), origin: .zero)
+        let at = try #require(session.document?.layers.firstIndex { $0.id == photo }), pixels = session.document?.layers[at].asset
+        session.document?.layers.insert(healed, at: at + 1)
+        if curvesOnly { session.document?.layers.removeAll { $0.asset != nil && $0.parentID != nil } } else {
+            // The pixel part stands for a smoothed copy.
+            let copy = try #require(session.document?.layers.firstIndex { $0.asset != nil && $0.parentID != nil })
+            session.document?.layers[copy].asset = pixels
+        }
+        for folder in try #require(session.document?.layers).filter(\.isGroup) {
+            session.selectLayer(folder.id)
+            #expect(session.retouchPhotoLayer?.id == photo)
+        }
+        session.selectLayer(healed.id)
+        #expect(session.retouchPhotoLayer?.id == healed.id, "the active layer of pixels, as ever")
+    }
+
+    /// With a layer active that is neither a photo nor a retouch's, the photo is the lowest that is a picture.
+    @Test(arguments: Backdrop.allCases) func aPlainBackdropIsNoPhoto(_ backdrop: Backdrop) throws {
+        let (session, under, photo) = try Self.session(over: backdrop)
+        var curves = ImageLayer(name: "Curves", blankSize: CGSize(width: Self.width, height: Self.height))
+        curves.adjustment = LayerAdjustment(kind: .curves)
+        session.document?.layers.append(curves)
+        session.selectLayer(curves.id)
+        #expect(session.retouchPhotoLayer?.id == (backdrop == .sky ? under : photo))
+        session.document?.layers.removeAll { $0.id == photo }
+        #expect(session.retouchPhotoLayer?.id == under, "the only one there is")
     }
 
     // MARK: The same pixels wherever the photo is

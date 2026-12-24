@@ -286,22 +286,37 @@ nonisolated enum PortraitPixels {
     /// How far round a pixel `evened` looks, in radii, 0.3 of the face's width: what is beyond changes it by a level at most.
     static let evenedReach = 18.0
 
+    /// `image` as a whole, `lookSide` pixels a side whatever its shape: four bytes to a pixel, colors times alpha.
+    private static func look(of image: CGImage) -> [UInt8]? {
+        guard let context = try? BrushRaster.context(width: lookSide, height: lookSide, mask: false) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: lookSide, height: lookSide))
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        return withExtendedLifetime(context) {
+            (0..<lookSide).flatMap { y in UnsafeBufferPointer(start: bytes + y * context.bytesPerRow, count: lookSide * 4) }
+        }
+    }
+    private static let lookSide = 48
+
     /// How far two pictures are apart as a whole, clear parts included: the mean difference of their bytes at a small size.
     static func difference(_ a: CGImage, _ b: CGImage) -> Double? {
-        let side = 48, rect = CGRect(x: 0, y: 0, width: side, height: side)
-        func small(_ image: CGImage) -> CGContext? {
-            guard let context = try? BrushRaster.context(width: side, height: side, mask: false) else { return nil }
-            context.interpolationQuality = .medium
-            context.draw(image, in: rect)
-            return context
+        guard let first = look(of: a), let second = look(of: b) else { return nil }
+        return Double(zip(first, second).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(first.count)
+    }
+
+    /// Whether a picture is one color all over, as a backdrop filled in under a photo is, or clear all over.
+    static func isPlain(_ image: CGImage) -> Bool {
+        guard let look = look(of: image) else { return false }
+        return (0..<4).allSatisfy { channel in
+            let levels = stride(from: channel, to: look.count, by: 4).lazy.map { look[$0] }
+            return Int(levels.max() ?? 0) - Int(levels.min() ?? 0) <= 6
         }
-        guard let first = small(a), let second = small(b), let p = first.data?.assumingMemoryBound(to: UInt8.self),
-              let q = second.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        return withExtendedLifetime((first, second)) {
-            var sum = 0
-            for y in 0..<side { for x in 0..<(side * 4) { sum += abs(Int(p[y * first.bytesPerRow + x]) - Int(q[y * second.bytesPerRow + x])) } }
-            return Double(sum) / Double(side * side * 4)
-        }
+    }
+
+    /// How much of a picture there is, 0–1: 1 where none of it is clear.
+    static func coverage(_ image: CGImage) -> Double {
+        guard let look = look(of: image) else { return 1 }
+        return Double(stride(from: 3, to: look.count, by: 4).reduce(0) { $0 + Int(look[$1]) }) / Double(lookSide * lookSide * 255)
     }
 
     /// A part of `image` as an image of its own, 8 bits a channel or 16 as `image` is.
@@ -506,27 +521,51 @@ extension EditorSession {
     }
 
     /// The layer a portrait retouch works from: the active layer when it holds pixels; with one of a retouch's own layers
-    /// active, the photo that retouch lies on; otherwise the lowest layer that holds pixels.
+    /// active, the photo that retouch lies on; otherwise the lowest layer that holds a picture, not the plain color put under it.
     var retouchPhotoLayer: ImageLayer? {
-        let marks = PortraitRetouchNames.allMarks
         let layers = document?.layers ?? []
-        if let active = activeLayer, Self.isPhoto(active, in: layers) { return active }
-        // A retouch's layer: the stamp (Stamp Visible) that retouch lies on, if one lies under it beside its outermost
-        // marked folder. A stamp is a photo of its own, with the retouch made for it above it.
-        if let active = activeLayer, Self.isRetouch(active, in: layers) {
-            var outer = active, current: ImageLayer? = active, depth = 0
-            while let next = current, depth < 64 {
-                if marks.contains(where: { next.name.hasPrefix($0) }) { outer = next }
-                current = next.parentID.flatMap { id in layers.first { $0.id == id } }
-                depth += 1
-            }
-            if let at = layers.firstIndex(where: { $0.id == outer.id }),
-               let stamp = layers[..<at].last(where: { $0.parentID == outer.parentID && Self.isStamp($0) && Self.isPhoto($0, in: layers) }) {
-                return stamp
-            }
+        if let active = activeLayer {
+            if Self.isPhoto(active, in: layers) { return active }
+            if Self.isRetouch(active, in: layers), let photo = Self.photo(underRetouch: active, in: layers) { return photo }
         }
-        return layers.first { Self.isPhoto($0, in: layers) }
+        let photos = layers.filter { Self.isPhoto($0, in: layers) }
+        return photos.count > 1 ? photos.first { !Self.isPlain($0) } ?? photos.first : photos.first
     }
+
+    /// The photo `layer`, one of a retouch's own, lies on. Under its outermost marked folder and beside it there may be more
+    /// than the photo: a stamp (Stamp Visible) is a photo of its own, with the retouch made for it above it, so the nearest is
+    /// the one. Otherwise it is of those the retouch lies exactly on, not a backdrop in one color, and of several the one the
+    /// retouch's copies of the photo look like; without a copy, the nearest that isn't mostly clear, as a layer healed on is.
+    static func photo(underRetouch layer: ImageLayer, in layers: [ImageLayer]) -> ImageLayer? {
+        let marks = PortraitRetouchNames.allMarks
+        var outer = layer, current: ImageLayer? = layer, depth = 0
+        while let next = current, depth < 64 {
+            if marks.contains(where: { next.name.hasPrefix($0) }) { outer = next }
+            current = next.parentID.flatMap { id in layers.first { $0.id == id } }
+            depth += 1
+        }
+        guard let at = layers.firstIndex(where: { $0.id == outer.id }) else { return nil }
+        var under = layers[..<at].filter { $0.parentID == outer.parentID && isPhoto($0, in: layers) }
+        if let stamp = under.last(where: isStamp) { return stamp }
+        /// Leaves only the layers that `fit`, unless none does.
+        func keep(_ fit: (ImageLayer) -> Bool) {
+            guard under.count > 1 else { return }
+            let kept = under.filter(fit)
+            if !kept.isEmpty { under = kept }
+        }
+        keep { $0.transform.samePlacement(as: outer.transform) }
+        keep { !isPlain($0) }
+        guard under.count > 1 else { return under.first }
+        let own = withContents([outer.id], in: layers)
+        let copies = layers.filter { own.contains($0.id) && !$0.isGroup && $0.asset != nil && !isPlain($0) }.compactMap(\.asset?.thumbnail)
+        let apart = under.map { photo in copies.compactMap { copy in photo.asset.flatMap { PortraitPixels.difference($0.thumbnail, copy) } }.min() ?? 255 }
+        // A copy has had something done to it, so of two photos about as near to it the upper one is the one.
+        if let least = apart.min(), least < 24 { return under.indices.last { apart[$0] <= least + 2 }.map { under[$0] } }
+        return under.last { ($0.asset.map { PortraitPixels.coverage($0.thumbnail) } ?? 0) >= 0.1 } ?? under.first
+    }
+
+    /// Whether a layer's pixels are one color all over, or clear.
+    private static func isPlain(_ layer: ImageLayer) -> Bool { layer.asset.map { PortraitPixels.isPlain($0.thumbnail) } ?? true }
 
     /// Made by a retouch: marked, or in a marked folder (the frequency pair's layers aren't marked themselves).
     static func isRetouch(_ layer: ImageLayer, in layers: [ImageLayer]) -> Bool {
@@ -824,26 +863,15 @@ extension EditorSession {
     /// on since, or in a project opened again.
     var skinSmoothingSettings: SkinSmoothingSettings? { skinSmoothingLayer.flatMap(RetouchSmoothingMemory.shared.settings) }
 
-    /// The photo `layer`, the skin smoothing, is of, whatever is active: the one it was made from, as far as that is known. In a
-    /// project opened again, the layer under its folder that lies where it does and looks the most like it, not a backdrop or
-    /// what was healed on a layer over the photo. Failing that, the active layer.
+    /// The photo `layer`, the skin smoothing, is of, whatever is active: the one it was made from, as far as that is known; in
+    /// a project opened again, the one its retouch lies on. Failing that, the active layer.
     private func smoothedPhoto(of layer: ImageLayer) -> ImageLayer? {
         let layers = document?.layers ?? []
         if let id = RetouchSmoothingMemory.shared.photo(of: layer), let photo = layers.first(where: { $0.id == id }), Self.isPhoto(photo, in: layers) {
             return photo
         }
-        var outer = layer
-        while let parent = outer.parentID.flatMap({ id in layers.first { $0.id == id } }), Self.isRetouch(parent, in: layers) { outer = parent }
-        if let smooth = layer.asset?.image, let at = layers.firstIndex(where: { $0.id == outer.id }) {
-            let under = layers[..<at].filter {
-                $0.parentID == outer.parentID && Self.isPhoto($0, in: layers) && $0.asset?.image.width == smooth.width && $0.asset?.image.height == smooth.height
-            }
-            let same = under.filter { $0.transform == layer.transform }
-            let near = (same.isEmpty ? under : same).compactMap { photo in
-                photo.asset.flatMap { PortraitPixels.difference($0.image, smooth) }.map { (photo: photo, by: $0) }
-            }
-            if let photo = near.min(by: { $0.by < $1.by })?.photo { return photo }
-        }
+        if let smooth = layer.asset?.image, let photo = Self.photo(underRetouch: layer, in: layers),
+           photo.asset?.image.width == smooth.width, photo.asset?.image.height == smooth.height { return photo }
         return activeLayer.flatMap { Self.isPhoto($0, in: layers) ? $0 : nil }
     }
 
