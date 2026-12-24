@@ -12,7 +12,7 @@ nonisolated struct FilmPixels {
     let isRAW: Bool
 
     /// The engine's own limit, checked before the memory is taken.
-    private static let maxPixels = 151_301_008
+    static let maxPixels = 151_301_008
 
     private init(width: Int, height: Int, rgb: [Float], alpha: [UInt16]?, isRAW: Bool) {
         (self.width, self.height, self.rgb, self.alpha, self.isRAW) = (width, height, rgb, alpha, isRAW)

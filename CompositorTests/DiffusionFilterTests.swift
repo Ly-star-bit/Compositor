@@ -85,6 +85,58 @@ struct DiffusionFilterTests {
         #expect(try filtered(source) { $0.strength = 0 } === source)
         let sliver = try picture(width: 600, height: 4)
         #expect(try filtered(sliver) === sliver)
+        let strip = try picture(width: 2408, height: 8)
+        #expect(try filtered(strip) === strip)
+    }
+
+    /// The panel's preview, then OK, at strength 1 on `asset`.
+    private func previewedAndApplied(_ asset: ImportedImage) async throws -> (preview: Read, layer: ImportedImage) {
+        let session = EditorSession()
+        session.createDocument(width: 600, height: 400)
+        session.insert(asset)
+        session.beginFilter(.diffusionFilter)
+        var settings = FilterSettings()
+        settings.diffusion.strength = 1
+        session.updateFilter(settings, preview: true)
+        let edit = try #require(session.filterEdit)
+        for _ in 0 ..< 1000 where edit.preparedPreview == nil || edit.preparedSettings?.diffusion != settings.diffusion {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(edit.previewError == nil)
+        #expect(edit.preparedSettings?.diffusion == settings.diffusion)
+        let preview = try read(try #require(edit.preparedPreview))
+        await session.commitFilter()
+        #expect(session.brushError == nil)
+        return (preview, try #require(session.activeLayer?.asset))
+    }
+
+    @Test func aSixteenBitLayerPreviewsAndStaysSixteenBits() async throws {
+        let source = try picture(), deep = try #require(try DeepLayer.canonical(source).makeImage())
+        let made = try await previewedAndApplied(try DeepLayer.wideAsset(deep, name: "Deep"))
+        let result = try #require(made.layer.deep), before = try read(source), after = try read(result)
+        #expect(result.bitsPerComponent == 16 && !DeepLayer.isHDR(result))
+        #expect(made.preview[184, 200] > before[184, 200] + 8, "no halo in the preview: \(made.preview[184, 200])")
+        #expect(after[184, 200] > before[184, 200] + 8, "no halo: \(after[184, 200])")
+    }
+
+    @Test func anHDRLayerKeepsWhatIsBrighterThanWhite() async throws {
+        let context = try DeepLayer.context(width: 600, height: 400, hdr: true)
+        context.setFillColor(CGColor(colorSpace: DeepLayer.hdrSpace, components: [0.15, 0.15, 0.15, 1])!)
+        context.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
+        context.setFillColor(CGColor(colorSpace: DeepLayer.hdrSpace, components: [4, 4, 4, 1])!)
+        context.fill(CGRect(x: 120, y: 168, width: 60, height: 64))
+        let bright = try #require(context.makeImage())
+        let made = try await previewedAndApplied(try DeepLayer.wideAsset(bright, name: "HDR"))
+        let result = try #require(made.layer.deep)
+        #expect(DeepLayer.isHDR(result))
+        let out = try DeepLayer.context(width: 600, height: 400, hdr: true)
+        BrushRaster.draw(result, in: CGRect(x: 0, y: 0, width: 600, height: 400), mask: false, context: out)
+        let values = try #require(out.data).assumingMemoryBound(to: Float16.self)
+        func value(_ x: Int, _ y: Int) -> Float { Float(values[y * out.bytesPerRow / 2 + x * 4]) }
+        #expect(value(150, 200) > 2, "the lamp: \(value(150, 200))")
+        // A lamp four times white throws a far stronger halo than one at white would.
+        #expect(value(184, 200) > 0.45, "the halo: \(value(184, 200))")
+        #expect(made.preview[184, 200] > 110, "no halo in the preview: \(made.preview[184, 200])")
     }
 
     /// The panel previews a copy no larger than 2048 pixels, so that must look like the full picture made small.

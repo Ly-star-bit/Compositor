@@ -38,6 +38,8 @@
 #include <vector>
 #include <vector>
 
+#include <sys/mman.h>
+
 #include "spektralab/spk_engine.h"
 #include "file_path.hpp"
 
@@ -710,6 +712,22 @@ const char* spk_memory_report(spk_engine* engine) {
     return engine->cached_memory_report.c_str();
 }
 
+// Compositor: pages of the diffusion filter's own for its copy of the picture, given back to the system when it's
+// done. From `malloc`, a picture's worth stayed with the allocator after each call, and a dragged slider piled them up.
+struct DiffusePages {
+    size_t bytes;
+    float* floats = nullptr;
+    explicit DiffusePages(size_t size) : bytes(size) {
+        void* made = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (made != MAP_FAILED) floats = static_cast<float*>(made);
+    }
+    ~DiffusePages() {
+        if (floats) munmap(floats, bytes);
+    }
+    DiffusePages(const DiffusePages&) = delete;
+    DiffusePages& operator=(const DiffusePages&) = delete;
+};
+
 // Compositor: the diffusion filter alone, for the app's own Diffusion Filter (see spk_engine.h). The pixels are
 // unpacked and packed here rather than in the app, since this file is always compiled optimized.
 spk_status spk_diffuse(spk_engine* engine, float* rgba, uint32_t width, uint32_t height,
@@ -734,10 +752,9 @@ spk_status spk_diffuse(spk_engine* engine, float* rgba, uint32_t width, uint32_t
     params.film_render.halation.boost_ev = 0.0;
 
     const size_t count = size_t(width) * height;
-    std::vector<float> rgb;
-    try {
-        rgb.resize(count * 3);
-    } catch (const std::bad_alloc&) {
+    const DiffusePages pages(count * 3 * sizeof(float));
+    float* const rgb = pages.floats;
+    if (!rgb) {
         g_error = "diffusion filter: there isn't enough memory for this picture";
         return SPK_ERR_RESOURCE;
     }
@@ -763,9 +780,9 @@ spk_status spk_diffuse(spk_engine* engine, float* rgba, uint32_t width, uint32_t
         Pipeline pipeline(gpu, nullptr, nullptr, nullptr);
         Image source, made;
         source.h = height; source.w = width; source.c = 3;
-        source.buf = gpu->upload_persistent(rgb.data(), source.bytes(), error);
+        source.buf = gpu->upload_persistent(rgb, source.bytes(), error);
         ok = source.buf && pipeline.lens_source(params, source, false, made, error) && gpu->flush(error) &&
-             gpu->read(made.buf.get(), 0, rgb.data(), source.bytes(), error);
+             gpu->read(made.buf.get(), 0, rgb, source.bytes(), error);
     }
     gpu->end_frame();
     if (!ok) {

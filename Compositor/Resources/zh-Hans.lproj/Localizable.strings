@@ -2994,3 +2994,4 @@
 "How much of the light the filter spreads. 0.5 is a moderate filter" = "滤镜把多少光打散。0.5 为中等强度";
 "How far the light goes" = "光散开多远";
 "The color of the halo, from cool to warm" = "光晕的颜色，由冷到暖";
+"The picture is too large for the Diffusion Filter." = "图片太大，无法使用柔光滤镜。";

@@ -66,21 +66,28 @@ nonisolated enum DiffusionFiltering {
     /// look is the same at any size, a smaller preview included.
     static func apply(_ settings: DiffusionFilterSettings, to image: CGImage, sixteenBit: Bool) throws -> CGImage {
         let width = image.width, height = image.height
-        // A sliver has nothing around it for light to spread to, and isn't a shape to hand the GPU.
-        guard !settings.isIdentity, min(width, height) >= 8 else { return image }
-        // The engine works in Film Simulation's light: linear ProPhoto, keeping what's brighter than white.
-        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue
-            | CGBitmapInfo.byteOrder32Little.rawValue
-        guard let light = CGContext(data: nil, width: width, height: height, bitsPerComponent: 32, bytesPerRow: width * 16,
-                                    space: FilmPixels.space, bitmapInfo: info), let data = light.data else { throw ExportError.render }
-        light.interpolationQuality = .none
-        light.setBlendMode(.copy)
-        light.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        try FilmEngine.shared().diffuse(data.assumingMemoryBound(to: Float.self), width: width, height: height, settings.engineValues)
-        guard let filtered = light.makeImage() else { throw ExportError.render }
-        let target = try DeepLayer.context(width: width, height: height, hdr: DeepLayer.isHDR(image))
-        BrushRaster.draw(filtered, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: target)
-        guard let deep = target.makeImage() else { throw ExportError.render }
-        return sixteenBit ? deep : try DeepLayer.dithered(deep)
+        // A sliver or a strip has nothing around it for light to spread to, and isn't a shape to hand the GPU.
+        guard !settings.isIdentity, min(width, height) >= 8, max(width, height) <= min(width, height) * 200 else { return image }
+        guard width <= FilmPixels.maxPixels / height else {
+            throw FilmError(message: String(localized: "The picture is too large for the Diffusion Filter."))
+        }
+        // Drained each time, as Film Simulation's renders are: the GPU's work holds its buffers until then, and a dragged
+        // slider makes one of these after another.
+        return try autoreleasepool {
+            // The engine works in Film Simulation's light: linear ProPhoto, keeping what's brighter than white.
+            let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue
+                | CGBitmapInfo.byteOrder32Little.rawValue
+            guard let light = CGContext(data: nil, width: width, height: height, bitsPerComponent: 32, bytesPerRow: width * 16,
+                                        space: FilmPixels.space, bitmapInfo: info), let data = light.data else { throw ExportError.render }
+            light.interpolationQuality = .none
+            light.setBlendMode(.copy)
+            light.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            try FilmEngine.shared().diffuse(data.assumingMemoryBound(to: Float.self), width: width, height: height, settings.engineValues)
+            guard let filtered = light.makeImage() else { throw ExportError.render }
+            let target = try DeepLayer.context(width: width, height: height, hdr: DeepLayer.isHDR(image))
+            BrushRaster.draw(filtered, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: target)
+            guard let deep = target.makeImage() else { throw ExportError.render }
+            return sixteenBit ? deep : try DeepLayer.dithered(deep)
+        }
     }
 }
