@@ -10,7 +10,7 @@ nonisolated enum CameraRawTables {
     static let size = 17
     /// The grid the stages are composed onto, finer than the tables so composing adds little blur.
     static let grid = 33
-    private static let entries = size * size * size * 3
+    static let entries = size * size * size * 3
     /// White balance: a 9 × 9 grid, Temperature by rows and Tint across, each −100…100 by 25. Then Exposure −5…5 by
     /// 0.5; Whites, Blacks, Saturation and Vibrance, each −100…100 by 25; and Contrast, Highlights and Shadows, each
     /// at the seven `brightnesses` by the seven `adaptiveValues`. (Shadows' are no longer read: see `CameraRawShadows`.)
@@ -65,6 +65,8 @@ nonisolated enum CameraRawTables {
 
     /// Exposure's 21 tables, −5…5 by 0.5, one after another: the lens vignette correction is Exposure by position.
     static var exposureTables: UnsafePointer<UInt8>? { table(exposureStart) }
+    /// All of them, one after the other, for `MetalCameraRawChain`.
+    static var everyTable: UnsafeBufferPointer<UInt8>? { tables.map { UnsafeBufferPointer(start: $0, count: count * entries) } }
 
     private static func table(_ index: Int) -> UnsafePointer<UInt8>? {
         tables.map { UnsafePointer($0 + index * entries) }

@@ -94,6 +94,44 @@ nonisolated extension CameraRawSettings {
         if grainAmount != 0 { result.grainSize = moved(grainSize, least: 0.5, span: 19.5) }
         return result
     }
+
+    /// These settings for a preview's small copy of the photo, `small` of its pixels to one of the layer's where the photo has
+    /// `large`: the copy then looks as the finished picture does made that small. Sharpening reaches a pixel at the least, and
+    /// Grain is as strong however large a pixel is. On a copy half the size that pixel is two of the photo's: hair and lashes
+    /// were drawn far harder there than in the finished picture, whose finest detail and grain even out in being made small.
+    func forCopy(at small: Double, of large: Double) -> Self {
+        guard small > 0, large > small else { return self }
+        var result = self
+        if detail.sharpenAmount != 0 {
+            /// How much of a wave, `wave` of it to a pixel, a blur that reaches `reach` pixels takes away: what Sharpening adds.
+            func lifted(_ reach: Double, _ wave: Double) -> Double {
+                1 - sin(.pi * wave * (2 * reach + 1)) / ((2 * reach + 1) * sin(.pi * wave))
+            }
+            let radius = 0.5 + detail.sharpenRadius / 100 * 2.5
+            let reach = max(1, radius * small).rounded(), whole = max(1, radius * large).rounded()
+            // As much as comes nearest to the finished picture over all the waves the copy can hold, which in photos are the
+            // weaker the finer they are. On four photos made .75 to .25 the size, that was about the best amount there is.
+            var both = 0.0, own = 0.0
+            for step in 1...32 {
+                let wave = Double(step) / 64, weight = 1 / (wave * wave), here = lifted(reach, wave)
+                both += weight * here * lifted(whole, wave * small / large)
+                own += weight * here * here
+            }
+            result.detail.sharpenAmount *= min(1, both / own)
+        }
+        if grainAmount != 0 {
+            /// What is left of the grain's two sizes (`adjust_grain`) evened out over a pixel at `scale`.
+            func left(_ scale: Double) -> Double {
+                let rough = grainRoughness / 100
+                return [(grainKernelSize, 1 - rough), (max(0.5, grainKernelSize * 0.35), rough)].reduce(0) { sum, grain in
+                    let across = 1 / (scale * grain.0 * 1.35)
+                    return sum + grain.1 * grain.1 / (1 + across * across)
+                }.squareRoot()
+            }
+            result.grainAmount *= left(small) / left(large)
+        }
+        return result
+    }
 }
 
 nonisolated extension CameraRawOpticsSettings {

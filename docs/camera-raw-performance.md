@@ -73,9 +73,9 @@ All original trials are retained in [camera-raw-scope-sampling.json](benchmarks/
 
 The first GPU stage accelerates the existing combined 33³ color lookup in large-image Camera Raw previews. It uses the CPU-composed table unchanged, including measured white balance, Light, curves, mixer, grading and calibration stages when they are folded into that table. The same stage can run before or after Shadows; every other effect remains in its original order on the CPU. This is a staged migration, not a replacement of the entire Camera Raw pipeline.
 
-The shader disables fast math, selects lattice cells with integer arithmetic, and preserves premultiplied RGBA and row padding. Pixels within 0.01 of an 8-bit rounding boundary are resolved by the original double-precision C lookup. This avoids allowing a tiny interpolation difference to propagate through downstream effects. The unchanged CPU renderer remains the reference and the OK/export path. Unsupported tables, unavailable Metal, failed allocations and failed GPU commands fall back to that renderer without modifying the input.
+The shader disables fast math, selects lattice cells with integer arithmetic, and preserves premultiplied RGBA and row padding. Pixels within 0.01 of an 8-bit rounding boundary are resolved by the original double-precision C lookup. This avoids allowing a tiny interpolation difference to propagate through downstream effects. The unchanged CPU renderer remains the reference. OK on an 8-bit layer keeps the finished full-size preview when that is of the settings applied, and waits for it when it is on its way; past 8 megapixels its color table was worked on the GPU and repaired like this, to the bytes the CPU makes. What OK has to make itself is worked on the CPU, as is every 16-bit layer. Unsupported tables, unavailable Metal, failed allocations and failed GPU commands fall back to that renderer without modifying the input.
 
-The GPU edits one shared pixel buffer in place. Pixel, uncertainty and lookup buffers are reused under a lock during a drag and released on a worker when Camera Raw closes. The pipeline is warmed in the background on opening an eligible filter. The automatic path uses CPU processing through 8 megapixels; explicit benchmarks also measure smaller GPU jobs to identify overhead. Neither path reduces preview resolution.
+The GPU edits one shared pixel buffer in place. Pixel, uncertainty and lookup buffers are reused under a lock during a drag and released on a worker when Camera Raw closes. The pipeline is warmed in the background on opening an eligible filter. The automatic path uses CPU processing through 8 megapixels; explicit benchmarks also measure smaller GPU jobs to identify overhead. Neither path reduces the resolution of this preview, which is the one read and kept. While a slider moves, other pictures are shown before it, some of them smaller ([below](#quick-pictures-while-a-slider-moves)).
 
 Accuracy checks cover all 16,777,216 opaque RGB colors for five table profiles (identity, white balance, Light, extreme settings, and combined curve/mixer/grading), all alpha values with padded rows, a discontinuous randomized lookup table, mixed spatial effects, clipping views, HDR normalization, and preview versus CPU apply. Those comparisons require byte-for-byte agreement. They are extensive reference tests on this machine, not an exhaustive proof over every possible setting combination and GPU driver.
 
@@ -127,6 +127,21 @@ TEST_RUNNER_CAMERA_RAW_GPU_BENCHMARK=1 xcodebuild \
 ```
 
 The benchmark writes `/tmp/compositor-camera-raw-gpu.json`. Ordinary unit runs do no timing work unless the benchmark environment variable is set. Exact parity tests are in `CameraRawGPUTests`; they are enabled when a Metal device exists, and still fail if the shader cannot compile on that device.
+
+## Quick pictures while a slider moves
+
+A full-size preview of a large photo comes too late to follow a slider. Since December 2026 the panel shows quick pictures meanwhile, for the filter and for a Camera Raw layer (`CameraRawQuickPreviews`): the whole chain worked on the GPU (`MetalCameraRawChain`), every stage in the C code's order and with its numbers, the picture staying in textures from the first stage to the canvas. They come close to the filter's own picture but aren't its bytes. So they are only ever shown: once the slider is let go, or rests for a quarter of a second, the full-size preview described above takes their place, and OK, Apply as Layer, saving, export, the readout and the eyedroppers go by that one.
+
+How much of the photo a quick picture covers goes by the view:
+
+- Zoomed out, all of the photo, on a copy reduced as the canvas reduces it.
+- Closer, all of it at full size up to 6 megapixels. Of a larger photo only what is on screen and 64 pixels past it, with the histogram counted from a copy of a million pixels. What the view uncovers before the next picture is there shows the last full-size preview, brought to the new settings' colors by such small copies; its fine detail is the old settings' for those frames.
+
+A pixel of a small copy is several of the photo's, so Sharpening and Grain, which reach about a pixel, get the strength there that they have in the finished picture seen that small (`CameraRawSettings.forCopy`). Two differences are left on small copies: Grain's pattern is another one, and Shadows, which goes by the textured part of the photo, can lift several levels more than it does at full size.
+
+Photos under half a megapixel, longer than 16,384 pixels, HDR ones or ones with a selection, the panel's clipping and mask views, and GPUs that aren't Apple's have no quick pictures and go as before. A GPU command that fails or takes too long ends them until the panel is opened again.
+
+`CameraRawChainTests` compares the chain with the C code stage by stage; `CameraRawQuickPreviewTests` and `CameraRawLivePartTests` check what is shown, and that nothing kept is made from it.
 
 # Applying to a 16-bit layer
 

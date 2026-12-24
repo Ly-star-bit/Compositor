@@ -79,6 +79,8 @@ import Testing
             settings.cameraRaw.geometry.vertical = 30
             session.updateFilter(settings, preview: true)
         }
+        // On a Mac busy with other tests a slider would have rested before one had looked.
+        edit.restsAfter = .seconds(600)
         func wait() async throws { for _ in 0..<2000 where edit.previewTask != nil || edit.pending != nil { try await Task.sleep(for: .milliseconds(5)) } }
         func set(_ exposure: Double) async throws {
             var settings = edit.settings
@@ -86,48 +88,257 @@ import Testing
             session.updateFilter(settings, preview: true)
             try await wait()
         }
-        func waitForTheWholeOne() async throws { for _ in 0..<2000 where edit.preparedIsSmall || edit.previewTask != nil { try await Task.sleep(for: .milliseconds(5)) } }
+        func waitForTheWholeOne() async throws { for _ in 0..<2000 where edit.preparedIsQuick || edit.previewTask != nil { try await Task.sleep(for: .milliseconds(5)) } }
         try await set(0.6)
         let whole = try Made.bytes(#require(edit.preparedPreview))
         let wholePicture = try #require(edit.preparedPreview)
-        #expect(!edit.preparedIsSmall && wholePicture.width == 2400)
+        #expect(!edit.preparedIsQuick && wholePicture.width == 2400)
 
         edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
         try await set(0.3)
         try await set(0.6)
         let small = try #require(edit.preparedPreview)
-        #expect(edit.preparedIsSmall && edit.wholePreview == nil)
-        #expect(small.width < 1200, "\(small.width) across")
+        #expect(edit.preparedIsQuick && edit.wholePreview == nil)
+        #expect(small.width <= 1200, "\(small.width) across")
         _ = try shot(canvas)
-        let reduced = try BrushRaster.context(width: small.width, height: small.height, mask: false)
-        BrushRaster.draw(wholePicture, in: CGRect(x: 0, y: 0, width: small.width, height: small.height), mask: false, context: reduced)
-        let wanted = try Made.bytes(#require(reduced.makeImage())), made = try Made.bytes(small)
-        // Over the rows themselves: a picture's data can run on past them.
-        #expect(reduced.width == small.width && reduced.height == small.height)
-        let length = small.height * small.width * 4
-        let apart = Double(zip(wanted.prefix(length), made.prefix(length)).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(length)
+        // Made small as the canvas does.
+        let reduced = try #require(GPUCanvasRenderer.shared?.smaller(wholePicture, width: small.width, height: small.height))
+        let apart = try Made.apart(reduced, small).mean
         print("a held slider's preview against the whole one made small: \(apart) levels apart on average")
         // Bent edges fall between pixels differently at the two sizes.
         #expect(apart < (isBent ? 4 : 2))
 
         edit.curveEditor.isTyping(false)
         try await waitForTheWholeOne()
-        #expect(!edit.preparedIsSmall)
+        #expect(!edit.preparedIsQuick)
         #expect(try Made.bytes(#require(edit.preparedPreview)) == whole, "let go, it's what it was without the press")
 
         // Held and left where it is.
         edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
         try await set(0.4)
-        #expect(edit.preparedIsSmall)
-        try await Task.sleep(for: .milliseconds(300))
+        #expect(edit.preparedIsQuick)
+        edit.restsAfter = .milliseconds(50)
         try await waitForTheWholeOne()
-        #expect(!edit.preparedIsSmall && edit.preparedPreview?.width == 2400, "rested")
+        #expect(!edit.preparedIsQuick && edit.preparedPreview?.width == 2400, "rested")
+        edit.restsAfter = .seconds(600)
 
         try await set(0.5)
-        #expect(edit.preparedIsSmall, "moved again")
+        #expect(edit.preparedIsQuick, "moved again")
         await session.commitFilter()
         #expect(session.filterEdit == nil)
         #expect(session.activeLayer?.asset?.image.width == 2400)
+    }
+
+    /// Strands a pixel or two wide, each a tone of its own, over a face-like ramp.
+    private static func hair(_ width: Int, _ height: Int, soft: Bool = false) throws -> CGImage {
+        let context = try BrushRaster.context(width: width, height: height, mask: false)
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        for y in 0..<height { for x in 0..<width {
+            let across = x + y * 2 / 5 + Int(20 * sin(Double(y) / 90)), strand = (across / 2 &* 2_654_435_761) >> 13 & 63
+            let light = 60 + x * 90 / width + strand, i = y * context.bytesPerRow + x * 4, alpha = soft && x < width / 3 ? 128 : 255
+            bytes[i] = UInt8(min(255, light + 25) * alpha / 255); bytes[i + 1] = UInt8(light * alpha / 255)
+            bytes[i + 2] = UInt8(max(0, light - 20) * alpha / 255); bytes[i + 3] = UInt8(alpha)
+        } }
+        return try #require(context.makeImage())
+    }
+
+    /// How far a pixel is from the one beside it, on average, in the middle of a frame.
+    private func detail(_ frame: Data, _ size: CGSize) -> Double {
+        let width = Int(size.width), height = Int(size.height)
+        var sum = 0, count = 0
+        for y in height / 4..<height * 3 / 4 { for x in width / 4..<width * 3 / 4 {
+            let i = (y * width + x) * 4 + 1
+            sum += abs(Int(frame[i]) - Int(frame[i + 4])); count += 1
+        } }
+        return Double(sum) / Double(count)
+    }
+
+    /// Hair looks the same while a slider is held as once it's let go: the copy the preview is made from then was every
+    /// third pixel of the photo, and the canvas showed up to twice the fine detail it does at rest.
+    @Test(arguments: [(1800, 1200), (2400, 1600), (3600, 2400)]) func hairIsAsFineWhileASliderIsHeld(width: Int, height: Int) async throws {
+        let session = try Made.session(.eight, Self.hair(width, height))
+        let canvas = CanvasView(session: session), size = CGSize(width: 1200, height: 800)
+        canvas.frame = CGRect(origin: .zero, size: size)
+        let window = CanvasWindow(canvas)
+        defer { _ = window }
+        session.viewport.resize(to: size, backingScale: 1, documentSize: try #require(session.document).size)
+        canvas.synchronizeDisplay()
+        session.viewport.fit(documentSize: try #require(session.document).size)
+        session.beginFilter(.cameraRaw)
+        let edit = try #require(session.filterEdit)
+        func set(_ exposure: Double) async throws {
+            var settings = edit.settings
+            settings.cameraRaw.exposure = exposure; settings.cameraRaw.contrast = 15
+            session.updateFilter(settings, preview: true)
+            for _ in 0..<2000 where edit.previewTask != nil || edit.pending != nil { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        try await set(0.3)
+        let rest = try shot(canvas)
+        edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
+        try await set(0.2)
+        try await set(0.3)
+        #expect(edit.preparedIsQuick)
+        let held = try shot(canvas), ratio = detail(held, size) / detail(rest, size)
+        let apart = Double(zip(held, rest).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(rest.count)
+        print("held, the canvas shows \(ratio) times the fine detail it does at rest, \(apart) levels apart on average")
+        #expect(ratio > 0.95 && ratio < 1.1)
+        #expect(apart < 1)
+        session.cancelFilter()
+    }
+
+    // MARK: OK
+
+    private func opened(_ picture: CGImage, _ depth: Made.Depth = .eight, selected: CGRect? = nil,
+                      _ change: (inout FilterSettings) -> Void) throws -> (session: EditorSession, edit: FilterEdit) {
+        let session = try Made.session(depth, picture)
+        if let selected { session.document?.selection = DocumentSelection(path: CGPath(ellipseIn: selected, transform: nil)) }
+        session.beginFilter(.cameraRaw)
+        let edit = try #require(session.filterEdit)
+        var settings = edit.settings
+        change(&settings)
+        session.updateFilter(settings, preview: true)
+        return (session, edit)
+    }
+    private func rest(_ edit: FilterEdit) async throws {
+        for _ in 0..<2000 where edit.previewTask != nil || edit.pending != nil || edit.preparedIsQuick { try await Task.sleep(for: .milliseconds(5)) }
+    }
+    /// What OK makes with no preview to go by.
+    private func fresh(_ edit: FilterEdit) throws -> Data {
+        try Made.bytes(PixelFilter.run(FilterJob(kind: .cameraRaw, image: edit.original.image, settings: edit.renderSettings(), scale: 1,
+                                                 selection: edit.selection, mapping: edit.mapping, seed: edit.seed)))
+    }
+
+    /// OK leaves the finished preview on the layer rather than grading the photo again: the same bytes for whatever is set.
+    @Test func okTakesTheFinishedPreview() async throws {
+        var lens = CameraRawLensProfile(maker: "A", model: "B", name: "B", focal: 24, aperture: 4, distance: 0, crop: 1)
+        lens.distortion = [0, -0.02, 0.03, -0.05]; lens.red = [1.0002, 0, 0]; lens.blue = [0.9998, 0, 0]; lens.vignetting = [-0.4, 0.1, -0.02]
+        let picture = try Made.picture(1300, 900, soft: true), renderer = GPUCanvasRenderer.shared
+        var cases = Made.grades.map { grade in (grade.name, CGRect?.none, { (settings: inout FilterSettings) in settings.cameraRaw = grade.raw }) }
+        cases.append(("a selection", CGRect(x: 200, y: 100, width: 700, height: 600), { $0.cameraRaw = Made.grades.last!.raw }))
+        cases.append(("a picked lens", nil, { $0.cameraRaw.contrast = 30; $0.cameraRaw.optics.enableLensProfile = true; $0.cameraRaw.optics.lens = lens }))
+        cases.append(("geometry", nil, { $0.cameraRaw.exposure = 0.4; $0.cameraRaw.clarity = 30; $0.cameraRaw.geometry.vertical = 30 }))
+        for (name, selected, change) in cases {
+            let (session, edit) = try opened(picture, selected: selected) { change(&$0) }
+            try await rest(edit)
+            let shown = try #require(edit.wholePreview), before = try Made.bytes(edit.original.image), wanted = try fresh(edit)
+            await renderer?.send(shown, level: 0)
+            await session.commitFilter()
+            let made = try #require(session.activeLayer?.asset?.image)
+            #expect(session.filterEdit == nil && made === shown, "\(name)")
+            #expect(try Made.bytes(made) == wanted, "\(name)")
+            #expect(renderer?.cachedLevels(of: made) == [0], "\(name): its texture stays, for the canvas draws it")
+            session.undo()
+            #expect(try Made.bytes(#require(session.activeLayer?.asset?.image)) == before, "\(name), undone")
+            session.redo()
+            #expect(session.activeLayer?.asset?.image === shown, "\(name), done again")
+            renderer?.release(shown)
+        }
+    }
+
+    /// With Geometry, Contrast and Highlights go by the photo's brightness before it was moved, in the preview and in OK
+    /// alike: whether OK takes the preview, works the picture out itself, or no preview was ever made.
+    @Test func okWithGeometryIsWhatWasShown() async throws {
+        func change(_ settings: inout FilterSettings) {
+            settings.cameraRaw.contrast = 60; settings.cameraRaw.highlights = -80; settings.cameraRaw.geometry.vertical = 60; settings.cameraRaw.geometry.rotate = 8
+        }
+        let picture = try Made.picture(1300, 900)
+        let (session, edit) = try opened(picture) { change(&$0) }
+        try await rest(edit)
+        let shown = try Made.bytes(#require(edit.wholePreview))
+        #expect(try fresh(edit) != shown, "measured after Geometry it's another picture")
+        await session.commitFilter()
+        #expect(try Made.bytes(#require(session.activeLayer?.asset?.image)) == shown)
+
+        let (other, off) = try opened(picture) { change(&$0) }
+        try await rest(off)
+        other.updateFilter(off.settings, preview: false)
+        #expect(off.preparedPreview == nil)
+        await other.commitFilter()
+        #expect(try Made.bytes(#require(other.activeLayer?.asset?.image)) == shown, "worked out by OK")
+
+        let (last, hurried) = try opened(picture) { change(&$0) }
+        #expect(hurried.previewBrightness == nil)
+        await last.commitFilter()
+        #expect(try Made.bytes(#require(last.activeLayer?.asset?.image)) == shown, "before any preview")
+    }
+
+    /// Pressed while the preview of these very settings is on its way, OK waits for it.
+    @Test func okWaitsForThePreviewUnderWay() async throws {
+        let (session, edit) = try opened(Made.picture(2400, 1600)) { $0.cameraRaw = Made.grades.last!.raw }
+        while edit.pending != nil || edit.settingsUnderWay != edit.renderSettings() { await Task.yield() }
+        let before = edit.preparedPreview
+        #expect(edit.previewTask != nil && (edit.preparedIsQuick || edit.preparedSettings != edit.settingsUnderWay))
+        await session.commitFilter()
+        #expect(edit.preparedPreview !== before && session.activeLayer?.asset?.image === edit.preparedPreview)
+        #expect(try Made.bytes(#require(session.activeLayer?.asset?.image)) == fresh(edit))
+    }
+
+    /// A preview that isn't what OK makes stays off the layer: settings changed since, something of the panel's painted over
+    /// it, a slider held, Preview off, or a layer with 16 bits to work on.
+    @Test func okTakesNoOtherPreview() async throws {
+        let picture = try Made.picture(2400, 1600)
+        for name in ["changed", "clipping", "held", "off", "sixteen"] {
+            let (session, edit) = try opened(picture, name == "sixteen" ? .sixteen : .eight) { $0.cameraRaw = Made.grades[0].raw }
+            try await rest(edit)
+            var settings = edit.settings
+            switch name {
+            case "changed": settings.cameraRaw.exposure = 1; session.updateFilter(settings, preview: true)
+            case "clipping": edit.showsShadowClipping = true; edit.showsHighlightClipping = true; session.updateFilter(settings, preview: true); try await rest(edit)
+            case "held":
+                session.viewport.resize(to: CGSize(width: 800, height: 600), backingScale: 1, documentSize: session.document?.size)
+                session.viewport.fit(documentSize: try #require(session.document).size)
+                edit.curveEditor.startsNumber(); edit.curveEditor.isTyping(true)
+                settings.cameraRaw.exposure = 1; session.updateFilter(settings, preview: true)
+                while edit.previewTask != nil { try await Task.sleep(for: .milliseconds(5)) }
+                #expect(edit.preparedIsQuick)
+            case "off": session.updateFilter(settings, preview: false)
+            default: break
+            }
+            let shown = edit.preparedPreview
+            await session.commitFilter()
+            let made = try #require(session.activeLayer?.asset)
+            #expect(shown == nil || made.image !== shown, "\(name)")
+            if name == "sixteen" {
+                #expect(made.deep?.bitsPerComponent == 16)
+            } else {
+                #expect(try Made.bytes(made.image) == fresh(edit), "\(name)")
+            }
+        }
+    }
+
+    // MARK: A layer's panel
+
+    /// While a slider of a large layer's panel is dragged, a preview another one overtakes before it shows leaves no texture
+    /// behind, and none is left of any but the last once the panel closes.
+    @Test func previewsThatNeverShowLeaveTheGPU() async throws {
+        let session = try Made.session(.eight, Made.picture(2000, 1300)), id = try Made.addRaw(Made.grades[0].raw, to: session)
+        let (canvas, window) = try canvas(session), renderer = try #require(GPUCanvasRenderer.shared)
+        defer { _ = window }
+        try await settle(canvas)
+        session.adjustmentEditingID = id
+        await session.beginAdjustmentEditing(id)
+        let edit = try #require(session.filterEdit)
+        // Only the frames drawn here: each takes the preview before the last off to the GPU, and finds a newer one instead.
+        canvas.isHidden = true
+        var made: [CGImage] = [], left = 0
+        for step in 0..<30 {
+            var settings = edit.settings
+            settings.cameraRaw.clarity = Double(step + 1)
+            session.updateFilter(settings, preview: true)
+            for _ in 0..<2000 where edit.previewTask != nil || edit.pending != nil { try await Task.sleep(for: .milliseconds(2)) }
+            let image = try #require(edit.preparedPreview)
+            made.append(image)
+            try draw(canvas)
+            for _ in 0..<1000 where renderer.cachedLevels(of: image).isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+            left = max(left, made.filter { !renderer.cachedLevels(of: $0).isEmpty }.count)
+        }
+        print("at most \(left) of 30 previews in textures at once")
+        #expect(left <= 3)
+        try await settle(canvas)
+        #expect(made.dropLast().allSatisfy { renderer.cachedLevels(of: $0).isEmpty })
+        await session.commitFilter()
+        try await settle(canvas)
+        #expect(made.dropLast().allSatisfy { renderer.cachedLevels(of: $0).isEmpty })
     }
 
     /// While a slider of a layer's panel is dragged the previews after the first give way to the canvas, until one comes late

@@ -31,7 +31,11 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         let key: Key
         /// Only standing in until the one for `key` is there.
         var isStandIn = false
+        /// One of those that is a quick picture of the panel's: shown, and used for nothing else.
+        var isQuick = false
         let image: CGImage
+        /// Newer than `image`, in its place there: the panel's last quick picture was of the part on screen.
+        var part: CameraRawLivePart?
         /// Where it lies in the document.
         let frame: CGRect
         /// What the settings make of each color alone, in a picture as bright as the one under it (`perPixelCube`).
@@ -48,9 +52,12 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
     }
 
     private var pictures: [UUID: Picture] = [:]
-    /// The panel's last preview that has gone to the GPU, and the settings it was made with when it shows the grade.
-    private var preview: (id: UUID, image: CGImage, settings: CameraRawSettings?)?
+    /// The panel's last preview that has gone to the GPU, and the settings it was made with when it shows the grade. `part` is
+    /// a newer quick picture of what's on screen, shown in its place there.
+    private var preview: (id: UUID, image: CGImage, settings: CameraRawSettings?, part: CameraRawLivePart?, number: Int)?
     private var sending: ObjectIdentifier?
+    /// The last of the panel's pictures sent there, let go once another is sent before it came to be shown.
+    private var sent: CGImage?
     /// The halvings pictures are drawn at, as the last frame had them.
     private var level = 0
     /// What the open panel's settings come to, near enough to follow a slider by: made in a few milliseconds, off the main
@@ -124,7 +131,8 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
     /// changed and theirs isn't there yet, the one it shows meanwhile, nothing under it having changed (then not `isExact`).
     func nearest(_ layers: [ProjectLayerRecord], in document: CanvasDocument) -> (made: [UUID: (image: CGImage, frame: CGRect)], isExact: Bool) {
         guard document == drawn else { return ([:], true) }
-        let near = layers.map(\.id).filter { id in latest[id].map { $0.under == pictures[id]?.key.under && $0.depth == pictures[id]?.key.depth } == true }
+        // A quick one is made as the export makes it instead.
+        let near = layers.map(\.id).filter { id in pictures[id]?.isQuick != true && latest[id].map { $0.under == pictures[id]?.key.under && $0.depth == pictures[id]?.key.depth } == true }
         return (pictures.filter { near.contains($0.key) }.mapValues { ($0.image, $0.frame) }, near.allSatisfy { stands($0, for: latest[$0]!) })
     }
     /// How many pictures have been made, for checking what makes the canvas work.
@@ -164,8 +172,8 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
                 steady[id] = (under, Under(number: count, image: below, placement: placement))
             }
         }
-        func placed(_ image: CGImage, _ transform: LayerTransform) -> CIImage? {
-            guard let picture = placement.place(image, transform: transform) else { return nil }
+        func placed(_ image: CGImage, _ transform: LayerTransform, with part: CameraRawLivePart?) -> CIImage? {
+            guard let picture = part.map({ placement.place(image, with: $0, transform: transform) }) ?? placement.place(image, transform: transform) else { return nil }
             // A stack is opaque while it's worked on, and takes its base's coverage at the end. Where a lens profile bent the
             // picture away from the layer's edges, what's under it shows.
             guard base != nil else { return picture }
@@ -196,21 +204,27 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
             // A large one goes to the GPU first, and what its settings come to is made; the one before stays, following
             // the settings.
             let grade = edit.preparedIsGrade ? edit.preparedSettings?.cameraRaw.asLayer : nil
+            // A quick one may be smaller than the layer: it's drawn from halvings of its own.
+            let level = DownsampleCache.level(for: edit.transform.size.width * placement.scale / CGFloat(image.width))
             let isThere = image.width * image.height <= largeAbove || placement.renderer.holds(image, level: level)
-            let isFollowed = grade == nil || grade == settings || edit.previewBrightness == nil || looks.contains { $0.settings == grade }
+            let isFollowed = edit.preparedIsQuick || edit.goesQuick || grade == nil || grade == settings || edit.previewBrightness == nil
+                || looks.contains { $0.settings == grade }
             if (isThere && isFollowed) || (pictures[id] == nil && preview == nil) {
-                if let old = preview?.image, old !== pictures[id]?.image, old !== held?.picture.image { placement.renderer.release(old) }
-                preview = (id, image, grade)
+                show(image, grade, edit.livePart, for: id)
             } else {
-                if !isThere { send(image, to: placement.renderer) }
+                if !isThere { send(image, level: level, to: placement.renderer) }
                 if !isFollowed, let grade { makeLooks([grade, settings], edit) }
             }
+        }
+        // A quick picture of a part is there already, and shows in the last whole one until the next whole one is there.
+        if let edit, edit.preview, let part = edit.livePart, preview?.part?.image !== part.image {
+            show(preview?.image ?? held?.picture.image ?? edit.previewSource, preview?.settings, part, for: id)
         }
         if let edit { editing = edit }
         /// `image`, made with `old` settings, as the ones there are now would change it: at once, while the picture they
         /// make is worked out.
         func following(_ image: CIImage, madeWith old: CameraRawSettings?) -> (image: CIImage, print: String)? {
-            guard let edit, !isViewing, let old, old != settings, old.optics == settings.optics else { return nil }
+            guard let edit, !isViewing, !edit.goesQuick, let old, old != settings, old.optics == settings.optics else { return nil }
             guard let now = looks.last(where: { $0.settings == settings }) ?? looks.last, let then = looks.last(where: { $0.settings == old }) else {
                 makeLooks([old, settings], edit)
                 return nil
@@ -231,7 +245,7 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
             guard let after, let before, let image = FollowingKernel.apply(image, now: after, then: before, keepsCoverage: true) else { return nil }
             return (image, "as \(now.number) from \(then.number)")
         }
-        if !isViewing, isSteady, let edit, edit.preview, depth == .eight, !stands(id, for: key), let image = edit.preparedPreview, preview?.image === image,
+        if !isViewing, isSteady, let edit, edit.preview, depth == .eight, !stands(id, for: key), let image = edit.wholePreview, preview?.image === image,
            edit.preparedIsGrade, edit.preparedSettings?.cameraRaw.asLayer == settings {
             // At 8 bits it is the picture.
             adopt(image, frame: CGRect(origin: edit.transform.origin, size: edit.transform.size), key: key, base: baseTransform,
@@ -244,28 +258,29 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         }
         if stands(id, for: key), !isViewing {
             pictures[id]?.under = steady[id]?.under
-            guard let picture = pictures[id], let image = placed(picture.image, lying(in: picture.frame)) else { return nil }
+            guard let picture = pictures[id], let image = placed(picture.image, lying(in: picture.frame), with: nil) else { return nil }
             return (image, "shown \(picture.number)")
         }
         // At 8 bits the panel's preview on its way will be it.
-        if isSteady, depth != .eight || edit?.previewTask == nil {
+        if isSteady, depth != .eight || (edit?.previewTask == nil && edit?.showsQuick != true) {
             make(id, key: key, base: baseTransform, isEditing: edit != nil, session: session)
         }
-        if let edit, edit.preview, let preview, preview.id == id, let shown = placed(preview.image, edit.transform) {
-            let line = "shown \(ObjectIdentifier(preview.image))"
-            if let followed = following(shown, madeWith: preview.settings) { return (followed.image, "\(line) \(followed.print)") }
+        if let edit, edit.preview, let preview, preview.id == id, let shown = placed(preview.image, edit.transform, with: preview.part) {
+            // By its number: quick pictures come and go, and the next may well lie where the last one did.
+            let line = "shown \(preview.part == nil ? "preview" : "part") \(preview.number)"
+            if preview.part == nil, let followed = following(shown, madeWith: preview.settings) { return (followed.image, "\(line) \(followed.print)") }
             return (shown, line)
         }
 
         if let picture = pictures[id] {
             // Only the settings have changed: the picture they had, until theirs is there.
-            if picture.key.under == key.under, let image = placed(picture.image, lying(in: picture.frame)) {
-                if let followed = following(image, madeWith: picture.key.settings) { return (followed.image, "shown \(picture.number) \(followed.print)") }
+            if picture.key.under == key.under, let image = placed(picture.image, lying(in: picture.frame), with: picture.part) {
+                if picture.part == nil, let followed = following(image, madeWith: picture.key.settings) { return (followed.image, "shown \(picture.number) \(followed.print)") }
                 return (image, "shown \(picture.number)")
             }
             // Clipped to a layer being moved, it goes along.
             if let from = picture.base, let to = baseTransform, from != to,
-               let image = placed(picture.image, lying(in: picture.frame).carried(from: from, to: to)) {
+               let image = placed(picture.image, lying(in: picture.frame).carried(from: from, to: to), with: picture.part) {
                 return (image, "shown \(picture.number) at \(to)")
             }
             // What's under it is changing: the picture, changed by what that change comes to through the settings. The view
@@ -314,12 +329,12 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         if edit?.preview == false, !stands(id, for: key), let held, held.id == id, held.picture.key == key { pictures[id] = held.picture }
         let base = layer.maskSourceID.flatMap { id in document.layers.first { $0.id == id } }.map { session.displayedTransform(for: $0) }
         let preview = edit?.preview == true ? edit?.preparedPreview.map { ($0, CGRect(origin: edit!.transform.origin, size: edit!.transform.size)) } : nil
-        if let edit, let preview, under != nil, !isViewing, depth == .eight, !stands(id, for: key), edit.preparedIsGrade,
+        if let edit, let whole = edit.wholePreview, let preview, under != nil, !isViewing, depth == .eight, !stands(id, for: key), edit.preparedIsGrade,
            edit.preparedSettings?.cameraRaw.asLayer == settings {
-            adopt(preview.0, frame: preview.1, key: key, base: base, brightness: edit.previewBrightness, for: id)
+            adopt(whole, frame: preview.1, key: key, base: base, brightness: edit.previewBrightness, for: id)
         }
         if stands(id, for: key), !isViewing { return pictures[id].map { ($0.image, $0.frame) } }
-        if under != nil, depth != .eight || edit?.previewTask == nil {
+        if under != nil, depth != .eight || (edit?.previewTask == nil && edit?.showsQuick != true) {
             make(id, key: key, base: base, isEditing: edit != nil, forGPU: false, session: session)
         }
         if let preview { return preview }
@@ -352,7 +367,7 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
 
     /// Lets go of every picture, of those on their way, and of the document they were made for.
     func clear() {
-        for picture in pictures.values { GPUCanvasRenderer.shared?.release(picture.image) }
+        for case let image? in pictures.values.flatMap({ [$0.image, $0.part?.image] }) { GPUCanvasRenderer.shared?.release(image) }
         for one in making.values { one.task.cancel() }
         pictures = [:]; latest = [:]; steady = [:]; unders = [:]; waiting = [:]; making = [:]
         last = nil
@@ -360,6 +375,7 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         held = nil
         preview = nil
         drawn = nil
+        letGoOfSent()
         stopFollowing()
     }
 
@@ -370,17 +386,20 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         stopFollowing()
     }
     /// It closes. Cancelled, the layer shows what it did before; otherwise `preview`, the last one, stays up until the
-    /// layer's own picture is there.
-    func endEditing(_ id: UUID, cancelled: Bool, preview: CGImage?, at transform: LayerTransform) {
+    /// layer's own picture is there, and `part` in it.
+    func endEditing(_ id: UUID, cancelled: Bool, preview: CGImage?, part: CameraRawLivePart?, isQuick: Bool, at transform: LayerTransform) {
         if cancelled, let held, held.id == id {
             pictures[id] = held.picture
         } else if let preview, let key = latest[id], !stands(id, for: key) {
             count += 1
-            pictures[id] = Picture(number: count, key: key, isStandIn: true, image: preview, frame: CGRect(origin: transform.origin, size: transform.size),
-                                   cube: nil, base: pictures[id]?.base, under: nil)
+            pictures[id] = Picture(number: count, key: key, isStandIn: true, isQuick: isQuick, image: preview, part: part,
+                                   frame: CGRect(origin: transform.origin, size: transform.size), cube: nil, base: pictures[id]?.base, under: nil)
         }
         held = nil
+        let last = [self.preview?.image, self.preview?.part?.image, part?.image]
         self.preview = nil
+        letGo(of: last)
+        letGoOfSent()
         stopFollowing()
     }
 
@@ -392,15 +411,43 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
     }
 
     /// Sends the panel's `image` to the GPU, one at a time: the newest there is when that one has arrived goes next.
-    private func send(_ image: CGImage, to renderer: GPUCanvasRenderer) {
+    private func send(_ image: CGImage, level: Int, to renderer: GPUCanvasRenderer) {
         guard sending == nil else { return }
+        if sent !== image { letGoOfSent() }
+        sent = image
         sending = ObjectIdentifier(image)
-        let level = level
         Task { [weak self] in
             await renderer.send(image, level: level)
-            self?.sending = nil
-            self?.whenReady?()
+            guard let self else { renderer.release(image); return }
+            sending = nil
+            // The panel has closed meanwhile.
+            if sent !== image, !shows(image) { renderer.release(image) }
+            whenReady?()
         }
+    }
+    /// The last picture sent, unless it shows: nothing will draw it, and kept as long as other pictures' are, the textures of
+    /// a third of a second's drag came to more than a gigabyte.
+    private func letGoOfSent() {
+        if let sent { letGo(of: sent) }
+        sent = nil
+    }
+    /// Lets go of the textures of a picture of the panel's that nothing here shows.
+    func letGo(of image: CGImage) {
+        if !shows(image) { GPUCanvasRenderer.shared?.release(image) }
+    }
+    private func letGo(of images: [CGImage?]) {
+        for case let image? in images { letGo(of: image) }
+    }
+    private func shows(_ image: CGImage) -> Bool {
+        let shown = pictures.values + [held?.picture].compactMap { $0 }
+        return preview?.image === image || preview?.part?.image === image || shown.contains { $0.image === image || $0.part?.image === image }
+    }
+    /// Shows the panel's `image` for its layer, with `part` in it, from now on.
+    private func show(_ image: CGImage, _ settings: CameraRawSettings?, _ part: CameraRawLivePart?, for id: UUID) {
+        let old = [preview?.image, preview?.part?.image]
+        count += 1
+        preview = (id, image, settings, part, count)
+        letGo(of: old)
     }
 
     /// What `settings`, the ones shown and the newest, come to, where that isn't there yet. What is asked for meanwhile is
@@ -568,8 +615,9 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
     }
 
     private func put(_ picture: Picture, for id: UUID) {
-        if let old = pictures[id]?.image, old !== picture.image, old !== held?.picture.image, old !== preview?.image { GPUCanvasRenderer.shared?.release(old) }
+        let old = [pictures[id]?.image, pictures[id]?.part?.image]
         pictures[id] = picture
+        letGo(of: old)
         if let steady = steady[id], steady.prints == picture.key.under { pictures[id]?.under = steady.under }
     }
 
@@ -649,6 +697,11 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
 extension CameraRawSettings {
     /// Whether a picture graded with these has each pixel where its source does, to be followed color by color.
     var keepsPixelsInPlace: Bool { !adjustsGeometry && !optics.movesPixels && optics.lensCorrection == nil }
+    /// Whether it has each pixel where one graded with `other` does.
+    func keepsPixels(where other: Self) -> Bool {
+        geometry == other.geometry && optics.distortion == other.optics.distortion && optics.enableLensProfile == other.optics.enableLensProfile
+            && optics.profileDistortion == other.optics.profileDistortion && optics.lensCorrection == other.optics.lensCorrection
+    }
 }
 
 nonisolated private extension CameraRawSettings {

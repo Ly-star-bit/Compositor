@@ -162,10 +162,11 @@ import QuartzCore
                                                                   height: Int(bounds.height), mipmapped: false)
         descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
         descriptor.storageMode = .private
-        guard let texture = device.makeTexture(descriptor: descriptor), let command = queue.makeCommandBuffer() else { return nil }
-        // Over whole pixels: an image that starts between two would be drawn into the texture off by that fraction.
-        context.render(image.composited(over: CIImage.clear.cropped(to: bounds)), to: texture, commandBuffer: command, bounds: bounds, colorSpace: DeepLayer.hdrSpace)
-        command.commit()
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        // Over whole pixels: an image that starts between two would be drawn into the texture off by that fraction. In Core
+        // Image's own commands, on the queue the frames go to. Given one of ours, it works a large image in tiles and writes
+        // them all at the end: by then a kernel's (`FollowingKernel`) all held the last one, and that showed in every place.
+        context.render(image.composited(over: CIImage.clear.cropped(to: bounds)), to: texture, commandBuffer: nil, bounds: bounds, colorSpace: DeepLayer.hdrSpace)
         guard let read = CIImage(mtlTexture: texture, options: [.colorSpace: DeepLayer.hdrSpace]) else { return nil }
         return read.transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY)).cropped(to: extent)
     }
@@ -212,23 +213,46 @@ import QuartzCore
     /// for 24 megapixels.
     func send(_ image: CGImage, level: Int) async {
         guard !holds(image, level: level) else { return }
-        let made = await Task.detached(priority: .userInitiated) { () -> [CIImage] in
-            let format = Self.format(of: image, mask: false)
-            guard var texture = self.upload(image, mask: false) else { return [] }
-            var made = [texture]
-            for step in 0..<level {
-                guard let smaller = self.reduce(texture, from: Self.size(image.width, image.height, level: step),
-                                                to: Self.size(image.width, image.height, level: step + 1), mask: false, format: format) else { return [] }
-                made.append(smaller)
-                texture = smaller
-            }
-            return made
+        let made = await Task.detached(priority: .userInitiated) {
+            self.upload(image, mask: false).flatMap { self.halved($0, of: image, level: level) }
         }.value
+        if let made { take(made) }
+    }
+
+    /// A picture on the GPU already, with its reductions, for `take`.
+    struct Ready: Sendable {
+        let image: CGImage
+        /// The picture itself, then each halving.
+        fileprivate let levels: [CIImage]
+    }
+
+    /// `texture`, which holds `image`'s pixels in the layout an upload gives them, made ready to be drawn at `level`
+    /// without an upload. Off the main thread: it waits for the GPU to make the halvings. Nil when it couldn't.
+    nonisolated func ready(_ texture: MTLTexture, for image: CGImage, level: Int) -> Ready? {
+        guard texture.width == image.width, texture.height == image.height, texture.pixelFormat == Self.format(of: image, mask: false) else { return nil }
+        return wrap(texture, mask: false).flatMap { halved($0, of: image, level: level) }
+    }
+
+    /// Has `made` drawn wherever its image is, from now on: the canvas looks textures up by their image.
+    func take(_ made: Ready) {
+        let image = made.image, level = made.levels.count - 1
         // The full size, zoomed out, is done with, as in `texture(_:level:)`.
-        for (step, texture) in made.enumerated() where step > 0 || level == 0 {
+        for (step, texture) in made.levels.enumerated() where step > 0 || level == 0 {
             textures[Key(id: ObjectIdentifier(image), level: step)] = Entry(source: image, image: texture, used: frame, keep: keepFrames,
                 bytes: Self.bytes(image.width, image.height, level: step, format: Self.format(of: image, mask: false)))
         }
+    }
+
+    /// `texture`, all of `image`, and its halvings down to `level`.
+    nonisolated private func halved(_ texture: CIImage, of image: CGImage, level: Int) -> Ready? {
+        var made = [texture]
+        for step in 0..<level {
+            guard let smaller = reduce(made[step], from: Self.size(image.width, image.height, level: step),
+                                       to: Self.size(image.width, image.height, level: step + 1), mask: false,
+                                       format: Self.format(of: image, mask: false)) else { return nil }
+            made.append(smaller)
+        }
+        return Ready(image: image, levels: made)
     }
 
     /// Lets go of `image`'s textures now: another has taken its place.
@@ -457,6 +481,27 @@ import QuartzCore
         return wrap(texture, mask: mask)
     }
 
+    /// `image` (8-bit color) made `width` × `height`, as the canvas shows it at that size (`GPUPlacement.place`): from its
+    /// sharp halvings, `level` of them when given, and between the pixels of the last one for the rest. Off the main
+    /// thread; nil when it can't be made.
+    nonisolated func smaller(_ image: CGImage, width: Int, height: Int, level: Int? = nil) -> CGImage? {
+        let level = level ?? DownsampleCache.level(for: CGFloat(width) / CGFloat(image.width))
+        guard let from = upload(image, mask: false).flatMap({ halved($0, of: image, level: level) })?.levels.last else { return nil }
+        let size = Self.size(image.width, image.height, level: level), bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let small = from.clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(width) / size.width, y: CGFloat(height) / size.height)).cropped(to: bounds)
+        guard let texture = texture(width: width, height: height, mask: false), let command = queue.makeCommandBuffer(),
+              let pixels = try? BrushRaster.context(width: width, height: height, mask: false), let data = pixels.data else { return nil }
+        context.render(small, to: texture, commandBuffer: command, bounds: bounds, colorSpace: space)
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else { return nil }
+        texture.getBytes(data, bytesPerRow: pixels.bytesPerRow, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        // The halvings ring at a hard edge: no color past its pixel's coverage, as `DownsampleCache` leaves none.
+        rgba_clamp_premultiplied(data.assumingMemoryBound(to: UInt8.self), width * height)
+        return pixels.makeImage()
+    }
+
     /// `image` with up to just under half an 8-bit level of noise added to each color channel, fixed in place (so it
     /// doesn't crawl from frame to frame), and alpha untouched.
     static func dithered(_ image: CIImage) -> CIImage {
@@ -547,7 +592,12 @@ final class MetalCanvasView: NSView {
     /// reductions draw from a sharp smaller copy; pixel for pixel, or with Nearest sampling, pixels are copied.
     func place(width: Int, height: Int, transform: LayerTransform, mask: Bool = false,
                source: (Int) -> CIImage?) -> CIImage? {
-        guard width > 0, height > 0 else { return nil }
+        guard width > 0, height > 0, let placed = spread(width: width, height: height, transform: transform, source: source) else { return nil }
+        return cut(placed, width: width, height: height, transform: transform)
+    }
+
+    /// `source` placed like that, going on past its edges.
+    private func spread(width: Int, height: Int, transform: LayerTransform, source: (Int) -> CIImage?) -> CIImage? {
         let factor = transform.size.width * scale / CGFloat(width)
         let level = transform.sampling == .nearest ? 0 : DownsampleCache.level(for: factor)
         guard let image = source(level) else { return nil }
@@ -561,7 +611,12 @@ final class MetalCanvasView: NSView {
         // Sampled up to its edge with its own edge pixels, and then cut to the layer's outline, as Core Graphics draws an
         // image into a rectangle. Smoothed against the transparency past its edge instead, a small image stretched over
         // a layer — a new mask is a single pixel — would come out faded all over.
-        let placed = sampled.clampedToExtent().transformed(by: toFull.concatenating(toFrame))
+        return sampled.clampedToExtent().transformed(by: toFull.concatenating(toFrame))
+    }
+
+    /// `placed` cut to the outline of the layer `transform` puts there.
+    private func cut(_ placed: CIImage, width: Int, height: Int, transform: LayerTransform) -> CIImage {
+        let toFrame = BrushRaster.pixelToDocument(transform, width: width, height: height).concatenating(mapping)
         let grid = CGRect(x: 0, y: 0, width: width, height: height)
         if toFrame.b == 0, toFrame.c == 0 { return placed.cropped(to: grid.applying(toFrame)) }
         // Turned, the outline is drawn at about screen size before it's turned, so its edges soften over one screen pixel
@@ -613,6 +668,64 @@ final class MetalCanvasView: NSView {
         return place(width: width, height: height, transform: transform) { level in
             level == 0 ? full : GPUCanvasRenderer.reduced(full, width: width, height: height, level: level)
         }
+    }
+
+    /// `image`, the last whole picture there is of a photo and maybe a smaller one, placed with `part`, a newer one of some of
+    /// it, in its place there. Where the screen shows more than the part, what's around it is brought to the part's settings
+    /// first: in those of before the slider moved, it had the part stand out as a box.
+    func place(_ image: CGImage, with part: CameraRawLivePart, transform: LayerTransform) -> CIImage? {
+        let width = Int(part.photo.width), height = Int(part.photo.height), photo = CGRect(origin: .zero, size: part.photo), from = part.region.frame
+        let toFrame = BrushRaster.pixelToDocument(transform, width: width, height: height).concatenating(mapping)
+        var level = 0
+        guard let around = spread(width: image.width, height: image.height, transform: transform, source: { renderer.image(image, level: $0) }),
+              let live = spread(width: width, height: height, transform: transform, source: {
+                  level = $0
+                  // On the photo's own grid, that many halvings down.
+                  guard let part = renderer.image(part.image, level: level) else { return nil }
+                  let size = GPUCanvasRenderer.size(width, height, level: level), across = size.width / photo.width, down = size.height / photo.height
+                  return part.clampedToExtent().transformed(by: CGAffineTransform(scaleX: from.width * across / part.extent.width, y: from.height * down / part.extent.height)
+                      .concatenating(CGAffineTransform(translationX: from.minX * across, y: from.minY * down)))
+              }) else { return nil }
+        // Its outermost pixels aren't drawn: what is worked out from several of them would want ones past it, and a line would
+        // show there. At the photo's edge it ends as the photo does.
+        let edge = CGFloat(4 << level), past = photo.insetBy(dx: -photo.width, dy: -photo.height)
+        let left = from.minX == 0 ? past.minX : from.minX + edge, right = from.maxX == photo.maxX ? past.maxX : from.maxX - edge
+        let top = from.minY == 0 ? past.minY : from.minY + edge, bottom = from.maxY == photo.maxY ? past.maxY : from.maxY - edge
+        let hole = CGRect(x: left, y: top, width: max(0, right - left), height: max(0, bottom - top))
+        let on = shows ?? photo.applying(toFrame).integral, seen = on.applying(toFrame.inverted()).intersection(photo)
+        let rest = seen.isEmpty || hole.contains(seen) ? around : brought(around, of: image, to: part, transform: transform, on: on) ?? around
+        // One or the other, never one over the other: where the photo is partly clear, that would show both. Cut to its outline
+        // together, or a pixel it covers half would lose half of that again.
+        let both = hole.isEmpty ? rest : live.applyingFilter("CIBlendWithAlphaMask", parameters: [
+            kCIInputBackgroundImageKey: rest, kCIInputMaskImageKey: CIImage(color: .white).cropped(to: hole).transformed(by: toFrame)])
+        return cut(both, width: width, height: height, transform: transform)
+    }
+
+    /// `placed`, which is `image`, with the colors `part` has: changed by what separates the two small pictures of the whole photo
+    /// that come with the part, one with its settings and one with `image`'s. What Shadows and Grain make of a small copy isn't
+    /// quite what they make of the photo, but it's the same in both. Its fine detail stays as it was, until it's worked too.
+    /// `on`: where in the frame.
+    private func brought(_ placed: CIImage, of image: CGImage, to part: CameraRawLivePart, transform: LayerTransform, on: CGRect) -> CIImage? {
+        let small = part.around, level = DownsampleCache.level(for: CGFloat(small.width) / CGFloat(image.width))
+        func spread(_ source: (Int) -> CIImage?) -> CIImage? { self.spread(width: small.width, height: small.height, transform: transform, source: source) }
+        guard let now = spread({ renderer.image(small, level: $0, transient: true) }) else { return nil }
+        guard part.keepsPlaces else { return now }
+        func changed(from then: CIImage) -> CIImage? {
+            FollowingKernel.apply(placed.cropped(to: on), now: now.cropped(to: on), then: then.cropped(to: on), keepsCoverage: true)
+        }
+        if let before = part.before, before.of === image {
+            return spread { renderer.image(before.small, level: $0, transient: true) }.flatMap(changed)
+        }
+        // Another one than it was made to go into, as a layer's own until its panel has made one: a small copy of that.
+        let size = GPUCanvasRenderer.size(image.width, image.height, level: level)
+        guard let halved = renderer.image(image, level: level) else { return nil }
+        let copy = halved.clampedToExtent().transformed(by: CGAffineTransform(scaleX: CGFloat(small.width) / size.width, y: CGFloat(small.height) / size.height))
+            .cropped(to: CGRect(x: 0, y: 0, width: small.width, height: small.height))
+        // Made that small in a texture of its own: only then has it lost as much detail as the other.
+        guard let kept = renderer.keep(copy), let then = spread({
+            $0 == 0 ? kept : GPUCanvasRenderer.reduced(kept, width: small.width, height: small.height, level: $0)
+        }) else { return nil }
+        return changed(from: then)
     }
 
     func place(transient image: CGImage, transform: LayerTransform, mask: Bool = false) -> CIImage? {

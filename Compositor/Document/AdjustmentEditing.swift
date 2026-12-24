@@ -87,6 +87,7 @@ extension EditorSession {
             // Its panel works on the filter's own preview: the histogram, the readout and what's clipped come from it.
             if original.kind == .cameraRaw, let filterEdit {
                 cameraRawPictures.beginEditing(id)
+                prepareQuickPreviews(of: filterEdit)
                 updateFilter(filterEdit.settings, preview: true)
             }
         } catch {
@@ -183,8 +184,10 @@ extension EditorSession {
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()
         if original.kind == .cameraRaw, let edit = filterEdit {
-            let shows = edit.preparedIsGrade && edit.preparedSettings?.cameraRaw == edit.renderSettings().cameraRaw
-            cameraRawPictures.endEditing(id, cancelled: !commit, preview: shows ? edit.preparedPreview : nil, at: edit.transform)
+            let shown = edit.livePart?.settings ?? (edit.preparedIsGrade ? edit.preparedSettings : nil), shows = shown?.cameraRaw == edit.renderSettings().cameraRaw
+            cameraRawPictures.endEditing(id, cancelled: !commit, preview: shows ? edit.preparedPreview ?? edit.previewSource : nil, part: edit.livePart,
+                                         isQuick: edit.showsQuick, at: edit.transform)
+            edit.quick.close()
             let grade = edit.renderSettings().cameraRaw.asLayer
             if commit, grade != original.cameraRaw, !grade.isIdentity, let document { filterMemory.remember(grade, inLayerOf: document.id) }
             if edit.previewJob.cameraRawUsesGPU { Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() } }

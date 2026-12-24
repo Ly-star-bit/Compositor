@@ -22,6 +22,9 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         default: false
         }
     }
+    /// Each pixel comes out of the one under it alone, be it by where it lies as well: none beside it are read. Camera Raw's
+    /// too, as the canvas has it go on from the picture it has (`CameraRawPictures`).
+    var readsNoNeighbors: Bool { isPerPixel || [.grain, .addNoise, .vignette, .cameraRaw].contains(self) }
     /// The menus' two groups, each in the order of the menu it comes from: the Image menu's color adjustments, then
     /// the Filter menu's filters.
     static let imageAdjustments: [Self] = [.curves, .levels, .hsv, .blackWhite, .colorBalance, .exposure, .gradientMap, .colorLookup,

@@ -3770,6 +3770,7 @@ extension CanvasView {
         let scale = session.viewport.backingScale
         view.fit(scale: scale)
         guard let frame = gpuFrame(document, renderer: renderer, size: view.metalLayer.drawableSize) else {
+            session.cameraRawCanvasShowed(nil)
             return hideGPUView(dirtyRect)
         }
         if view.isHidden { view.isHidden = false }
@@ -3955,6 +3956,7 @@ extension CanvasView {
         // Turned, or split for a before and after, what's on screen isn't a plain rectangle of the frame's pixels.
         let shows = turn != nil || session.cameraRawCompare != nil ? nil : crisp ? full.applying(mapping.inverted()).integral : full
         let placement = GPUPlacement(mapping: crisp ? .identity : mapping, scale: crisp ? 1 : perPixel, renderer: renderer, shows: shows)
+        session.cameraRawCanvasShowed(shows?.applying(placement.mapping.inverted()))
         func shown(_ document: CanvasDocument) -> CIImage? {
             guard let layers = gpuLayers(document, placement: placement) else { return nil }
             return crisp ? layers.cropped(to: pixels).samplingNearest().transformed(by: mapping) : layers
@@ -4372,6 +4374,8 @@ extension CanvasView {
             let placed: CIImage?
             if let shaped = session.shapeTransformPreview(for: layer, transform: transform) {
                 placed = placement.place(shaped, transform: transform)
+            } else if let edit = session.filterEdit, let live = edit.livePart(for: layer.id) {
+                placed = placement.place(edit.preparedPreview ?? edit.previewSource, with: live, transform: transform)
             } else if let asset = displayedAsset, session.hueSaturation?.previewImage(for: layer.id) == nil,
                       session.levels?.previewImage(for: layer.id) == nil, session.filterEdit?.previewImage(for: layer.id) == nil,
                       recoloredAbove(layer), let full = DeepLayer.canvasImage(asset) {
@@ -4399,7 +4403,8 @@ extension CanvasView {
             // Drawn from the layer's own pixels and mask as they stand, with nothing in progress over them.
             let previewing = session.shapeTransformPreview(for: layer, transform: transform) != nil
                 || session.hueSaturation?.previewImage(for: layer.id) != nil || session.levels?.previewImage(for: layer.id) != nil
-                || session.filterEdit?.previewImage(for: layer.id) != nil || session.maskDistortPreview(for: layer) != nil
+                || session.filterEdit?.previewImage(for: layer.id) != nil || session.filterEdit?.livePart(for: layer.id) != nil
+                || session.maskDistortPreview(for: layer) != nil
             if printing, !previewing, let asset = displayedAsset {
                 let maskPrint = displayedMask.map {
                     "\(name($0.asset.image)) \($0.asset.raster.map(name).debugDescription) \($0.isEnabled) "
@@ -4566,7 +4571,10 @@ extension CanvasView {
                     continue
                 }
                 guard let changed = adjusted(result, by: layer, adjustment: adjustment, folders: true, graded: picture) else { return nil }
-                if cachesAdjustments, steady, let held = placement.renderer.keep(changed) {
+                // What comes of a part of Camera Raw's picture isn't kept: the next frame has another one, and without this only
+                // what's on screen is worked out for it, not all of a large document.
+                let isPart = prints.contains { $0.hasPrefix("shown part") }
+                if cachesAdjustments, steady, !isPart, let held = placement.renderer.keep(changed) {
                     adjustmentCache[id] = (prints, kept, held)
                     cached.insert(id)
                     result = held

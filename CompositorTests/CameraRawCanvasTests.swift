@@ -450,6 +450,18 @@ import Testing
         #expect(changes > step / 10, "the canvas stood still under the slider: \(changes) frames changed for \(step) settings")
     }
 
+    /// What the canvas keeps of a document is what a frame shows of it, however large: Core Image works a large one in tiles,
+    /// and those of a picture following a change under it took each other's places.
+    @Test func whatIsKeptOfALargeDocumentIsWhatAFrameShows() throws {
+        guard let renderer = GPUCanvasRenderer.shared else { return }
+        let size = CGSize(width: 4000, height: 3600), all = CGRect(origin: .zero, size: size)
+        let picture = try #require(renderer.image(Made.picture(4000, 3600))), other = try #require(renderer.image(Made.picture(4000, 3600, soft: true)))
+        func read(_ image: CIImage) throws -> CGImage { try #require(renderer.context.createCGImage(image, from: all, format: .RGBA8, colorSpace: renderer.space)) }
+        let following = try #require(FollowingKernel.apply(picture, now: other, then: picture)), frame = try read(following)
+        // More than once: what the tiles are worked in is used again, and the first may find some of its own.
+        for _ in 0..<3 { #expect(try Made.apart(read(#require(renderer.keep(following))), frame).worst <= 1) }
+    }
+
     /// Dragging a slider, the picture there is follows each step at once, however long the next one takes, and a large
     /// picture goes to the GPU off the main thread before a frame draws it.
     @Test(arguments: Made.Depth.allCases, [false, true]) func aSliderShowsBeforeItsPictureIsMade(_ depth: Made.Depth, isLarge: Bool) async throws {
