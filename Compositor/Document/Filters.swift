@@ -23,6 +23,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     case tonalContrast = "Tonal Contrast"
     case volumetricLight = "Volumetric Light"
     case rimLight = "Rim Light"
+    case lightWrap = "Light Wrap"
     case relight = "Lighting Effects"
     case lensCorrection = "Lens Correction"
     case faceLiquify = "Face-Aware Liquify"
@@ -45,7 +46,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     /// 16-bit layer runs them once, on its 16-bit pixels, rather than several times through `DeepLayer.run`.
     var runsAtSixteenBits: Bool {
         self == .gaussianBlur || self == .motionBlur || self == .progressiveBlur || self == .bloomGlow || self == .lensEffects
-            || self == .sharpen || self == .diffusionFilter || self == .tonalContrast || self == .reduceNoise || self == .rimLight || self == .relight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
+            || self == .sharpen || self == .diffusionFilter || self == .tonalContrast || self == .reduceNoise || self == .rimLight || self == .lightWrap || self == .relight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
     }
     /// Filters whose output channels each depend on all three input channels (Camera Raw with Geometry, and the ones that
     /// work from brightness), which a 16-bit layer runs the slower, channel-by-channel way (`DeepLayer.run`).
@@ -77,6 +78,14 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
 nonisolated enum BackgroundQuality: String, CaseIterable, Sendable {
     case basic = "Basic"
     case advanced = "Advanced"
+    var title: String { rawValue.localized }
+}
+
+/// Bloom / Glow's ways of glowing: the picture's own light spread evenly, or its light sources shining, each with a bright
+/// core and a long, thinning halo in its own color.
+nonisolated enum BloomStyle: String, Codable, CaseIterable, Sendable {
+    case soft = "Soft"
+    case lights = "Light Sources"
     var title: String { rawValue.localized }
 }
 
@@ -122,6 +131,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     var bloomAmount: Double = 40
     var bloomRadius: Double = 24
     var bloomThreshold: Double = 0
+    var bloomStyle = BloomStyle.soft
     /// Sharpen: how much of the detail to add back, 0–300%, and how fine it is, 0.1–20 layer pixels.
     var sharpenAmount: Double = 100
     var sharpenRadius: Double = 1
@@ -154,6 +164,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     var lens = LensEffectSettings()
     var diffusion = DiffusionFilterSettings()
     var rimLight = RimLightSettings()
+    var lightWrap = LightWrapSettings()
     var relight = RelightSettings()
     var volumetric = VolumetricLightSettings()
     var curves = CurvesSettings()
@@ -183,6 +194,15 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     var faceLiquify = FaceLiquifySettings()
     /// Body Liquify's sliders, for every body found as the panel opens (`FilterEdit.bodies`).
     var bodyLiquify = BodyAdjustments()
+    /// Light Sources starts with a threshold that picks lights out, unless there's one already; Soft lets every brightness
+    /// glow, as it always has.
+    mutating func setBloomStyle(_ style: BloomStyle) {
+        guard style != bloomStyle else { return }
+        bloomStyle = style
+        if style == .lights, bloomThreshold == 0 { bloomThreshold = Self.lightsThreshold }
+        else if style == .soft, bloomThreshold == Self.lightsThreshold { bloomThreshold = 0 }
+    }
+    static let lightsThreshold: Double = 70
     var normalized: Self {
         func clamp(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
             value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
@@ -232,6 +252,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
         result.lens = lens.normalized
         result.diffusion = diffusion.normalized
         result.rimLight = rimLight.normalized
+        result.lightWrap = lightWrap.normalized
         result.relight = relight.normalized
         result.volumetric = volumetric.normalized
         result.cameraRaw = cameraRaw.normalized
@@ -276,6 +297,8 @@ nonisolated struct FilterJob: @unchecked Sendable {
     var faces: [FaceLandmarks] = []
     /// Body Liquify: the bodies, in the layer's own pixels (`scale` takes them into `image`'s).
     var bodies: [BodyPose] = []
+    /// Light Wrap: the picture beneath the layer, and the layer's shape on it.
+    var backdrop: LightWrapBackdrop? = nil
     /// Camera Raw's Option-drag clipping view. Preview only; committing leaves this nil.
     var cameraRawClipping: CameraRawClipping? = nil
     /// Persistent histogram clipping indicators. Preview only; committing leaves these off.
@@ -315,8 +338,10 @@ nonisolated struct FilterJob: @unchecked Sendable {
 
 nonisolated enum PixelFilter {
     /// The filter and the live adjustment layer use the same light sources and falloff.
-    static func bloom(_ image: CIImage, radius: CGFloat, amount: Double, threshold: Double) -> CIImage {
+    static func bloom(_ image: CIImage, radius: CGFloat, amount: Double, threshold: Double, style: BloomStyle = .soft,
+                      onCanvas: Bool = false) throws -> CIImage {
         guard amount > 0 else { return image }
+        if style == .lights { return try MetalGlow.bloom(image, radius: radius, amount: amount, threshold: threshold, inSteps: !onCanvas) }
         let extent = image.extent, intensity = amount / 50
         guard threshold > 0 else {
             return image.applyingFilter("CIBloom", parameters: [
@@ -550,6 +575,11 @@ nonisolated enum PixelFilter {
             image = try DiffusionFiltering.apply(settings.diffusion, to: job.image, sixteenBit: job.sixteenBit)
         case .rimLight:
             image = try render(RimLighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.rimLight), job: job)
+        case .lightWrap:
+            // With nothing beneath the layer there is no light to wrap it in.
+            guard let backdrop = job.backdrop else { return job.image }
+            image = try render(LightWrapping.apply(to: CIImage(cgImage: job.image), mapping: job.mapping, backdrop: backdrop,
+                                                   settings: settings.lightWrap), job: job)
         case .relight:
             // Each lamp from the document into this image's unit square (across, rows running down).
             let lights = settings.relight.lamps.map { lamp -> CGPoint in
@@ -618,8 +648,8 @@ nonisolated enum PixelFilter {
             guard let result = context.makeImage() else { throw ExportError.render }
             image = result
         case .bloomGlow:
-            let bloomed = bloom(edges, radius: settings.bloomRadius * job.scale, amount: settings.bloomAmount,
-                                threshold: settings.bloomThreshold)
+            let bloomed = try bloom(edges, radius: settings.bloomRadius * job.scale, amount: settings.bloomAmount,
+                                    threshold: settings.bloomThreshold, style: settings.bloomStyle)
             image = try render(bloomed, job: job)
         case .tonalContrast where job.sixteenBit:
             image = try atSixteenBits(job.image) { deep in
@@ -818,6 +848,8 @@ final class FilterEdit {
     var faces: [FaceLandmarks] = []
     /// Body Liquify: the bodies found as the panel opened, in the layer's pixels.
     var bodies: [BodyPose] = []
+    /// Light Wrap: the picture beneath the layer as the panel opened.
+    @ObservationIgnored var backdrop: LightWrapBackdrop?
     /// Setting a liquify layer: its faces or bodies in the cells of its field, as the layer keeps them.
     var liquifyFaces: [FaceLandmarks] = []
     var liquifyBodies: [BodyPose] = []
@@ -983,7 +1015,8 @@ final class FilterEdit {
         // Radial reaches farther than its distance past `rgbSplitReach` from the center.
         case .rgbSplit: return CGFloat((settings.rgbSplitDistance + settings.rgbSplitBlur) * (settings.rgbSplitRadial ? 2 : 1) + 2)
         case .progressiveBlur: return CGFloat(max(settings.progressiveFrom, settings.progressiveTo) * 3 + 2)
-        case .bloomGlow: return CGFloat(settings.bloomRadius * 3 + 2)
+        // Light Sources' widest halo is twice as wide.
+        case .bloomGlow: return CGFloat(settings.bloomRadius * (settings.bloomStyle == .lights ? 6 : 3) + 2)
         default: return 0
         }
     }
@@ -1094,6 +1127,7 @@ final class FilterEdit {
         job.canvasSides = canvasSides
         job.faces = faces
         job.bodies = bodies
+        job.backdrop = backdrop
         job.cameraRawClipping = cameraRawClipping
         job.showsShadowClipping = showsShadowClipping
         job.showsHighlightClipping = showsHighlightClipping
@@ -1177,6 +1211,15 @@ extension EditorSession {
                 }
                 if !repeating { settings.bodyLiquify = BodyAdjustments() }
             }
+            // Light Wrap takes its light from the picture beneath the layer.
+            var backdrop: LightWrapBackdrop?
+            if kind == .lightWrap {
+                backdrop = lightWrapBackdrop(for: layer.id)
+                guard backdrop != nil else {
+                    brushError = String(localized: "There’s nothing beneath this layer to take the light from. Put the background under it, then try again.")
+                    return
+                }
+            }
             // Camera Raw starts from its defaults: what it applied before is in the pixels. Undone, the layer holds the
             // pixels that grade was made on, and it opens with it, to go on from there.
             if kind == .cameraRaw, !repeating {
@@ -1229,6 +1272,7 @@ extension EditorSession {
             if fillsCanvas { edit.canvas = canvas }
             edit.faces = faces
             edit.bodies = bodies
+            edit.backdrop = backdrop
             edit.startedEmpty = startedEmpty
             edit.repeating = repeating
             filterEdit = edit
@@ -1672,6 +1716,7 @@ extension EditorSession {
             || (edit.kind == .lensEffects && edit.settings.lens.isIdentity)
             || (edit.kind == .diffusionFilter && edit.settings.diffusion.isIdentity)
             || (edit.kind == .rimLight && edit.settings.rimLight.isIdentity)
+            || (edit.kind == .lightWrap && edit.settings.lightWrap.isIdentity)
             || (edit.kind == .relight && edit.settings.relight.isIdentity)
             || (edit.kind == .volumetricLight && edit.settings.volumetric.isIdentity)
             || (edit.kind == .tonalContrast && (edit.settings.tonalAmount == 0 ||
@@ -1715,6 +1760,7 @@ extension EditorSession {
         job.canvasSides = edit.canvasSides
         job.faces = edit.faces
         job.bodies = edit.bodies
+        job.backdrop = edit.backdrop
         let cached = edit.kind.isAutomatic && edit.preparedSettings == edit.settings ? edit.preparedPreview : nil
         do {
             let grown = keepsOutline ? nil : edit.grownTransform

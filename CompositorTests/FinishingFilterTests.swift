@@ -106,6 +106,94 @@ struct FinishingFilterTests {
         #expect(stronger[lightEdge] > white[lightEdge])
     }
 
+    /// Lamps of one size on black, each at `x`, and what Light Sources makes of them.
+    private func lights(_ lamps: [(x: Int, red: CGFloat, green: CGFloat, blue: CGFloat)], radius: Double = 30, amount: Double = 100) throws -> [UInt8] {
+        let context = try BrushRaster.context(width: 900, height: 120, mask: false)
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 900, height: 120))
+        for lamp in lamps {
+            context.setFillColor(CGColor(srgbRed: lamp.red, green: lamp.green, blue: lamp.blue, alpha: 1))
+            context.fillEllipse(in: CGRect(x: lamp.x - 8, y: 52, width: 16, height: 16))
+        }
+        var settings = FilterSettings()
+        settings.setBloomStyle(.lights)
+        settings.bloomRadius = radius; settings.bloomAmount = amount
+        return try apply(.bloomGlow, to: try #require(context.makeImage()), settings: settings)
+    }
+    private func at(_ x: Int, _ pixels: [UInt8]) -> [Int] { (0..<3).map { Int(pixels[(60 * 900 + x) * 4 + $0]) } }
+
+    /// Light Sources goes by a color's brightest channel: a red or blue lamp, dim by luminance, shines as a white one does,
+    /// in its own color.
+    @Test func everyColorOfLampShines() throws {
+        let made = try lights([(150, 1, 1, 1), (450, 1, 0, 0), (750, 0, 0, 1)])
+        let white = at(170, made), red = at(470, made), blue = at(770, made)
+        #expect(white[0] > 90, "white: \(white)")
+        #expect(abs(red[0] - white[0]) <= 3 && red[1] <= 3, "red: \(red), against \(white)")
+        #expect(abs(blue[2] - white[2]) <= 3 && blue[0] <= 3, "blue: \(blue), against \(white)")
+        // Further off there's still some of it, less and less.
+        let halo = [20, 40, 60, 80].map { at(450 + $0, made)[0] }
+        #expect(zip(halo, halo.dropFirst()).allSatisfy(>) && halo[3] > 5, "the halo: \(halo)")
+    }
+
+    /// Wherever in the picture a lamp stands it shines alike: worked out in parts, none of them came out of place.
+    @Test func lampsShineAlikeWhereverTheyStand() throws {
+        let places = [60, 250, 450, 650, 840], made = try lights(places.map { ($0, 1, 1, 1) }, radius: 24)
+        let glow = places.map { at($0 + 14, made)[0] }
+        #expect(glow.allSatisfy { abs($0 - glow[2]) <= 6 } && glow[2] > 60, "\(glow)")
+    }
+
+    /// A wide bright area isn't taken for a lamp cut off at white, so it doesn't flood what's round it.
+    @Test func aWideBrightAreaDoesNotFloodThePicture() throws {
+        let context = try BrushRaster.context(width: 600, height: 400, mask: false)
+        context.setFillColor(gray: 0.1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+        var settings = FilterSettings()
+        settings.setBloomStyle(.lights)
+        settings.bloomRadius = 30
+        let made = try apply(.bloomGlow, to: try #require(context.makeImage()), settings: settings)
+        func gray(_ x: Int) -> Int { Int(made[(200 * 600 + x) * 4]) }
+        #expect(gray(330) > gray(599) + 10, "it glows: \(gray(330))")
+        #expect(gray(330) < 170, "\(gray(330))")
+        #expect(gray(150) == 255 && abs(gray(599) - 26) <= 6)
+    }
+
+    /// The style comes with a threshold that picks lights out, and gives it back to Soft, unless it was set by hand.
+    @Test func theStyleBringsItsThreshold() {
+        var settings = FilterSettings()
+        settings.setBloomStyle(.lights)
+        #expect(settings.bloomThreshold == FilterSettings.lightsThreshold)
+        settings.setBloomStyle(.soft)
+        #expect(settings.bloomThreshold == 0 && settings.bloomStyle == .soft)
+        settings.bloomThreshold = 40
+        settings.setBloomStyle(.lights)
+        settings.setBloomStyle(.soft)
+        #expect(settings.bloomThreshold == 40)
+    }
+
+    /// An HDR layer keeps its light brighter than white, and glows by it.
+    @Test func lightSourcesKeepLightBrighterThanWhite() throws {
+        func made(_ level: CGFloat) throws -> (lamp: Float, beside: Float) {
+            let context = try DeepLayer.context(width: 300, height: 120, hdr: true)
+            context.setFillColor(CGColor(colorSpace: DeepLayer.hdrSpace, components: [0, 0, 0, 1])!)
+            context.fill(CGRect(x: 0, y: 0, width: 300, height: 120))
+            context.setFillColor(CGColor(colorSpace: DeepLayer.hdrSpace, components: [level, level, level, 1])!)
+            context.fill(CGRect(x: 142, y: 52, width: 16, height: 16))
+            var settings = FilterSettings()
+            settings.setBloomStyle(.lights)
+            var job = FilterJob(kind: .bloomGlow, image: try #require(context.makeImage()), settings: settings, scale: 1, selection: nil, mapping: .identity)
+            job.sixteenBit = true
+            let out = try DeepLayer.context(width: 300, height: 120, hdr: true)
+            BrushRaster.draw(try PixelFilter.run(job), in: CGRect(x: 0, y: 0, width: 300, height: 120), mask: false, context: out)
+            let values = try #require(out.data).assumingMemoryBound(to: Float16.self), row = 60 * out.bytesPerRow / 2
+            return (Float(values[row + 150 * 4]), Float(values[row + 180 * 4]))
+        }
+        let white = try made(1), bright = try made(4)
+        #expect(abs(bright.lamp - 4) < 0.05, "\(bright.lamp)")
+        #expect(bright.beside > white.beside, "\(bright.beside) against \(white.beside)")
+    }
+
     @Test func tonalContrastIncreasesMidtoneDetailWithoutChangingAlpha() throws {
         let context = try BrushRaster.context(width: 64, height: 16, mask: false)
         for stripe in 0..<8 {

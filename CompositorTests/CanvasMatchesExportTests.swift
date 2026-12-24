@@ -136,6 +136,18 @@ import Testing
         try await expectSame(session, "bloom \(threshold)")
     }
 
+    @Test func lightSourcesOnTheCanvas() async throws {
+        for (width, height, hdr) in [(Self.width, Self.height, false), (720, 540, false), (Self.width, Self.height, true)] {
+            for clipped in [false, true] {
+                let session = try session(width, height, hdr: hdr)
+                try adjust(session, .bloomGlow, clipped: clipped) {
+                    $0.filterLayer.bloomStyle = .lights; $0.filterLayer.bloomThreshold = 60; $0.filterLayer.bloomAmount = 80
+                }
+                try await expectSame(session, "lights \(width) \(hdr) \(clipped)")
+            }
+        }
+    }
+
     /// The photo's edge at the canvas's is carried on past it, with no color fanned out of the clear.
     @Test(arguments: [false, true]) func splitAtTheCanvassEdge(_ radial: Bool) async throws {
         for (width, height) in [(Self.width, Self.height), (720, 540)] {

@@ -762,8 +762,8 @@ nonisolated enum GPUAdjustment {
         case .bloomGlow:
             let settings = adjustment.filterLayer
             // Only what's on the canvas gives light, as in the export.
-            return PixelFilter.bloom(page.map { image.cropped(to: $0.integral) } ?? image, radius: settings.bloomRadius * scale, amount: settings.bloomAmount,
-                                     threshold: settings.bloomThreshold ?? 0)
+            return try? PixelFilter.bloom(page.map { image.cropped(to: $0.integral) } ?? image, radius: settings.bloomRadius * scale, amount: settings.bloomAmount,
+                                          threshold: settings.bloomThreshold ?? 0, style: settings.bloomStyle ?? .soft, onCanvas: true)
         case .progressiveBlur:
             return onCanvas(image, document, mapping) {
                 progressivelyBlurred($0, extent: image.extent, adjustment.filterLayer, scale: scale, mapping: mapping)

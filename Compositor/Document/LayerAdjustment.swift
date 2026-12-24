@@ -189,6 +189,8 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         switch kind {
         case .gaussianBlur: return CGFloat(gaussianRadius * 3 + 2)
         case .motionBlur: return CGFloat(resolvedMotionDistance / 2 + 2)
+        // A light's halo also goes by how much is lit as far round the light itself.
+        case .bloomGlow where filterLayer.bloomStyle == .lights: return CGFloat(filterLayer.bloomRadius * 12 + 2)
         case .progressiveBlur, .bloomGlow, .rgbSplit:
             return FilterEdit.blurMargin(kind.filterKind ?? .bloomGlow, filterLayer.applied(to: FilterSettings()))
         case .tonalContrast: return CGFloat(filterLayer.resolvedTonal.radius * 3 + 2)
@@ -406,6 +408,8 @@ nonisolated struct FilterLayerSettings: Codable, Equatable, Sendable {
     var bloomRadius: Double = 24
     /// Projects before version 25 let every brightness contribute.
     var bloomThreshold: Double?
+    /// Nil, never Soft, for the way every Bloom / Glow layer glowed before version 30.
+    var bloomStyle: BloomStyle?
     var rgbSplitDistance: Double = 10
     var rgbSplitBlur: Double = 0
     var rgbSplitAngle: Double = 0
@@ -430,6 +434,7 @@ nonisolated struct FilterLayerSettings: Codable, Equatable, Sendable {
         progressiveRadial = settings.progressiveRadial; progressiveInverted = settings.progressiveInverted
         bloomAmount = settings.bloomAmount; bloomRadius = settings.bloomRadius
         bloomThreshold = settings.bloomThreshold == 0 ? nil : settings.bloomThreshold
+        bloomStyle = settings.bloomStyle == .soft ? nil : settings.bloomStyle
         rgbSplitDistance = settings.rgbSplitDistance; rgbSplitBlur = settings.rgbSplitBlur; rgbSplitAngle = settings.rgbSplitAngle
         rgbSplitRadial = settings.rgbSplitRadial; rgbSplitCenter = settings.rgbSplitCenter; rgbSplitReach = settings.rgbSplitReach
     }
@@ -442,6 +447,7 @@ nonisolated struct FilterLayerSettings: Codable, Equatable, Sendable {
         settings.progressiveRadial = progressiveRadial; settings.progressiveInverted = progressiveInverted
         settings.bloomAmount = bloomAmount; settings.bloomRadius = bloomRadius
         settings.bloomThreshold = bloomThreshold ?? 0
+        settings.bloomStyle = bloomStyle ?? .soft
         settings.rgbSplitDistance = rgbSplitDistance; settings.rgbSplitBlur = rgbSplitBlur; settings.rgbSplitAngle = rgbSplitAngle
         settings.rgbSplitRadial = rgbSplitRadial; settings.rgbSplitCenter = rgbSplitCenter; settings.rgbSplitReach = rgbSplitReach
         if let vignette { settings = vignette.applied(to: settings) }
@@ -457,6 +463,7 @@ nonisolated struct FilterLayerSettings: Codable, Equatable, Sendable {
         let points = [progressiveStart, progressiveEnd, rgbSplitCenter].compactMap { $0 }
         var shared = self
         if shared.bloomThreshold == 0 { shared.bloomThreshold = nil }
+        if shared.bloomStyle == .soft { shared.bloomStyle = nil }
         shared.vignette = nil; shared.tonal = nil; shared.lens = nil; shared.sharpen = nil; shared.reduceNoise = nil
         if shared != Self(shared.applied(to: FilterSettings())) || !points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) { return "filter" }
         if let vignette, vignette != VignetteLayerSettings(vignette.applied(to: FilterSettings())) { return "vignette" }

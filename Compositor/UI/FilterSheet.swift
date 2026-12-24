@@ -165,6 +165,11 @@ struct FilterSheet: View {
                 diffusionControls
             case .rimLight:
                 rimLightControls
+            case .lightWrap:
+                control("Amount", \.lightWrap.amount, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+                    .help("How much of the background's light spills onto the layer's edges")
+                control("Width", \.lightWrap.width, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
+                    .help("How far in from the edges the light reaches")
             case .relight:
                 relightControls
             case .volumetricLight:
@@ -221,6 +226,12 @@ struct FilterSheet: View {
                 control("Color Noise", \.reduceNoiseColor, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
                     .help("How much colored speckle is smoothed into the colors around it")
             case .bloomGlow:
+                HStack(spacing: 10) {
+                    Text("Style")
+                    CompositorSegmentedPicker("Style", selection: Binding(get: { settings.bloomStyle }, set: { new in update { $0.setBloomStyle(new) } }),
+                                             options: BloomStyle.allCases) { Text($0.title) }
+                }
+                .help("Soft spreads the whole picture's light a little. Light Sources makes lamps and other lights shine, each in its own color")
                 control("Amount", \.bloomAmount, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
                 control("Radius", \.bloomRadius, range: 1...150, unit: "px", decimals: 0, logarithmic: true)
                 control("Threshold", \.bloomThreshold, range: 0...100, unit: "%", decimals: 0, logarithmic: false)

@@ -93,6 +93,37 @@ struct FilterLayerTests {
         }
     }
 
+    /// Bloom / Glow's Light Sources style takes version 30, which older projects can't hold; the Soft one is never written,
+    /// and a project with it saves as it did before there were styles.
+    @Test func theStyleOfABloomLayerIsKept() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 61, height: 61)
+        session.insert(ImportedImage(image: try square(), thumbnail: try square(), name: "Square"))
+        session.addAdjustment(.bloomGlow, opensEditor: false)
+        let index = try #require(session.document?.layers.firstIndex { $0.adjustment != nil })
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("BloomStyle-\(UUID()).comp")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for (style, version) in [(BloomStyle.soft, 24), (.lights, 30)] {
+            var settings = FilterSettings()
+            settings.bloomStyle = style
+            session.document?.layers[index].adjustment?.filterLayer = FilterLayerSettings(settings)
+            let snapshot = try #require(session.projectSnapshot())
+            try await ProjectStore.shared.save(snapshot, to: url)
+            let loaded = try await ProjectStore.shared.load(from: url).manifest
+            #expect(loaded.version == version, "\(style)")
+            #expect(loaded.layers[index].adjustment?.filterLayer.applied(to: FilterSettings()).bloomStyle == style)
+            let written = try String(contentsOf: url.appendingPathComponent("manifest.json"), encoding: .utf8)
+            #expect(written.contains("bloomStyle") == (style == .lights))
+            var older = snapshot.manifest
+            older.version = 29
+            if style == .lights {
+                await #expect(throws: (any Error).self) {
+                    try await ProjectStore.shared.save(ProjectSnapshot(manifest: older, images: snapshot.images), to: url)
+                }
+            }
+        }
+    }
+
     @Test func thresholdBloomMatchesCanvasAndExportOnTransparency() throws {
         let image = try square()
         var adjustment = LayerAdjustment(kind: .bloomGlow)
@@ -108,11 +139,11 @@ struct FilterLayerTests {
         }
     }
 
-    @Test func strongBloomFillsAClearGapWithoutExceedingFullAlpha() {
+    @Test func strongBloomFillsAClearGapWithoutExceedingFullAlpha() throws {
         let image = CIImage.white.cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
         let gap = CIImage.white.cropped(to: CGRect(x: 31, y: 0, width: 2, height: 64))
         let cutout = image.applyingFilter("CISourceOutCompositing", parameters: [kCIInputBackgroundImageKey: gap])
-        let result = PixelFilter.bloom(cutout, radius: 6, amount: 100, threshold: 75)
+        let result = try PixelFilter.bloom(cutout, radius: 6, amount: 100, threshold: 75)
         var pixel = SIMD4<Float>.zero
         PixelAdjust.ciContext.render(result, toBitmap: &pixel, rowBytes: MemoryLayout<SIMD4<Float>>.stride,
                                     bounds: CGRect(x: 31, y: 32, width: 1, height: 1), format: .RGBAf, colorSpace: nil)

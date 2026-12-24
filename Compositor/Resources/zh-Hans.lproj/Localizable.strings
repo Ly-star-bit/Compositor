@@ -2239,6 +2239,9 @@
 "Add flecks and fine scratches where the ink has worn away" = "在油墨磨掉的地方加上斑点和细划痕";
 "Spread light from bright areas beneath the printed texture" = "让亮部的光在印刷纹理下方散开";
 "Raise the threshold to make only the brightest areas cast a glow" = "调高阈值，只让最亮的区域发光";
+"Soft" = "柔和";
+"Light Sources" = "光源发光";
+"Soft spreads the whole picture's light a little. Light Sources makes lamps and other lights shine, each in its own color" = "“柔和”让整张画面的光微微散开；“光源发光”让灯和其他光源亮起来，各自发出自己颜色的光";
 "Filters" = "滤镜";
 "Filter & Adjustment Layer" = "滤镜和调整图层";
 "Filter Only" = "仅滤镜";
@@ -2454,6 +2457,10 @@
 "Wash" = "漫光";
 "Spot" = "光斑";
 "Edge burn" = "边缘漏光";
+"Light Wrap" = "光线包裹";
+"How much of the background's light spills onto the layer's edges" = "背景的光有多少漫到图层边缘上";
+"How far in from the edges the light reaches" = "光从边缘往里照进多远";
+"There’s nothing beneath this layer to take the light from. Put the background under it, then try again." = "此图层下面没有可以取光的画面。请把背景放在它下面，然后重试。";
 "Light creeping in from the film's edge." = "从胶片边缘渗进来的光。";
 "Leak pattern" = "漏光图案";
 "Likelihood" = "出现概率";

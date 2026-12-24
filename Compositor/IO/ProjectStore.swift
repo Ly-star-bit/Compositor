@@ -17,14 +17,15 @@ extension UTType {
 
 nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write when they need it: 25 brought Color Lookup layers and Bloom / Glow's threshold,
-    /// 26 Liquify layers, 28 Camera Raw layers and curves whose ends are moved in (27 is the GIF branch's own), and 29
-    /// vertical text. A project is saved at the earliest version that has what it holds (24 when none of those), which
-    /// builds from before the later ones open.
-    static let current = 29
+    /// 26 Liquify layers, 28 Camera Raw layers and curves whose ends are moved in (27 is the GIF branch's own), 29
+    /// vertical text, and 30 Bloom / Glow's Light Sources style. A project is saved at the earliest version that has what it
+    /// holds (24 when none of those), which builds from before the later ones open.
+    static let current = 30
     static let beforeVersion25 = 24
     static let beforeVersion26 = 25
     static let beforeVersion28 = 26
     static let beforeVersion29 = 28
+    static let beforeVersion30 = 29
     /// Every version `load` accepts: each one a release has written (1 through `current`), 27 from the GIF branch's own
     /// builds among them. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -233,8 +234,10 @@ actor ProjectStore {
         }
         let needsVersion28 = manifest.layers.contains { $0.adjustment?.needsVersion28 == true }
         let needsVersion29 = manifest.layers.contains { $0.text?.isVertical == true }
-        if manifest.version == ProjectManifest.current, !needsVersion29 {
-            manifest.version = needsVersion28 ? ProjectManifest.beforeVersion29
+        let needsVersion30 = manifest.layers.contains { $0.adjustment?.filterLayerSettings?.bloomStyle != nil }
+        if manifest.version == ProjectManifest.current, !needsVersion30 {
+            manifest.version = needsVersion29 ? ProjectManifest.beforeVersion30
+                : needsVersion28 ? ProjectManifest.beforeVersion29
                 : needsVersion26 ? ProjectManifest.beforeVersion28
                 : needsVersion25 ? ProjectManifest.beforeVersion26 : ProjectManifest.beforeVersion25
         }
@@ -681,6 +684,10 @@ actor ProjectStore {
                 // Bloom / Glow's threshold came with version 25.
                 if filterLayer?.bloomThreshold != nil {
                     guard manifest.version >= 25 else { throw ProjectError.invalid }
+                }
+                // Its Light Sources style came with version 30.
+                if filterLayer?.bloomStyle != nil {
+                    guard manifest.version >= 30 else { throw ProjectError.invalid }
                 }
             }
             // Layer masks arrived in version 4, folder masks in version 6.

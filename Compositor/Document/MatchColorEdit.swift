@@ -181,7 +181,7 @@ extension EditorSession {
         let others = document.layers.reversed().filter { $0.id != layer.id && $0.adjustment == nil && ($0.isGroup || $0.asset != nil) }
         let ancestors = ancestorIDs(of: layer.id, in: document.layers)
         let edit = MatchColorEdit(layerID: layer.id, matchID: earlier?.id, start: start,
-                                  hasBeneath: !beneath(layer.id, in: document).isEmpty,
+                                  hasBeneath: !visiblePixelLayers(beneath: layer.id, in: document).isEmpty,
                                   layers: others.filter { !ancestors.contains($0.id) }.map { (id: $0.id, name: $0.name) }, projects: projects)
         if let earlier { edit.amount = earlier.adjustment?.colorLook.amount ?? 100 }
         beginPanelEdit(.matchColor(edit))
@@ -218,7 +218,7 @@ extension EditorSession {
     }
 
     /// Everything under a layer that shows, folders and all.
-    private func beneath(_ id: UUID, in document: CanvasDocument) -> Set<UUID> {
+    func visiblePixelLayers(beneath id: UUID, in document: CanvasDocument) -> Set<UUID> {
         let records = document.layers.map(\.hierarchyRecord)
         let under = Set(LayerHierarchy.entries(records).prefix { $0.layer.id != id }.map { $0.layer.id })
         return document.effectiveVisibleIDs.intersection(under)
