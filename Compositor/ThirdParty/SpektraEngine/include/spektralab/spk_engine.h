@@ -490,6 +490,18 @@ void spk_session_release(spk_session* session);
 void spk_cancel(spk_session* session, const char* progress_id);
 spk_status spk_progress(spk_session* session, const char* progress_id, char** out_json);
 
+/* --- the camera's diffusion filter, on its own -------------------------- */
+
+/* Compositor: the lens pass with no film behind it. `rgba` is `width` x `height`
+ * pixels of linear light, four floats each with the color multiplied by alpha;
+ * the color is filtered in place and the alpha left as it is. Cut-away parts
+ * count as the average color of the rest, so they don't darken what's beside
+ * them. `params_delta_json` sets the `diffusion_filter_*` fields (and, if
+ * wanted, `film_format_mm`, the length the picture's long side stands for);
+ * every other parameter is at its default. */
+spk_status spk_diffuse(spk_engine* engine, float* rgba, uint32_t width, uint32_t height,
+                       const char* params_delta_json);
+
 /* --- strings and errors ------------------------------------------------ */
 
 /* Frees a `char*` an `out_json` produced. Never call it on the return of

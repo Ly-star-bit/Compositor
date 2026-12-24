@@ -15,6 +15,8 @@ struct FilterSheet: View {
     @State private var showsExclusions = false
     /// Lighting Effects' realism sliders, folded away until asked for.
     @State private var showsRelightRealism = false
+    /// Diffusion Filter's six finer sliders, folded away likewise.
+    @State private var showsDiffusionAdvanced = false
     /// Face-Aware Liquify's group of sliders on show.
     @State private var faceGroup = FaceLiquifyGroup.eyes
     @State private var eyeSide = FaceEyeSide.both
@@ -159,6 +161,8 @@ struct FilterSheet: View {
                 }
             case .lensEffects:
                 lensEffectsControls
+            case .diffusionFilter:
+                diffusionControls
             case .rimLight:
                 rimLightControls
             case .relight:
@@ -678,6 +682,34 @@ struct FilterSheet: View {
                 update { $0.rimLight.lights.append($0.rimLight.nextLight) }
             }
             .help("Light the subject from another side as well")
+        }
+    }
+
+    @ViewBuilder private var diffusionControls: some View {
+        HStack(spacing: 10) {
+            Text("Filter type")
+            Picker("Filter type", selection: Binding(get: { settings.diffusion.family },
+                                                     set: { new in update { $0.diffusion.family = new } })) {
+                ForEach(DiffusionFilterSettings.Family.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .labelsHidden().fixedSize()
+        }
+        control("Strength", \.diffusion.strength, range: 0...2, unit: "", decimals: 2, logarithmic: false)
+            .help("How much of the light the filter spreads. 0.5 is a moderate filter")
+        control("Spread", \.diffusion.spread, range: 0.25...4, unit: "", decimals: 2, logarithmic: true)
+            .help("How far the light goes")
+        control("Halo warmth", \.diffusion.warmth, range: -1.5...1.5, unit: "", decimals: 2, logarithmic: false)
+            .help("The color of the halo, from cool to warm")
+        DisclosureGroup("Advanced", isExpanded: $showsDiffusionAdvanced) {
+            VStack(alignment: .leading, spacing: 8) {
+                control("Core intensity", \.diffusion.coreIntensity, range: 0...4, unit: "", decimals: 2, logarithmic: false)
+                control("Core size", \.diffusion.coreSize, range: 0.25...4, unit: "", decimals: 2, logarithmic: true)
+                control("Halo intensity", \.diffusion.haloIntensity, range: 0...4, unit: "", decimals: 2, logarithmic: false)
+                control("Halo size", \.diffusion.haloSize, range: 0.25...4, unit: "", decimals: 2, logarithmic: true)
+                control("Bloom intensity", \.diffusion.bloomIntensity, range: 0...4, unit: "", decimals: 2, logarithmic: false)
+                control("Bloom size", \.diffusion.bloomSize, range: 0.25...4, unit: "", decimals: 2, logarithmic: true)
+            }
+            .padding(.top, 6)
         }
     }
 

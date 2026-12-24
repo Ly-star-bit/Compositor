@@ -710,6 +710,75 @@ const char* spk_memory_report(spk_engine* engine) {
     return engine->cached_memory_report.c_str();
 }
 
+// Compositor: the diffusion filter alone, for the app's own Diffusion Filter (see spk_engine.h). The pixels are
+// unpacked and packed here rather than in the app, since this file is always compiled optimized.
+spk_status spk_diffuse(spk_engine* engine, float* rgba, uint32_t width, uint32_t height,
+                       const char* params_delta_json) {
+    if (!engine || !rgba || !width || !height) {
+        g_error = "diffusion filter: there is no picture";
+        return SPK_ERR_INVALID_ARG;
+    }
+    g_error.clear();
+    Json delta;
+    std::string error;
+    if (!Json::parse(params_delta_json ? params_delta_json : "{}", delta, error)) {
+        g_error = error;
+        return SPK_ERR_INVALID_ARG;
+    }
+    Params params;
+    apply_delta(params, delta);
+    // Only the filter: the light comes in linear and goes out linear.
+    params.io.input_cctf_decoding = false;
+    params.camera.lens_aberrations.active = false;
+    params.film_render.overscan.active = false;
+    params.film_render.halation.boost_ev = 0.0;
+
+    const size_t count = size_t(width) * height;
+    std::vector<float> rgb;
+    try {
+        rgb.resize(count * 3);
+    } catch (const std::bad_alloc&) {
+        g_error = "diffusion filter: there isn't enough memory for this picture";
+        return SPK_ERR_RESOURCE;
+    }
+    double sum[4] = {0.0, 0.0, 0.0, 0.0};
+    for (size_t i = 0; i < count; ++i)
+        for (int c = 0; c < 4; ++c) sum[c] += double(rgba[4 * i + size_t(c)]);
+    float mean[3];
+    for (int c = 0; c < 3; ++c) mean[c] = sum[3] > 0.0 ? float(sum[c] / sum[3]) : 0.18f;
+    for (size_t i = 0; i < count; ++i) {
+        const float a = std::min(std::max(rgba[4 * i + 3], 0.0f), 1.0f);
+        for (int c = 0; c < 3; ++c) {
+            const float held = rgba[4 * i + size_t(c)];
+            const float color = a >= 0.99999f ? held : a > 0.0f ? held / a : mean[c];
+            rgb[3 * i + size_t(c)] = std::max(color, 0.0f);
+        }
+    }
+
+    std::lock_guard<std::mutex> guard(engine->lock);
+    gpu::Gpu* gpu = engine->gpu;
+    gpu->begin_frame();
+    bool ok = false;
+    {
+        Pipeline pipeline(gpu, nullptr, nullptr, nullptr);
+        Image source, made;
+        source.h = height; source.w = width; source.c = 3;
+        source.buf = gpu->upload_persistent(rgb.data(), source.bytes(), error);
+        ok = source.buf && pipeline.lens_source(params, source, false, made, error) && gpu->flush(error) &&
+             gpu->read(made.buf.get(), 0, rgb.data(), source.bytes(), error);
+    }
+    gpu->end_frame();
+    if (!ok) {
+        g_error = error;
+        return SPK_ERR_GPU;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const float a = std::min(std::max(rgba[4 * i + 3], 0.0f), 1.0f);
+        for (int c = 0; c < 3; ++c) rgba[4 * i + size_t(c)] = rgb[3 * i + size_t(c)] * a;
+    }
+    return SPK_OK;
+}
+
 size_t spk_trim_pool(spk_engine* engine, size_t keep_bytes) {
     // `trim_pool` takes the pool's own lock and frees only what nothing holds: the engine's lock is not
     // taken, so a render on another thread is never waited on (spk_engine.h).

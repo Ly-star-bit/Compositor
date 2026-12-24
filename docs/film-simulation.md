@@ -27,6 +27,7 @@ The patches:
 - `src/gpu/metal_gpu.cpp` compiles the kernels from source (below), and returns an error for a result past the texture limit, which Metal would assert on. Marked `// Compositor:`.
 - `src/core/curves.cpp` is `spk_curves.cpp`: two files in one target can't both build to `Curves.o`, and `Curves.swift` was there first.
 - `shaders/*.metal` are `*.metalsrc`, unchanged inside, so Xcode copies them rather than building them.
+- `src/pipeline/engine.cpp` and the header add `spk_diffuse`, the camera's diffusion filter with no film behind it, for Filter › Diffusion Filter (`Compositor/Document/DiffusionFilter.swift`). Marked `// Compositor:`.
 - `src/pipeline/overscan.cpp` no longer crashes on the text it prints on the film edge: text is cut at character boundaries (Chinese edge text killed the app), and a data line that ends in a space is allowed. Marked `// Compositor:`.
 
 ## Shaders

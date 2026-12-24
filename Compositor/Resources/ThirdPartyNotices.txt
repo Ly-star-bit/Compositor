@@ -59,6 +59,7 @@ Modified for Compositor, December 2026:
     Chinese text was, and a data line ending in a space;
   - a result too large for a GPU texture (the film edge adds to the picture's size) is an error instead of a crash
     (gpu/metal_gpu.cpp);
+  - the diffusion filter can be run on its own, with no film behind it (pipeline/engine.cpp);
   - the kernel sources are named .metalsrc and travel with the engine's data; their contents are unchanged;
   - only what the macOS build needs was taken: the Vulkan and Windows code, the desktop host and its file reading and
     writing were left out, as were the parts of metal-cpp the engine does not use.

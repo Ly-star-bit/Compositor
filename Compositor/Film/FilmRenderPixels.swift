@@ -19,7 +19,7 @@ nonisolated struct FilmPixels {
     }
 
     /// ProPhoto with a straight transfer curve, keeping light brighter than white.
-    private static var space: CGColorSpace {
+    static var space: CGColorSpace {
         let romm = CGColorSpace(name: CGColorSpace.rommrgb)!
         return CGColorSpaceCreateExtendedLinearized(romm) ?? CGColorSpaceCreateLinearized(romm) ?? romm
     }

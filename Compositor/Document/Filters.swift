@@ -13,6 +13,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     case addNoise = "Add Noise"
     case vignette = "Vignette"
     case bloomGlow = "Bloom / Glow"
+    case diffusionFilter = "Diffusion Filter"
     case pixelate = "Pixelate"
     case dither = "Dither"
     case retroPrint = "Retro Print"
@@ -44,7 +45,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     /// 16-bit layer runs them once, on its 16-bit pixels, rather than several times through `DeepLayer.run`.
     var runsAtSixteenBits: Bool {
         self == .gaussianBlur || self == .motionBlur || self == .progressiveBlur || self == .bloomGlow || self == .lensEffects
-            || self == .sharpen || self == .tonalContrast || self == .reduceNoise || self == .rimLight || self == .relight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
+            || self == .sharpen || self == .diffusionFilter || self == .tonalContrast || self == .reduceNoise || self == .rimLight || self == .relight || self == .volumetricLight || self == .faceLiquify || self == .bodyLiquify
     }
     /// Filters whose output channels each depend on all three input channels (Camera Raw with Geometry, and the ones that
     /// work from brightness), which a 16-bit layer runs the slower, channel-by-channel way (`DeepLayer.run`).
@@ -151,6 +152,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
     /// (lines bowing outward), negative straightens pincushion (lines bowing inward).
     var distortion: Double = 0
     var lens = LensEffectSettings()
+    var diffusion = DiffusionFilterSettings()
     var rimLight = RimLightSettings()
     var relight = RelightSettings()
     var volumetric = VolumetricLightSettings()
@@ -228,6 +230,7 @@ nonisolated struct FilterSettings: Equatable, Sendable {
         result.retroPrint = retroPrint.normalized
         result.scanlines = scanlines.normalized
         result.lens = lens.normalized
+        result.diffusion = diffusion.normalized
         result.rimLight = rimLight.normalized
         result.relight = relight.normalized
         result.volumetric = volumetric.normalized
@@ -543,6 +546,8 @@ nonisolated enum PixelFilter {
         case .lensEffects:
             let side = job.lensSide ?? CGFloat(max(job.image.width, job.image.height))
             image = try settings.lens.apply(to: job.image, side: side) { try render($0, width: $1, height: $2, job: job) }
+        case .diffusionFilter:
+            image = try DiffusionFiltering.apply(settings.diffusion, to: job.image, sixteenBit: job.sixteenBit)
         case .rimLight:
             image = try render(RimLighting.apply(to: CIImage(cgImage: job.image), source: job.image, settings: settings.rimLight), job: job)
         case .relight:
@@ -1665,6 +1670,7 @@ extension EditorSession {
             || (edit.kind == .sharpen && edit.settings.sharpenAmount == 0)
             || (edit.kind == .reduceNoise && edit.settings.reduceNoiseLuminance == 0 && edit.settings.reduceNoiseColor == 0)
             || (edit.kind == .lensEffects && edit.settings.lens.isIdentity)
+            || (edit.kind == .diffusionFilter && edit.settings.diffusion.isIdentity)
             || (edit.kind == .rimLight && edit.settings.rimLight.isIdentity)
             || (edit.kind == .relight && edit.settings.relight.isIdentity)
             || (edit.kind == .volumetricLight && edit.settings.volumetric.isIdentity)

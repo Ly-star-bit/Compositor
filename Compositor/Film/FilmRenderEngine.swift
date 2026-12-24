@@ -13,6 +13,35 @@ nonisolated final class FilmEngine {
 
     deinit { spk_engine_destroy(engine) }
 
+    private static let sharing = NSLock()
+    nonisolated(unsafe) private static var kept: FilmEngine?
+
+    /// The one engine, made when first asked for and kept, since compiling its kernels takes a moment. Film Simulation
+    /// and Filter › Diffusion Filter both use it; `trim` gives back what a render took, and `forget` the engine.
+    static func shared() throws -> FilmEngine {
+        sharing.lock()
+        defer { sharing.unlock() }
+        if let kept { return kept }
+        let made = try FilmEngine(data: FilmCatalog.dataDirectory())
+        kept = made
+        return made
+    }
+
+    /// Lets the shared engine go once nothing is using it; the next to ask makes another.
+    static func forget() {
+        sharing.lock()
+        defer { sharing.unlock() }
+        kept = nil
+    }
+
+    /// The camera's diffusion filter alone, over linear premultiplied RGBA floats, in place (`spk_diffuse`).
+    func diffuse(_ rgba: UnsafeMutablePointer<Float>, width: Int, height: Int, _ values: [String: FilmValue]) throws {
+        let json = String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
+        let status = spk_diffuse(engine, rgba, UInt32(width), UInt32(height), json)
+        trim()
+        guard status == spk_status(SPK_OK) else { throw FilmEngine.failure(engine) }
+    }
+
     fileprivate static func failure(_ engine: OpaquePointer?) -> FilmError {
         let reason = String(cString: spk_last_error(engine))
         // The one refusal the window's own sliders can reach: some films can't take that much contrast or coupling.

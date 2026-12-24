@@ -81,6 +81,7 @@ actor FilmRenderer: FilmRendering {
         // Releasing the engine gives back its buffers, kernels and tables; loading it again takes a moment.
         engine?.trim()
         engine = nil
+        FilmEngine.forget()
     }
 
     // MARK: - Rendering
@@ -129,7 +130,7 @@ actor FilmRenderer: FilmRendering {
 
     private func loadedEngine() throws -> FilmEngine {
         if let engine { return engine }
-        let loaded = try FilmEngine(data: FilmCatalog.dataDirectory())
+        let loaded = try FilmEngine.shared()
         engine = loaded
         return loaded
     }

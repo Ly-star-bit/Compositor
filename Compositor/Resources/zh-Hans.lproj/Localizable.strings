@@ -2991,3 +2991,6 @@
 "Stability AI retired image editing at this address on December 10, 2026. Comfy offers it at stability.comfy.org with a Comfy API key: change the address and the key in Settings › AI." = "Stability AI 已于 2026 年 12 月 10 日在这个地址停用图像编辑。Comfy 在 stability.comfy.org 提供同样的功能，需要 Comfy 的 API 密钥：请在“设置 › AI”里更换地址和密钥。";
 "That is a Stability AI key, and stability.comfy.org takes Comfy’s own. Get one at platform.comfy.org and save it in Settings › AI." = "这是 Stability AI 的密钥，而 stability.comfy.org 只认 Comfy 自己的密钥。请在 platform.comfy.org 获取后保存到“设置 › AI”。";
 "Value" = "数值";
+"How much of the light the filter spreads. 0.5 is a moderate filter" = "滤镜把多少光打散。0.5 为中等强度";
+"How far the light goes" = "光散开多远";
+"The color of the halo, from cool to warm" = "光晕的颜色，由冷到暖";
