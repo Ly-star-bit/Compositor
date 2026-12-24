@@ -91,7 +91,7 @@ nonisolated final class MetalRelight: @unchecked Sendable {
         parameters.lampCount = Int32(lit.count)
         parameters.gain = Float(settings.depth / 50)
         // A lamp that wraps its light far round is a broad one, and its shadows' edges are soft.
-        parameters.size = Float(0.02 + 0.1 * settings.softness / 100)
+        parameters.size = Float(0.02 + 0.6 * settings.softness / 100)
         return try RelightShadowKernel.apply(withExtent: grid, inputs: [fields],
                                              arguments: ["parameters": withUnsafeBytes(of: parameters) { Data($0) },
                                                          "grid": CIVector(cgRect: grid)])
@@ -209,12 +209,16 @@ kernel void relightShadow(texture2d<float, access::read> fields [[texture(0)]],
         float seen = 1.0;
         if (distance > 1.0 && top > h0) {
             float run = length(float3(toward, top - h0));
+            // However broad, the lamp stands clear of open ground, which would otherwise shade itself far from it.
+            float size = min(p.size, 1.8 * (top - h0) / run);
             for (int i = 1; i <= 48; i++) {
                 float t = float(i) / 48.0;
                 float there = heightAt(fields, here + toward * t) * p.gain * p.side;
                 float ray = h0 + t * (top - h0);
-                // Against how wide the lamp looks from that far: open ground keeps all of it, however near the lamp.
-                seen = min(seen, (ray - there) / max(1e-3, t * run * p.size) + 0.5);
+                // Against how wide the lamp looks from what stands there: open ground keeps all of it, however near the
+                // lamp, and the farther in front of here that stands, an ear before a back, the softer its shadow ends.
+                float away = max(t * run, length(float2(distance * t, there - h0)));
+                seen = min(seen, (ray - there) / max(1e-3, away * size) + 0.5);
             }
         }
         all[lamp] = clamp(seen, 0.0, 1.0);

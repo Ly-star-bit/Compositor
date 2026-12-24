@@ -101,6 +101,42 @@ struct RelightTests {
         #expect(abs(mean(shadowed, x: 0.12, y: 0.46, size: 0.06) - mean(plain, x: 0.12, y: 0.46, size: 0.06)) < 1, "between it and the lamp")
     }
 
+    /// How soft a cast shadow's edge is goes by Softness: crisp at 0, and at the panel's own setting spread over many times
+    /// that, rather than a patch cut out of the picture.
+    @Test func softnessSpreadsACastShadowsEdge() throws {
+        let width = 128
+        let block = (0..<(width * width)).map { index -> Float in
+            let x = index % width, y = index / width
+            return (30..<60).contains(x) && (30..<98).contains(y) ? 1 : 0
+        }
+        let shape = Relighting.surface(width: width, height: width, depth: block, subject: nil, faces: [], subjectOnly: false)
+        let grid = CGRect(x: 0, y: 0, width: width, height: width)
+        let fields = shape.fields.withUnsafeBufferPointer { Data(buffer: $0) }
+        let heights = CIImage(bitmapData: fields, bytesPerRow: width * 16, size: grid.size, format: .RGBAf, colorSpace: nil)
+        /// How many places past the block, along its middle row, are neither in full shadow nor in full light.
+        func edge(_ softness: Double) throws -> Int {
+            var settings = RelightSettings()
+            settings.softness = softness
+            let seen = try MetalRelight.visibility(of: heights, lights: [CGPoint(x: 0.02, y: 0.5)], settings: settings.normalized)
+            var row = [Float](repeating: 0, count: width * 4)
+            PixelAdjust.ciContext.render(seen, toBitmap: &row, rowBytes: width * 16, bounds: CGRect(x: 0, y: width / 2, width: width, height: 1),
+                                         format: .RGBAf, colorSpace: nil)
+            return (66..<width).count { row[$0 * 4] > 0.05 && row[$0 * 4] < 0.95 }
+        }
+        let crisp = try edge(0), usual = try edge(RelightSettings().softness)
+        // Flat ground, a low lamp at its far end and the broadest light: nothing stands on it to shade it.
+        var broad = RelightSettings()
+        broad.softness = 100; broad.height = 0
+        let flat = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: grid)
+        let open = try MetalRelight.visibility(of: flat, lights: [CGPoint(x: 0.02, y: 0.5)], settings: broad.normalized)
+        var far = [Float](repeating: 0, count: 4)
+        PixelAdjust.ciContext.render(open, toBitmap: &far, rowBytes: 16, bounds: CGRect(x: width - 2, y: width / 2, width: 1, height: 1),
+                                     format: .RGBAf, colorSpace: nil)
+        #expect(far[0] == 1, "open ground: \(far[0])")
+        #expect(crisp <= 6, "Softness 0: \(crisp)")
+        #expect(usual >= max(12, crisp * 3), "as the panel opens: \(usual), against \(crisp)")
+    }
+
     /// Evening out takes the photo's own broad light off before the new light goes on: a subject lit brighter on one
     /// side comes out nearer even.
     @Test func evenOutOriginalLightTakesTheBroadLightOff() throws {

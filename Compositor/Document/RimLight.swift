@@ -91,8 +91,13 @@ nonisolated enum RimLighting {
         }
     }
 
-    /// Whether the subject in `image` has been found already, so lighting it is quick.
+    /// The outline an image is lit by, kept as its subject is.
+    private static let outlines = MaskCache()
+
+    /// Whether the subject in `image` has been found already.
     static func hasSubject(for image: CGImage) -> Bool { cache.contains(image) }
+    /// Whether the outline of `image` is known already, so lighting it is quick.
+    static func hasOutline(for image: CGImage) -> Bool { outlines.contains(image) }
 
     /// The subject, white: Vision's mask pulled onto the photo's own edges, as Remove Background's Advanced does, so
     /// hair and fine edges are lit rather than the blur around them.
@@ -102,6 +107,46 @@ nonisolated enum RimLighting {
             return try GuidedMatte.refine(mask: try SubjectRemoval.subjectMask(image), guide: image,
                                           radius: max(2, side * 0.008), limit: 2048)
         }
+    }
+
+    /// The outline the light goes round. A layer that is a shape of its own, a cut-out or text, has it in its transparency,
+    /// where looking for a subject would find another or none; a photo has its subject's. One without a subject still has
+    /// its own edges to light, if any of them show.
+    static func outline(_ image: CGImage) throws -> CGImage {
+        try outlines.mask(for: image) {
+            guard let filled = filled(image) else { return try subject(image) }
+            if filled > photoShare, let subject = try? subject(image) { return subject }
+            // Its transparency as a gray, in every channel.
+            let alpha = CIVector(x: 0, y: 0, z: 0, w: 1)
+            let shape = CIImage(cgImage: image, options: [.colorSpace: NSNull()]).applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": alpha, "inputGVector": alpha, "inputBVector": alpha,
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)])
+            return try PixelAdjust.render(shape, width: image.width, height: image.height, isMask: true)
+        }
+    }
+
+    /// How much of the box around it a layer fills at least when it's a photo, straight-edged, rather than a shape.
+    static let photoShare = 0.92
+    /// How much of the box around what is there in `image` it fills, 0–1, read from a small copy; nil when all of the image is
+    /// there, or nothing.
+    static func filled(_ image: CGImage) -> Double? {
+        guard ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) else { return nil }
+        let scale = min(1, 512 / CGFloat(max(image.width, image.height)))
+        let width = max(1, Int(CGFloat(image.width) * scale)), height = max(1, Int(CGFloat(image.height) * scale))
+        guard let context = try? BrushRaster.context(width: width, height: height, mask: false) else { return nil }
+        BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        var left = width, right = -1, top = height, bottom = -1, sum = 0
+        for y in 0..<height {
+            let row = bytes + y * context.bytesPerRow
+            for x in 0..<width where row[x * 4 + 3] > 0 {
+                sum += Int(row[x * 4 + 3])
+                left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y)
+            }
+        }
+        // Within half a level a pixel, as an edge that ends between two pixels leaves.
+        guard sum > 0, sum < width * height * 255 - width * height / 2 else { return nil }
+        return Double(sum) / Double((right - left + 1) * (bottom - top + 1) * 255)
     }
 
     /// `image` (the pixels of `source`) with its rim lights added.
@@ -114,7 +159,7 @@ nonisolated enum RimLighting {
         let raw: [CIImageOption: Any] = [.colorSpace: NSNull()]
         let toImage = CGAffineTransform(scaleX: extent.width / CGFloat(source.width), y: extent.height / CGFloat(source.height))
         // Where the light lands: the mask as refined, its soft grays kept, so thin strands of hair catch their share.
-        let coverage = CIImage(cgImage: try subject(source), options: raw).transformed(by: toImage).cropped(to: extent)
+        let coverage = CIImage(cgImage: try outline(source), options: raw).transformed(by: toImage).cropped(to: extent)
         // The outline the form is rounded from: those grays pushed apart, so its edge is where the subject's is.
         let outline = coverage.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: 1.6, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 1.6, z: 0, w: 0),

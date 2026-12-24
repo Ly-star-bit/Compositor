@@ -32,6 +32,35 @@ struct LensEffectsTests {
         return [Int(bytes[at]), Int(bytes[at + 1]), Int(bytes[at + 2])]
     }
 
+    /// On an HDR layer an effect adds its light and takes none away: what is brighter than white stays so, both where a
+    /// light flares and in a wide bright area, and the light still reaches the dark beside it.
+    @Test(arguments: LensEffect.allCases) func lightBrighterThanWhiteStays(_ effect: LensEffect) throws {
+        let context = try DeepLayer.context(width: width, height: height, hdr: true)
+        func fill(_ level: CGFloat, _ rect: CGRect) {
+            context.setFillColor(CGColor(colorSpace: DeepLayer.hdrSpace, components: [level, level, level, 1])!)
+            context.fill(rect)
+        }
+        fill(0.1, CGRect(x: 0, y: 0, width: width, height: height))
+        fill(1.8, CGRect(x: 40, y: 60, width: 120, height: 120))
+        let bright = try #require(context.makeImage())
+        for amount in [1.0, 50] {
+            var settings = FilterSettings()
+            settings.lens.effect = effect
+            settings.lens.flareAmount = amount; settings.lens.starAmount = amount
+            settings.lens.mistStrength = amount; settings.lens.prismAmount = amount
+            settings.lens.bokehRadius = 0.5
+            var job = FilterJob(kind: .lensEffects, image: bright, settings: settings, scale: 1, selection: nil, mapping: .identity)
+            job.sixteenBit = true
+            let made = try PixelFilter.run(job)
+            #expect(DeepLayer.isHDR(made))
+            let out = try DeepLayer.context(width: width, height: height, hdr: true)
+            BrushRaster.draw(made, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: out)
+            let values = try #require(out.data).assumingMemoryBound(to: Float16.self)
+            let middle = Float(values[120 * out.bytesPerRow / 2 + 100 * 4])
+            #expect(middle > 1.75 && middle < 2.6, "\(effect) at \(amount): \(middle)")
+        }
+    }
+
     @Test func anamorphicFlareStreaksSidewaysInBlue() throws {
         let original = try night(), flared = try run { $0.effect = .anamorphicFlare; $0.flareAmount = 80 }
         let beside = try color(flared, 300, 120), above = try color(flared, 200, 30)

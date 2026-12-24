@@ -12,8 +12,8 @@ nonisolated struct VolumetricLightSettings: Equatable, Sendable {
     var center: CGPoint?
     var color = AdjustmentColor(red: 1, green: 0.86, blue: 0.68)
     var intensity: Double = 30
-    var length: Double = 0
-    var haze: Double = 60
+    var length: Double = 60
+    var haze: Double = 30
     var size: Double = 20
     var shafts: Double = 0
     /// How far into the scene the haze begins, 0–100, by the photo's own spread of depths: at 0 it reaches up to the
@@ -32,8 +32,8 @@ nonisolated struct VolumetricLightSettings: Equatable, Sendable {
         var result = self
         result.color = color.clamped
         result.intensity = ImageAdjustmentPixels.clamp(intensity, 0...100, 30)
-        result.length = ImageAdjustmentPixels.clamp(length, 0...100, 0)
-        result.haze = ImageAdjustmentPixels.clamp(haze, 0...100, 60)
+        result.length = ImageAdjustmentPixels.clamp(length, 0...100, 60)
+        result.haze = ImageAdjustmentPixels.clamp(haze, 0...100, 30)
         result.size = ImageAdjustmentPixels.clamp(size, 0...100, 20)
         result.shafts = ImageAdjustmentPixels.clamp(shafts, 0...100, 0)
         result.distance = ImageAdjustmentPixels.clamp(distance, 0...100, 30)

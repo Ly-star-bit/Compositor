@@ -99,6 +99,72 @@ struct RimLightTests {
         #expect(wrap > 4, "the glow across the edge: \(wrap)")
     }
 
+    /// What `add` draws in gray on nothing, `width` × `height`.
+    private func shape(_ add: (CGContext) -> Void) throws -> CGImage {
+        let context = try BrushRaster.context(width: width, height: height, mask: false)
+        context.setFillColor(CGColor(red: 0.3, green: 0.3, blue: 0.3, alpha: 1))
+        add(context)
+        return try #require(context.makeImage())
+    }
+    private func lit(_ image: CGImage) throws -> CGImage {
+        var settings = FilterSettings()
+        settings.rimLight.lights = [RimLight(angle: 180, color: AdjustmentColor(red: 1, green: 1, blue: 1), strength: 80, width: 30)]
+        return try PixelFilter.run(FilterJob(kind: .rimLight, image: image, settings: settings, scale: 1, selection: nil, mapping: .identity))
+    }
+
+    /// A layer cut out of its picture, or text, has no subject to find: its own outline is lit, holes and all.
+    @Test func aShapeOnNothingIsLitAroundItsOwnOutline() throws {
+        // An L and an O.
+        let word = try shape { context in
+            context.fill(CGRect(x: 100, y: 80, width: 50, height: 240))
+            context.fill(CGRect(x: 100, y: 80, width: 140, height: 50))
+            context.addEllipse(in: CGRect(x: 300, y: 80, width: 240, height: 240))
+            context.addEllipse(in: CGRect(x: 360, y: 140, width: 120, height: 120))
+            context.fillPath(using: .evenOdd)
+        }
+        let after = try lit(word)
+        func lift(_ x: Int, _ y: Int) throws -> Int { try color(after, x, y)[1] - color(word, x, y)[1] }
+        let stem = try lift(103, 150), away = try lift(146, 150), outer = try lift(304, 200), hole = try lift(484, 200)
+        #expect(stem > 25, "the L's left edge: \(stem)")
+        #expect(away <= 3, "its right edge: \(away)")
+        #expect(outer > 25, "the O's outer left edge: \(outer)")
+        #expect(hole > 25, "the edge of its hole that faces the light: \(hole)")
+        #expect(try color(after, 420, 200) == [0, 0, 0], "nothing in the hole")
+    }
+
+    /// One straight-sided shape fills its box as a photo does; with no subject in it, its own edges are lit all the same.
+    @Test func aBarIsLitToo() throws {
+        let bar = try shape { $0.fill(CGRect(x: 250, y: 60, width: 60, height: 280)) }
+        let after = try lit(bar)
+        #expect(try color(after, 253, 200)[1] > color(bar, 253, 200)[1] + 25)
+    }
+
+    /// What a photo fills is told from what a cut-out does.
+    @Test func aPhotoIsToldFromAShape() throws {
+        #expect(RimLighting.filled(try figure()) == nil, "all of the layer")
+        let framed = try #require(RimLighting.filled(try shape { $0.fill(CGRect(x: 50, y: 40, width: 480, height: 300)) }))
+        #expect(framed > RimLighting.photoShare, "a photo smaller than its layer: \(framed)")
+        let disc = try #require(RimLighting.filled(try shape { $0.fillEllipse(in: CGRect(x: 100, y: 40, width: 320, height: 320)) }))
+        #expect(disc < RimLighting.photoShare, "a disc: \(disc)")
+    }
+
+    /// The light goes over an HDR layer without cutting what is brighter than white in it, on the subject or behind it.
+    @Test func lightBrighterThanWhiteStays() throws {
+        let context = try DeepLayer.context(width: width, height: height, hdr: true)
+        BrushRaster.draw(try figure(), in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
+        context.setFillColor(CGColor(colorSpace: DeepLayer.hdrSpace, components: [1.8, 1.8, 1.8, 1])!)
+        context.fill(CGRect(x: 20, y: 20, width: 80, height: 80))
+        var settings = FilterSettings()
+        settings.rimLight.lights = [RimLight(angle: 180, strength: 5)]
+        var job = FilterJob(kind: .rimLight, image: try #require(context.makeImage()), settings: settings, scale: 1, selection: nil, mapping: .identity)
+        job.sixteenBit = true
+        let out = try DeepLayer.context(width: width, height: height, hdr: true)
+        BrushRaster.draw(try PixelFilter.run(job), in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: out)
+        let values = try #require(out.data).assumingMemoryBound(to: Float16.self)
+        let brightest = (0..<(height * out.bytesPerRow / 2)).map { Float(values[$0]) }.max() ?? 0
+        #expect(abs(brightest - 1.8) < 0.02, "\(brightest)")
+    }
+
     @Test func theSubjectIsFoundOnceAndKept() throws {
         let original = try figure()
         _ = try RimLighting.subject(original)

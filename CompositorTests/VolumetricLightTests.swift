@@ -198,6 +198,20 @@ struct VolumetricLightTests {
         Attachment.record("\(image.width)x\(image.height) ms per Haze step: \(times.map { Int($0) }) depth \(DepthModel.isReady)", named: "timing.txt")
     }
 
+    /// As the panel opens there are beams to see, not only haze.
+    @Test func itOpensWithBeams() throws {
+        let original = try room()
+        func made(_ change: (inout FilterSettings) -> Void) throws -> CGImage {
+            var settings = FilterSettings()
+            settings.volumetric.center = VolumetricLighting.brightestPoint(in: original)
+            change(&settings)
+            return try PixelFilter.run(FilterJob(kind: .volumetricLight, image: original, settings: settings, scale: 1, selection: nil, mapping: .identity))
+        }
+        let opened = try made { _ in }, without = try made { $0.volumetric.length = 0 }
+        let lifted = try stride(from: 10, to: original.width - 10, by: 10).map { try gray(opened, $0, original.height / 2) - gray(without, $0, original.height / 2) }
+        #expect((lifted.max() ?? 0) > 6, "the beams: \(lifted)")
+    }
+
     @Test func zeroIntensityAndHazeLeaveTheImage() throws {
         var settings = VolumetricLightSettings()
         settings.intensity = 0

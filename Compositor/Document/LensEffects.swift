@@ -270,8 +270,8 @@ private nonisolated enum LensOptics {
     /// `image`, opaque, with an effect's `light` on it.
     static func lit(_ light: CIImage, over image: CIImage, _ settings: LensEffectSettings) -> CIImage {
         switch settings.effect {
-        case .anamorphicFlare, .starburst: gamma(add(light, to: linear(image)))
-        case .mist: gamma(add(light, to: scaled(linear(image), 1 - scatter(settings))))
+        case .anamorphicFlare, .starburst: gamma(lay(light, over: linear(image)))
+        case .mist: gamma(lay(light, over: scaled(linear(image), 1 - scatter(settings))))
         case .prism: gamma(lighten(light, linear(image)))
         case .bokeh: gamma(light)
         }
@@ -304,6 +304,26 @@ private nonisolated enum LensOptics {
         let black = CIImage(color: .black)
         return light.composited(over: black).applyingFilter("CILinearDodgeBlendMode", parameters: [
             kCIInputBackgroundImageKey: image.composited(over: black)])
+    }
+
+    /// Light added to a picture that may be brighter than white itself, as an HDR layer is: `add` cuts all of it off at
+    /// white. Up to white the two are the same; past it the picture keeps what it has, and the further past, the more of
+    /// the light it takes as well, so nothing jumps where white is passed.
+    static func lay(_ light: CIImage, over image: CIImage) -> CIImage {
+        let black = CIImage(color: .black), light = light.composited(over: black), image = image.composited(over: black)
+        let past = raised(image, by: -1).applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: black])
+        let most = raised(past.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: raised(light, by: 1)]), by: 1)
+        return sum(light, image).applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: most])
+    }
+
+    /// Two opaque lights added, however bright: it's the alphas that are kept at one.
+    static func sum(_ light: CIImage, _ other: CIImage) -> CIImage {
+        let sum = light.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: other])
+        return sum.settingAlphaOne(in: sum.extent)
+    }
+
+    static func raised(_ image: CIImage, by amount: Double) -> CIImage {
+        image.applyingFilter("CIColorMatrix", parameters: ["inputBiasVector": CIVector(x: amount, y: amount, z: amount, w: 0)])
     }
 
     /// The light brighter than `threshold` (0–1, on the picture's own tones), in linear light, fading in above it.
@@ -466,7 +486,8 @@ private nonisolated enum LensOptics {
         let far = light.clampedToExtent().applyingGaussianBlur(sigma: scale * 4).cropped(to: extent)
         let glow = highlights(image, threshold: 0.75).clampedToExtent().applyingGaussianBlur(sigma: scale * 1.5).cropped(to: extent)
         let scatter = scatter(settings)
-        return add(scaled(glow, settings.mistStrength / 100 * 0.35), to: add(scaled(far, scatter * 0.4), to: scaled(near, scatter * 0.6)))
+        // Together less than white, but from an HDR layer's lights, which keep all of it.
+        return sum(scaled(glow, settings.mistStrength / 100 * 0.35), sum(scaled(far, scatter * 0.4), scaled(near, scatter * 0.6)))
     }
 
     /// The share of every pixel's light Mist scatters.
@@ -484,7 +505,7 @@ private nonisolated enum LensOptics {
         }
         // Even at its least, lights open into clear discs: Brightness says how much they glow, not whether.
         let lights = scaled(highlights(image, threshold: 0.8), 12 + settings.bokehBrightness * 0.7)
-        return add(softClip(try disc(lights), limit: 0.8), to: try disc(linear(image)))
+        return lay(softClip(try disc(lights), limit: 0.8), over: try disc(linear(image)))
     }
 
     /// Light compressed smoothly toward `limit`: nearly unchanged when dim, never past it.
@@ -533,8 +554,8 @@ private nonisolated enum LensOptics {
         return result
     }
 
+    /// The brighter of the two in each color. Not `CILightenBlendMode`, which cuts light brighter than white off.
     static func lighten(_ image: CIImage, _ background: CIImage) -> CIImage {
-        image.applyingFilter("CILightenBlendMode", parameters: [kCIInputBackgroundImageKey: background])
+        image.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: background])
     }
-
 }

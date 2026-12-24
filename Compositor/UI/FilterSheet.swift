@@ -280,7 +280,7 @@ struct FilterSheet: View {
                     // Detailed Shape's model: downloading the first time (about 190 MB), then loading.
                     ProgressView().controlSize(.small)
                     Text("Getting the detailed shape…").font(.callout).foregroundStyle(.secondary)
-                } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasSubject(for: edit.hdrPreviewSource ?? edit.previewSource)
+                } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasOutline(for: edit.hdrPreviewSource ?? edit.previewSource)
                             || edit.kind == .relight && !Relighting.hasShape(for: edit.hdrPreviewSource ?? edit.previewSource)
                             || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource) {
                     // Only the first preview, which finds the subject: relighting it afterwards is quick.

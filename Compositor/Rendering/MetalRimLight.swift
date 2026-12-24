@@ -195,9 +195,10 @@ kernel void rimCombine(texture2d<float, access::read> image [[texture(0)]],
     float4 color = texel(image, here + offsetOf(p, 0));
     float3 added = max(float3(0), texel(light, here + offsetOf(p, 1)).rgb);
     if (color.a <= 0) { result.write(color, pixel); return; }
-    float3 base = clamp(color.rgb / color.a, 0.0, 1.0);
+    // Light brighter than white, or a color past sRGB's (below 0), stays as far past as it was.
+    float3 base = color.rgb / color.a, within = clamp(base, 0.0, 1.0);
     float3 eased = 1.0 - exp(-added);
-    result.write(float4((1.0 - (1.0 - base) * (1.0 - eased)) * color.a, color.a), pixel);
+    result.write(float4((1.0 - (1.0 - within) * (1.0 - eased) + (base - within)) * color.a, color.a), pixel);
 }
 """
 }
