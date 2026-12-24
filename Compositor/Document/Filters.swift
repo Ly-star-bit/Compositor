@@ -1284,7 +1284,7 @@ extension EditorSession {
                 let source = edit.hdrPreviewSource ?? edit.previewSource, mapping = edit.previewMapping
                 Task { [weak self, weak edit] in
                     let place = await Task.detached(priority: .userInitiated) {
-                        (try? RimLighting.subject(source)).flatMap {
+                        (try? RimLighting.outline(source)).flatMap {
                             Relighting.startingPlace(beside: $0, width: source.width, height: source.height, mapping: mapping, in: relightArea)
                         }
                     }.value

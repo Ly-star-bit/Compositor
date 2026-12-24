@@ -553,8 +553,8 @@ struct FilterSheet: View {
         }))
         .disabled(session.preparingShape)
         .help(NormalModel.isDownloaded
-              ? LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome")
-              : LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome. The model, about 190 MB, downloads the first time"))
+              ? LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, more finely than the depth gives them")
+              : LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, more finely than the depth gives them. The model, about 190 MB, downloads the first time"))
         HStack(spacing: 10) {
             Text("Color").frame(width: labelWidth, alignment: .leading)
             Spacer()
@@ -575,9 +575,9 @@ struct FilterSheet: View {
                 control("Cast Shadows", \.relight.castShadows, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
                     .help("How dark the shadows are that what stands out casts on what lies behind it: an arm on the body, or the subject on the wall with Subject Only off. They come from the photo's depth")
                 control("Skin", \.relight.skin, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
-                    .help("Skin's own answer to the light: a sheen where it glances off toward the camera, and a warm edge where light gives way to shadow")
+                    .help("Skin's own answer to the light: a sheen where it glances off toward the camera, a warm edge where light gives way to shadow, and shade that keeps its color")
                 control("Catch Lights", \.relight.catchLights, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
-                    .help("A small bright spot in each open eye, on the side toward the light")
+                    .help("A small bright spot in each open eye, on the side toward the light. Eyes that have one already, or lie in the dark, are left as they are")
                 control("Ambient", \.relight.ambient, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
                     .help("How much of the shade is given back in the colors round the subject, as the surroundings light it")
                 control("Even Out Original Light", \.relight.flatten, range: 0...100, unit: "%", decimals: 0, logarithmic: false)

@@ -141,7 +141,7 @@ nonisolated enum DepthModel {
         }
         let refined = GuidedMatte.filter(mask: enlarged, guide: guide.gray, width: width, height: height,
                                          radius: max(2, refinedSide / 48), epsilon: 1e-3).map { max(0, min(1, $0)) }
-        let depth = DepthMap(values: refined, width: width, height: height)
+        let depth = DepthMap(values: refined, width: width, height: height, own: enlarged)
         state.lock.withLock { state.cached = (image, depth) }
         return depth
     }
@@ -187,6 +187,9 @@ nonisolated struct DepthMap: Sendable {
     let values: [Float]
     let width: Int
     let height: Int
+    /// The depths as the model gave them, before they were pulled onto the photo's edges: over a face, what pulls them there is
+    /// its beard, its teeth and its freckles as much as its shape. Empty for a map made by hand.
+    var own: [Float] = []
 
     /// The map with its depths spread out, `amount` of the way (0–1) to equalized, as Equalize spreads a photo's tones:
     /// each value moves toward its rank among them all, so depths the model bunched together (a distant city, everything

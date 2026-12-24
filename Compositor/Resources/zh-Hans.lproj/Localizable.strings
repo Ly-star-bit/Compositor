@@ -49,7 +49,7 @@
 "A little stronger than Version 1. The sliders below still fall well short of the current look." = "比版本 1 稍强。下方的滑块效果仍远不及当前的效果。";
 "A new random seed for each run." = "每次运行使用新的随机种子。";
 "A new version of %@ is available!" = "%@ 有新版本可用！";
-"A small bright spot in each open eye, on the side toward the light" = "在每只睁开的眼睛里、朝向光源的一侧加一个小亮点";
+"A small bright spot in each open eye, on the side toward the light. Eyes that have one already, or lie in the dark, are left as they are" = "在每只睁开的眼睛里、朝向光源的一侧加一个小亮点。本来就有眼神光、或者处在暗处的眼睛保持原样";
 "A smoothed copy behind a black mask: paint white where the skin should be smoothed" = "带黑色蒙版的磨平副本：在需要磨皮的位置涂白";
 "A subdivision every %@ pixels." = "每隔 %@ 像素一个细分。";
 "AI" = "AI";
@@ -1585,7 +1585,7 @@
 "Skew" = "斜切";
 "Skew the box sideways by an angle, as Command-Shift dragging a side handle does" = "按角度水平斜切变换框，相当于按住 Command-Shift 拖移边手柄";
 "Skew the box up and down by an angle, as Command-Shift dragging a side handle does" = "按角度垂直斜切变换框，相当于按住 Command-Shift 拖移边手柄";
-"Skin's own answer to the light: a sheen where it glances off toward the camera, and a warm edge where light gives way to shadow" = "皮肤对光的反应：光斜照反射向镜头处的光泽，以及明暗交界处偏暖的透光";
+"Skin's own answer to the light: a sheen where it glances off toward the camera, a warm edge where light gives way to shadow, and shade that keeps its color" = "皮肤对光的反应：光斜照反射向镜头处的光泽，明暗交界处偏暖的透光，以及阴影里保留的肤色";
 "Skip This Version" = "跳过此版本";
 "Smear" = "涂抹";
 "Smear (R)" = "涂抹 (R)";
@@ -1663,8 +1663,8 @@
 "Swap foreground and background (X)" = "切换前景色和背景色 (X)";
 "Swap foreground/background" = "互换前景色/背景色";
 "System" = "系统";
-"Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome" = "用一个估算表面朝向的模型来确定受光的形状：鼻子、眉骨、嘴唇和下颌都有自己的起伏，不再只是一个圆顶";
-"Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, where the depth gives only a dome. The model, about 190 MB, downloads the first time" = "用一个估算表面朝向的模型来确定受光的形状：鼻子、眉骨、嘴唇和下颌都有自己的起伏，不再只是一个圆顶。第一次打开时会下载这个模型，约 190 MB";
+"Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, more finely than the depth gives them" = "用一个估算表面朝向的模型来确定受光的形状：鼻子、眉骨、嘴唇和下颌的起伏比按深度估算的更细致";
+"Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, more finely than the depth gives them. The model, about 190 MB, downloads the first time" = "用一个估算表面朝向的模型来确定受光的形状：鼻子、眉骨、嘴唇和下颌的起伏比按深度估算的更细致。第一次打开时会下载这个模型，约 190 MB";
 "TIFF" = "TIFF";
 "Tab" = "Tab";
 "Takes effect when Compositor next opens." = "下次打开 Compositor 时生效。";
