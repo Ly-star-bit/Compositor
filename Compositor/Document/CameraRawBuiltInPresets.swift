@@ -19,9 +19,9 @@ nonisolated extension CameraRawPreset {
 
     private static func curve(_ points: [(Double, Double)]) -> [CurvePoint] { points.map { CurvePoint(x: $0.0, y: $0.1) } }
 
-    /// Skin a little lighter and smoother, a thin glow, blacks just off the floor.
+    /// Skin a little lighter and smoother, blacks just off the floor. No glow: it burns out skin that is bright already.
     private static let softPortrait = look("Soft Portrait") {
-        $0.texture = -14; $0.clarity = -10; $0.glow = 12; $0.glowWarmth = 10
+        $0.texture = -14; $0.clarity = -10
         $0.curve.rgb = curve([(0, 0.025), (0.25, 0.265), (0.75, 0.765), (1, 0.99)])
         $0.mixer.saturation = [-4, -6, -6, -8, 0, 0, 0, 0]
         $0.mixer.luminance = [4, 9, 4, 0, 0, 0, 0, 0]
@@ -40,7 +40,7 @@ nonisolated extension CameraRawPreset {
 
     /// Late sun: gold in the lights, a little blue left in the shade.
     private static let goldenHour = look("Golden Hour") {
-        $0.glow = 10; $0.glowWarmth = 30; $0.vignetteAmount = -8
+        $0.vignetteAmount = -8
         $0.curve.darks = -6; $0.curve.lights = 6
         $0.mixer.hue = [0, 0, -14, -18, 0, 0, 0, 0]
         $0.mixer.saturation = [0, 4, 8, -6, -8, -8, 0, 0]

@@ -32,7 +32,7 @@ struct PortraitRetouchPanel: View {
     @State private var options = PortraitRetouchOptions.daily
     @State private var autoFrequency = true
     @State private var frequencyRadius = 5.0
-    @State private var autoSmoothing = true
+    /// The blemish size to go to when Auto is switched off.
     @State private var smoothingRadius = 15.0
     /// Setting up, the tools for working on what's set up, or looks: one at a time, as together they ran past the bottom
     /// of a laptop's screen.
@@ -903,14 +903,7 @@ struct PortraitRetouchPanel: View {
                         Divider()
                         PanelSwitchRow(isOn: $options.skinSmoothing, symbol: "sparkles", tint: .pink, title: "Skin Smoothing",
                                        note: "A smoothed copy behind a black mask: paint white where the skin should be smoothed") {
-                            VStack(alignment: .leading, spacing: 6) {
-                                radiusRow("Blemish Size", auto: $autoSmoothing, value: $smoothingRadius, range: 2...300,
-                                          help: "About the size of what to smooth away; Auto takes a 60th of the face’s width")
-                                sliderRow("Texture", value: $options.smoothing.texture, range: 0...100, reset: SkinSmoothingSettings().texture, unit: "%",
-                                          help: "How much of the skin’s finest texture, its pores, stays")
-                                sliderRow("Edges", value: $options.smoothing.threshold, range: 4...80, reset: SkinSmoothingSettings().threshold, unit: "",
-                                          help: "A change in lightness this strong (levels) is an edge to keep, such as an eye or a strand of hair; fainter ones are evened out")
-                            }
+                            smoothingRows(session)
                         }
                         Divider()
                         PanelSwitchRow(isOn: $options.neutralGray, symbol: "circle.lefthalf.filled", tint: .gray, title: "Neutral Gray",
@@ -931,6 +924,40 @@ struct PortraitRetouchPanel: View {
                 Button("Create") { create(in: session) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(!session.canBuildPortraitRetouch || options.isEmpty)
+            }
+        }
+    }
+
+    /// How the skin is smoothed. With a smoothing in the project, letting go of a slider works that one out again, behind its
+    /// mask as it was painted.
+    private func smoothingRows(_ session: EditorSession) -> some View {
+        let settings = $state.smoothing
+        let redo = { if session.skinSmoothingSettings != nil { Task { await state.redoSmoothing(in: session) } } }
+        return VStack(alignment: .leading, spacing: 6) {
+            radiusRow("Blemish Size",
+                      auto: Binding(get: { state.smoothing.radius == nil },
+                                    set: { state.smoothing.radius = $0 ? nil : smoothingRadius; redo() }),
+                      value: Binding(get: { state.smoothing.radius ?? smoothingRadius },
+                                     set: { smoothingRadius = $0; if state.smoothing.radius != nil { state.smoothing.radius = $0; redo() } }),
+                      range: 2...300, help: "About the size of what to smooth away; Auto takes a 60th of the face’s width")
+            sliderRow("Strength", value: settings.amount, range: 0...100, reset: SkinSmoothingSettings().amount, unit: "%",
+                      help: "How far spots, red marks and blotches go. Freckles, moles and hair stay", onRelease: redo)
+            sliderRow("Texture", value: settings.texture, range: 0...100, reset: SkinSmoothingSettings().texture, unit: "%",
+                      help: "How much of the skin’s finest texture, its pores, stays", onRelease: redo)
+            sliderRow("Edges", value: settings.edges, range: 0...100, reset: SkinSmoothingSettings().edges, unit: "%",
+                      help: "How well edges are kept, such as an eye, a lip or a strand of hair. Higher keeps fainter ones too, and smooths less; lower evens more out, and blurs the soft edges with it",
+                      onRelease: redo)
+            if session.skinSmoothingLayer != nil {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(session.skinSmoothingSettings != nil
+                         ? "The sliders change the smoothing already there. Your mask stays."
+                         : "Painted on since, or made before the project was opened: smooth again for the sliders to count.")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Smooth Again") { Task { await state.redoSmoothing(in: session, anyway: true) } }
+                        .controlSize(.small).disabled(!session.canBuildPortraitRetouch)
+                        .help("Makes the smoothed copy again from the photo as it is now, such as after healing it. The mask stays; what was painted on the copy itself is replaced")
+                }
             }
         }
     }
@@ -977,19 +1004,23 @@ struct PortraitRetouchPanel: View {
     /// The brush set up for each part, Liquify's tools and the inspection views.
     private func tools(_ session: EditorSession) -> some View {
         let names = PortraitRetouchNames.self
-        let built = [names.grayMark, names.smoothingMark, names.lightenMark, names.darkenMark].contains { session.retouchLayer(marked: $0) != nil }
-        let liquifying = session.tool == .blur && session.blurMode == .liquify
+        let built = RetouchBrush.allCases.contains { session.retouchLayer(for: $0) != nil }
+        let liquifying = session.tool == .blur && session.blurMode == .liquify, painting = session.retouchBrush
         // It scrolls, as the Auto and Pro pages do: its cards are taller together than the page.
         return ScrollView { VStack(alignment: .leading, spacing: 12) {
             PanelCard("Brush", symbol: "paintbrush.pointed") {
                 if built {
-                    HStack(spacing: 8) {
-                        brushTile("Dodge & Burn", symbol: "circle.lefthalf.filled", mark: names.grayMark, mask: false, session: session)
-                            .help("The Brush on the neutral gray, soft at 6%: white lightens, X swaps to black, which darkens")
-                        brushTile("Smooth Skin", symbol: "sparkles", mark: names.smoothingMark, mask: true, session: session)
-                            .help("The Brush on the skin smoothing’s mask, soft at 30%: each stroke smooths a little more")
-                        brushTile("Lighten Curve", symbol: "sun.max", mark: names.lightenMark, mask: true, session: session)
-                        brushTile("Darken Curve", symbol: "moon", mark: names.darkenMark, mask: true, session: session)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            brushTile("Dodge & Burn", symbol: "circle.lefthalf.filled", .gray, painting: painting, session: session)
+                                .help("The Brush on the neutral gray, soft at 6%: white lightens, X swaps to black, which darkens")
+                            brushTile("Smooth Skin", symbol: "sparkles", .smoothing, painting: painting, session: session)
+                                .help("The Brush on the skin smoothing’s mask, soft at 30%: each stroke smooths a little more")
+                            brushTile("Lighten Curve", symbol: "sun.max", .lighten, painting: painting, session: session)
+                            brushTile("Darken Curve", symbol: "moon", .darken, painting: painting, session: session)
+                        }
+                        // White does something else on each, so what the brush is on is said, and when it is on the wrong thing.
+                        brushNote(painting).font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
                     HStack(alignment: .firstTextBaseline) {
@@ -999,6 +1030,9 @@ struct PortraitRetouchPanel: View {
                         Button("Set Up") { page = .setUp }
                     }
                 }
+            }
+            if session.skinSmoothingLayer != nil {
+                PanelCard("Skin Smoothing", symbol: "sparkles") { smoothingRows(session) }
             }
             PanelCard("Liquify", symbol: "hand.draw") {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
@@ -1168,16 +1202,12 @@ struct PortraitRetouchPanel: View {
         }
     }
 
-    private func preset(_ preset: PortraitRetouchOptions) {
-        var next = preset
-        next.smoothing = options.smoothing
-        options = next
-    }
+    private func preset(_ preset: PortraitRetouchOptions) { options = preset }
 
     private func create(in session: EditorSession) {
         var options = options
         options.frequencyRadius = autoFrequency ? nil : frequencyRadius
-        options.smoothing.radius = autoSmoothing ? nil : smoothingRadius
+        options.smoothing = state.smoothing
         Task {
             await session.buildPortraitRetouch(options)
             // Built: on to the tools for working on it.
@@ -1201,21 +1231,35 @@ struct PortraitRetouchPanel: View {
     }
 
     private func sliderRow(_ title: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>, reset: Double,
-                           unit: String, help: LocalizedStringKey) -> some View {
+                           unit: String, help: LocalizedStringKey, onRelease: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             Text(title).frame(width: 84, alignment: .leading)
-            AppSlider(value: value, in: range, step: 1, reset: reset)
-            number(value, range, unit: unit)
+            AppSlider(value: value, in: range, step: 1, reset: reset) { editing in if !editing { onRelease() } }
+            number(Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; onRelease() }), range, unit: unit)
         }
         .help(help)
     }
 
-    private func brushTile(_ title: String, symbol: String, mark: String, mask: Bool, session: EditorSession) -> some View {
-        let layer = session.retouchLayer(marked: mark)
-        return PanelTile(symbol: symbol, title: title.localized, height: 50) {
-            if let layer { session.setUpRetouchBrush(on: layer.id, mask: mask) }
+    private func brushTile(_ title: String, symbol: String, _ brush: RetouchBrush, painting: (brush: RetouchBrush, isReady: Bool)?,
+                           session: EditorSession) -> some View {
+        let layer = session.retouchLayer(for: brush)
+        return PanelTile(symbol: symbol, title: title.localized, selected: painting?.brush == brush && painting?.isReady == true, height: 50) {
+            if let layer { session.setUpRetouchBrush(on: layer.id, mask: brush.isOnMask) }
         }
         .disabled(layer == nil || !session.canEditLayers)
+    }
+
+    /// What the brush is on, and what white does there.
+    private func brushNote(_ painting: (brush: RetouchBrush, isReady: Bool)?) -> some View {
+        let text: LocalizedStringKey = switch painting {
+        case (.gray, true)?: "Painting on the neutral gray: white lightens, black (X) darkens."
+        case (.smoothing, true)?: "Painting on the smoothing’s mask: white smooths, black (X) takes it back."
+        case (.lighten, true)?: "Painting on the lightening curve’s mask: white lightens, black (X) takes it back."
+        case (.darken, true)?: "Painting on the darkening curve’s mask: white darkens, black (X) takes it back."
+        case (_, false)?: "The brush isn’t on what is painted here but on the layer’s other part, where white paints white. Click its button above."
+        case nil: "Choose what to paint on."
+        }
+        return Text(text).foregroundStyle(painting?.isReady == false ? Color.orange : .secondary)
     }
 }
 

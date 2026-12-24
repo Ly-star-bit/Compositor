@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 
@@ -64,7 +65,7 @@ nonisolated struct MaskPlane: Sendable {
     }
 
     /// The columns and rows the mask shows anything in; nil when it shows nothing.
-    private var covered: (columns: Range<Int>, rows: Range<Int>)? {
+    fileprivate var covered: (columns: Range<Int>, rows: Range<Int>)? {
         data.withUnsafeBufferPointer { data in
             var left = width, right = 0, top = height, bottom = 0
             for y in 0..<height {
@@ -81,6 +82,28 @@ nonisolated struct MaskPlane: Sendable {
     func multiplied(by other: MaskPlane) -> MaskPlane {
         var result = self
         for i in data.indices { result.data[i] = UInt8((Int(data[i]) * Int(other.data[i]) + 127) / 255) }
+        return result
+    }
+
+    /// The mask `radius` pixels wider all round.
+    func grown(by radius: Int) -> MaskPlane { extreme(within: radius, vImageMax_Planar8) }
+
+    /// The mask with its gaps of up to twice `radius` across filled in: grown by that much and shrunk again.
+    func closed(by radius: Int) -> MaskPlane { grown(by: radius).extreme(within: radius, vImageMin_Planar8) }
+
+    /// The most or the least there is within `radius` pixels of each, as `pass` has it.
+    private func extreme(within radius: Int, _ pass: (UnsafePointer<vImage_Buffer>, UnsafePointer<vImage_Buffer>, UnsafeMutableRawPointer?, vImagePixelCount, vImagePixelCount,
+                                                     vImagePixelCount, vImagePixelCount, vImage_Flags) -> vImage_Error) -> MaskPlane {
+        guard radius > 0 else { return self }
+        var from = data, result = self
+        let side = vImagePixelCount(radius * 2 + 1)
+        from.withUnsafeMutableBytes { from in
+            result.data.withUnsafeMutableBytes { into in
+                var source = vImage_Buffer(data: from.baseAddress!, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+                var target = vImage_Buffer(data: into.baseAddress!, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+                _ = pass(&source, &target, nil, 0, 0, side, side, vImage_Flags(kvImageEdgeExtend))
+            }
+        }
         return result
     }
 
@@ -156,8 +179,8 @@ nonisolated struct MaskPlane: Sendable {
 
 /// The parts of a face a retouch works on, each a mask at the working size, then at the photo's.
 nonisolated struct FaceMaskSet: Sendable {
-    /// The face's skin: its outline with a forehead, less eyes, brows and lips, and less what isn't skin colored
-    /// (hair across the forehead, glasses).
+    /// The face's skin: its outline with a forehead, less eyes, brows and lips, and less what isn't skin
+    /// (hair across the forehead, a beard, glasses).
     var skin: MaskPlane
     var eyeWhites: MaskPlane
     var irises: MaskPlane
@@ -328,7 +351,8 @@ nonisolated enum FaceMasks {
             guard var set = try masks(for: near, pixels: part, width: room.columns.count, height: room.rows.count,
                                       includeHair: includeHair, includeShine: includeShine, includeWrinkles: includeWrinkles,
                                       person: person?.cropped(x0: room.columns.lowerBound, y0: room.rows.lowerBound,
-                                                              x1: room.columns.upperBound, y1: room.rows.upperBound)) else { return nil }
+                                                              x1: room.columns.upperBound, y1: room.rows.upperBound),
+                                      picture: CGRect(x: -room.columns.lowerBound, y: -room.rows.lowerBound, width: width, height: height)) else { return nil }
             set.boxes = [face.bounds]
             return (set, room.columns.lowerBound, room.rows.lowerBound)
         }.compactMap { $0 }
@@ -476,9 +500,16 @@ nonisolated enum FaceMasks {
     }
 
     static func masks(for face: FaceLandmarks, pixels: [UInt8], width: Int, height: Int, includeHair: Bool = false,
-                      includeShine: Bool = false, includeWrinkles: Bool = false, person: MaskPlane? = nil) throws -> FaceMaskSet? {
+                      includeShine: Bool = false, includeWrinkles: Bool = false, person: MaskPlane? = nil,
+                      picture: CGRect? = nil) throws -> FaceMaskSet? {
         guard let frame = FaceFrame(face) else { return nil }
         let unit = frame.eyeDistance
+        let picture = picture ?? CGRect(x: 0, y: 0, width: width, height: height)
+        /// Whether an eye is there to work on. In a close-up one can lie beyond the picture's edge, where it is only a guess: what
+        /// little of it reaches in lies on skin.
+        func isIn(_ eye: [CGPoint], _ pupil: CGPoint?) -> Bool {
+            eye.count >= 3 && picture.contains(pupil ?? CGPoint(x: eye.map(\.x).reduce(0, +) / CGFloat(eye.count), y: eye.map(\.y).reduce(0, +) / CGFloat(eye.count)))
+        }
         let feather = max(0.8, Double(unit) * 0.035)
 
         // The outline with a forehead above the brows: the contour, closed by an arc whose top is a hairline's height
@@ -531,36 +562,19 @@ nonisolated enum FaceMasks {
         // Skin color, read from a patch of each cheek: where the pixels are far from it, or much darker, it's hair or
         // frames, not skin.
         let samples = cheekSamples(frame, face: face, unit: unit, pixels: pixels, width: width, height: height)
-        // Light hair has skin's own color: what tells a fringe from the forehead under it is its strands. Only above the
-        // brows, where a fringe hangs: below them the nose's edge, a lash line or a laugh line is as fine as a strand.
-        let strands = strandTexture(pixels: pixels, frame: frame, width: width, height: height)
-        let browLevel = Float(frame.eyesMiddle.x * frame.up.dx + frame.eyesMiddle.y * frame.up.dy + unit * 0.2)
-        let upX = Float(frame.up.dx), upY = Float(frame.up.dy), fade = Float(max(1, unit * 0.15))
-        var gate = MaskPlane(width: width, height: height)
+        var gate = MaskPlane(width: width, height: height), forehead: MaskPlane?
         if let skinTone = samples {
-            pixels.withUnsafeBufferPointer { buffer in
-                for y in 0..<height {
-                    for x in 0..<width where faceShape.data[y * width + x] > 4 {
-                        let c = ycc(buffer.baseAddress! + (y * width + x) * 4)
-                        let colorDistance = hypot(c.cb - skinTone.cb, c.cr - skinTone.cr)
-                        let color = 1 - smooth(colorDistance, 16, 38)
-                        let light = smooth(c.y, skinTone.y * 0.28, skinTone.y * 0.5)
-                        let above = smooth(Float(x) * upX + Float(y) * upY - browLevel, 0, fade)
-                        let smoothness = 1 - above * Float(strands.data[y * width + x]) / 255
-                        gate.data[y * width + x] = UInt8(min(255, max(0, color * light * smoothness * 255)))
-                    }
-                }
-            }
-            gate = gate.blurred(sigma: feather)
+            (gate, forehead) = try skinGate(face: face, frame: frame, faceShape: faceShape, skinTone: skinTone, pixels: pixels, width: width, height: height)
         } else {
             gate.data = [UInt8](repeating: 255, count: gate.data.count)
         }
-        let skin = faceShape.subtracting(notSkin).multiplied(by: gate)
+        var skin = faceShape.subtracting(notSkin).multiplied(by: gate)
+        if let forehead { skin = skin.union(forehead.subtracting(notSkin)) }
 
         // Eyes: the opening, the iris a disk about the pupil, the white what's left that isn't dark or colored.
         // Of an eye that is shut, nothing: there is only its lid.
         var whites = MaskPlane(width: width, height: height), irises = whites, catchlights = whites
-        for (eye, pupil, side) in [(face.leftEye, face.leftPupil, CGFloat(-1)), (face.rightEye, face.rightPupil, CGFloat(1))] where eye.count >= 3 {
+        for (eye, pupil, side) in [(face.leftEye, face.leftPupil, CGFloat(-1)), (face.rightEye, face.rightPupil, CGFloat(1))] where isIn(eye, pupil) {
             let xs = eye.map(\.x), ys = eye.map(\.y)
             let eyeWidth = max(xs.max()! - xs.min()!, ys.max()! - ys.min()!)
             // An eye seen from the side is narrower than its iris is tall for.
@@ -710,14 +724,13 @@ nonisolated enum FaceMasks {
             rim = faceShape.subtracting(inner).multiplied(by: gate)
         }
 
-        let spots = try blemishes(pixels: pixels, skin: skin, face: face, frame: frame, width: width, height: height)
+        let spots = try blemishes(pixels: pixels, skin: skin, within: faceShape.subtracting(notSkin), face: face, frame: frame, width: width, height: height)
 
         // Makeup's places: the lids above the eyes, a line along the upper lashes, a gloss on the lower lip.
         func dotUp(_ p: CGPoint) -> CGFloat { p.x * frame.up.dx + p.y * frame.up.dy }
         func dotAcross(_ p: CGPoint) -> CGFloat { p.x * frame.across.dx + p.y * frame.across.dy }
         var lids = MaskPlane(width: width, height: height), liner = MaskPlane(width: width, height: height)
-        for (eye, center, outer) in [(face.leftEye, frame.leftEyeCenter, CGFloat(-1)), (face.rightEye, frame.rightEyeCenter, CGFloat(1))]
-        where eye.count >= 3 {
+        for (eye, pupil, outer) in [(face.leftEye, face.leftPupil, CGFloat(-1)), (face.rightEye, face.rightPupil, CGFloat(1))] where isIn(eye, pupil) {
             let eyeMiddle = CGPoint(x: eye.map(\.x).reduce(0, +) / CGFloat(eye.count), y: eye.map(\.y).reduce(0, +) / CGFloat(eye.count))
             let breadth = frame.breadth(on: outer)
             let lid = try MaskPlane.ellipse(center: frame.point(eyeMiddle, up: unit * 0.13, across: outer * unit * 0.02 * breadth),
@@ -768,7 +781,7 @@ nonisolated enum FaceMasks {
         // Under each eye: a band along the lower lid a little below the lashes, and a thinner line of shade under that. Both
         // fade toward the eye's corners, where the fullness runs out.
         var aegyo = MaskPlane(width: width, height: height), aegyoShade = MaskPlane(width: width, height: height)
-        for (eye, side) in [(face.leftEye, CGFloat(-1)), (face.rightEye, CGFloat(1))] where eye.count >= 3 {
+        for (eye, pupil, side) in [(face.leftEye, face.leftPupil, CGFloat(-1)), (face.rightEye, face.rightPupil, CGFloat(1))] where isIn(eye, pupil) {
             let lower = lowerLid(eye, frame: frame)
             guard lower.count >= 2 else { continue }
             let middle = CGPoint(x: eye.map(\.x).reduce(0, +) / CGFloat(eye.count), y: eye.map(\.y).reduce(0, +) / CGFloat(eye.count))
@@ -810,166 +823,249 @@ nonisolated enum FaceMasks {
                            aegyo: aegyo, aegyoShade: aegyoShade, boxes: [face.bounds])
     }
 
-    /// Spots on the skin. Each pixel is scored by how far it is darker or redder than the skin round it, in units of that skin's
-    /// own spread (so a smooth cheek and a freckled one need different jumps to count). The pixels over the threshold are
-    /// grouped into spots, and a group is kept only if it looks like a blemish: small, roundish, with skin all round it, and
-    /// not a mole or a freckle, which stay: dark, round and not red, or brown. The mask is each whole spot, out to where the
-    /// skin round it is itself again. Nil when there are none.
-    static func blemishes(pixels: [UInt8], skin: MaskPlane, face: FaceLandmarks, frame: FaceFrame, width: Int, height: Int,
-                          threshold: Float = 4.5) throws -> MaskPlane? {
-        let unit = frame.eyeDistance
-        var light = MaskPlane(width: width, height: height), red = MaskPlane(width: width, height: height)
-        pixels.withUnsafeBufferPointer { buffer in
-            for i in 0..<(width * height) where skin.data[i] > 40 {
-                let c = ycc(buffer.baseAddress! + i * 4)
-                light.data[i] = UInt8(min(255, max(0, c.y)))
-                red.data[i] = UInt8(min(255, max(0, c.cr - 64)))
-            }
-        }
-        // Skin only counts where it is skin: its own average stands in beyond it, so its edge isn't a spot.
-        let sigma = Double(unit) * 0.1
-        let skinBlur = skin.blurred(sigma: sigma)
-        let lightBlur = light.blurred(sigma: sigma), redBlur = red.blurred(sigma: sigma)
-        let count = width * height
-        var dark = [Float](repeating: 0, count: count), flush = [Float](repeating: 0, count: count)
-        var interior: [Int] = []
-        for i in 0..<count where skin.data[i] > 200 && skinBlur.data[i] > 235 {
-            let weight = Float(skinBlur.data[i]) / 255
-            dark[i] = Float(lightBlur.data[i]) / weight - Float(light.data[i])
-            flush[i] = Float(red.data[i]) - Float(redBlur.data[i]) / weight
-            interior.append(i)
-        }
-        guard interior.count > 200 else { return nil }
-        /// The skin's own spread: the median absolute deviation of what's left over, as a standard deviation.
-        func spread(_ values: [Float]) -> Float {
-            let step = max(1, values.count / 6000)
-            let sample = stride(from: 0, to: values.count, by: step).map { values[$0] }.sorted()
-            let middle = sample[sample.count / 2]
-            let deviations = sample.map { abs($0 - middle) }.sorted()
-            return max(1.5, 1.4826 * deviations[deviations.count / 2])
-        }
-        let darkSigma = spread(interior.map { dark[$0] }), flushSigma = spread(interior.map { flush[$0] })
-        var score = [Float](repeating: 0, count: count)
-        for i in interior { score[i] = max(dark[i] / darkSigma, flush[i] / flushSigma) }
+    /// What `blemishes` knows of one spot, on its own smaller copy: its pixels, its middle, half its width, how much redder and
+    /// darker it is than the skin round it, that skin's own values and lightness, how brown it is, and whether it may be a mark a
+    /// pimple left on brown skin.
+    private struct Spot {
+        var pixels: [Int], x: Float, y: Float, radius: Float
+        var red: Float, black: Float, flushRound: Float, darkRound: Float, light: Float
+        var brownness: Float, isMark: Bool
+    }
 
-        func color(_ i: Int) -> SIMD3<Float> { SIMD3(Float(pixels[i * 4]), Float(pixels[i * 4 + 1]), Float(pixels[i * 4 + 2])) }
-        // Spots: the pixels over the threshold, joined to the ones beside them.
-        var label = [Int32](repeating: 0, count: count)
-        var kept = MaskPlane(width: width, height: height), found: [(pixels: [Int], x: ClosedRange<Int>, y: ClosedRange<Int>, isRed: Bool)] = []
-        var next: Int32 = 0
-        let minArea = max(4, Int(Double(unit * unit) * 0.0004)), longest = Double(unit) * 0.16
-        var queue: [Int] = []
-        for start in interior where score[start] > threshold && label[start] == 0 {
-            next += 1
-            label[start] = next
-            queue.removeAll(keepingCapacity: true)
-            queue.append(start)
-            var head = 0
-            var minX = width, maxX = 0, minY = height, maxY = 0, peak: Float = 0, darkPeak: Float = 0, flushPeak: Float = 0
-            while head < queue.count {
-                let i = queue[head]; head += 1
-                let x = i % width, y = i / width
-                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
-                peak = max(peak, score[i]); darkPeak = max(darkPeak, dark[i] / darkSigma); flushPeak = max(flushPeak, flush[i] / flushSigma)
-                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    let nx = x + dx, ny = y + dy
-                    guard nx >= 0, ny >= 0, nx < width, ny < height else { continue }
-                    let j = ny * width + nx
-                    if label[j] == 0, score[j] > threshold { label[j] = next; queue.append(j) }
+    /// Spots on the skin: pimples and the red marks they leave. Blood takes green out of the light and leaves the red, so how
+    /// much more green than red is gone tells a spot from the shade of a pore, a hair or a fold. It is read in bands as wide as a
+    /// spot is, three of them from a small spot to a large one, each against that band's own spread in the skin about the place,
+    /// so that a smooth cheek and a blotchy one need different jumps to count. What stands out there is kept if it looks like a
+    /// spot: roundish, with skin all round it and no line, fold or shadow going on past it, and clearly redder than the hairs and
+    /// pores there go up and down. Moles and freckles stay. The mask is each whole spot, out to where the skin round it is itself
+    /// again. Nil when there are none. `within` is where skin can be at all: the face's outline without the eyes, brows and lips.
+    static func blemishes(pixels: [UInt8], skin: MaskPlane, within: MaskPlane, face: FaceLandmarks, frame: FaceFrame, width: Int, height: Int) throws -> MaskPlane? {
+        // Everything is sized by what lies between the eyes of a face seen from the front. That is worked out from the width of the
+        // face, as a turned one has its eyes closer together and its spots no smaller.
+        let size = face.bounds.width * 0.36
+        // The reddest spots are so far from the skin's color that they are gaps in its mask: those are filled in.
+        let skin = skin.closed(by: Int(size * 0.09)).multiplied(by: within)
+        // On a copy with some 200 pixels between the eyes at the most: the smallest spot is still two or three across.
+        let shrink = max(1, Int((size / 210).rounded()))
+        guard let box = box(of: skin, over: 40, margin: shrink) else { return nil }
+        let w = (box.x1 - box.x0) / shrink, h = (box.y1 - box.y0) / shrink, count = w * h, unit = Double(size) / Double(shrink)
+        guard w > 8, h > 8 else { return nil }
+        var color = [SIMD3<Float>](repeating: .zero, count: count), isSkin = [Float](repeating: 0, count: count), flush = isSkin, dark = isSkin
+        pixels.withUnsafeBufferPointer { buffer in
+            let share = Float(shrink * shrink)
+            for y in 0..<h {
+                for x in 0..<w {
+                    var sum = SIMD3<Float>.zero, cover = 0
+                    for v in 0..<shrink {
+                        for u in 0..<shrink {
+                            let i = (box.y0 + y * shrink + v) * width + box.x0 + x * shrink + u
+                            sum += SIMD3(Float(buffer[i * 4]), Float(buffer[i * 4 + 1]), Float(buffer[i * 4 + 2]))
+                            cover += Int(skin.data[i])
+                        }
+                    }
+                    let i = y * w + x, c = sum / share
+                    color[i] = c
+                    guard Float(cover) > share * 100 else { continue }
+                    isSkin[i] = Float(cover) / share / 255
+                    // In hundredths, so the same in the light as in the shade: how much more green than red is gone, and how much
+                    // of all light.
+                    flush[i] = 100 * log((c.x + 8) / (c.y + 8))
+                    dark[i] = -100 * log(0.299 * c.x + 0.587 * c.y + 0.114 * c.z + 8)
                 }
             }
-            let w = Double(maxX - minX + 1), h = Double(maxY - minY + 1)
-            let fill = Double(queue.count) / (w * h)
-            // Too small to be real, too big or too long (a crease, a hair, a shadow), or too ragged.
-            guard queue.count >= minArea, max(w, h) <= longest, max(w, h) / min(w, h) <= 3.2, fill >= 0.35 else { continue }
-            // A mole: dark, round, solid, strongly so and not red. It stays.
-            if darkPeak > threshold * 1.8, flushPeak < threshold * 0.6, fill >= 0.6, max(w, h) / min(w, h) <= 1.6 { continue }
-            // Skin all round it, and none of the ring is itself a spot's edge: a patch beside a nostril or a lip corner fails.
-            let reach = max(2, Int((max(w, h) * 0.8).rounded()))
-            var ringSkin = 0, ringTotal = 0, ringHigh = 0, about = SIMD3<Float>.zero, aboutCount: Float = 0
-            for y in max(0, minY - reach)...min(height - 1, maxY + reach) {
-                for x in max(0, minX - reach)...min(width - 1, maxX + reach) {
-                    let i = y * width + x
-                    if label[i] == next { continue }
-                    let nearX = x < minX ? minX - x : (x > maxX ? x - maxX : 0), nearY = y < minY ? minY - y : (y > maxY ? y - maxY : 0)
-                    guard nearX <= reach, nearY <= reach, nearX != 0 || nearY != 0 else { continue }
-                    ringTotal += 1
-                    if skin.data[i] > 200 { ringSkin += 1 }
-                    if score[i] > threshold * 0.7 { ringHigh += 1 }
-                    else if skin.data[i] > 200, score[i] < 1.5 { about += color(i); aboutCount += 1 }
-                }
+        }
+        func blur(_ values: [Float], _ sigma: Double) -> [Float] { blurredFloat(values, width: w, height: h, sigma: sigma) }
+        // What sets each off from the skin about it. Only skin counts there and there is nothing beyond it, so its edge is no spot.
+        let about = blur(isSkin, unit * 0.12), wide = blur(isSkin, unit * 0.2), close = blur(isSkin, unit * 0.05)
+        func setOff(_ values: [Float]) -> [Float] {
+            let mean = blur(zip(values, isSkin).map { $0 * $1 }, unit * 0.12)
+            return (0..<count).map { isSkin[$0] > 0 ? (values[$0] - mean[$0] / max(0.02, about[$0])) * isSkin[$0] : 0 }
+        }
+        flush = setOff(flush); dark = setOff(dark)
+        // The bands, and in how many times its own spread each place stands out in the one it stands out most in.
+        let blurs = [0.0065, 0.013, 0.026, 0.052].map { blur(flush, $0 * unit) }
+        var bands: [[Float]] = [], score = [Float](repeating: 0, count: count), best = [Int](repeating: 0, count: count)
+        for k in 0..<3 {
+            var band = blurs[k], sum: Float = 0, covered: Float = 0
+            for i in 0..<count {
+                if k < 2 { band[i] -= blurs[k + 2][i] }
+                if isSkin[i] > 0.8 { sum += abs(band[i]); covered += 1 }
             }
-            guard ringTotal > 0, Double(ringSkin) / Double(ringTotal) >= 0.85, Double(ringHigh) / Double(ringTotal) < 0.25 else { continue }
-            if aboutCount > 0, isBrown(queue.reduce(SIMD3<Float>.zero) { $0 + color($1) } / Float(queue.count), on: about / aboutCount) { continue }
-            for i in queue { kept.data[i] = 255 }
-            found.append((queue, minX...maxX, minY...maxY, flushPeak > darkPeak))
+            guard covered > 200 else { return nil }
+            // The spots themselves count for little in it.
+            let usual = sum / covered, spread = blur((0..<count).map { min(abs(band[$0]), usual * 3) * isSkin[$0] }, unit * 0.2)
+            for i in 0..<count where isSkin[i] > 0.8 && band[i] > 1.5 {
+                let value = band[i] / max(1.25 * spread[i] / max(0.02, wide[i]), usual * 0.6, 0.5)
+                if value > score[i] { score[i] = value; best[i] = k }
+            }
+            bands.append(band)
         }
-        // Not the nostrils and their shadow, nor the edge of the nose beside them.
-        if let tip = noseBase(face, frame) {
-            var nostrils = try MaskPlane.ellipse(center: tip, radiusX: unit * 0.3 * frame.breadth, radiusY: unit * 0.22, angle: frame.tilt, width: width, height: height)
-            // The points of the nose go round it; all but the ones up its bridge.
-            let bridge = face.nose.map { $0.x * frame.up.dx + $0.y * frame.up.dy }.max() ?? 0
-            let wings = face.nose.filter { $0.x * frame.up.dx + $0.y * frame.up.dy < bridge - unit * 0.15 }
-            if wings.count >= 2 { nostrils = nostrils.union(try browShape(wings, lineWidth: unit * 0.22, edge: unit * 0.22, width: width, height: height)) }
-            found.removeAll { spot in
-                let isThere = nostrils.data[(spot.y.lowerBound + spot.y.upperBound) / 2 * width + (spot.x.lowerBound + spot.x.upperBound) / 2] > 0
-                if isThere { for i in spot.pixels { kept.data[i] = 0 } }
-                return isThere
+        // How much hairs, stubble and pores go up and down about each place, and over the whole face.
+        let smoothDark = blur(dark, unit * 0.013), rough = zip(blur((0..<count).map { abs(dark[$0] - smoothDark[$0]) * isSkin[$0] }, unit * 0.05), close).map { $0 / max(0.02, $1) }
+        let usualRough = median(of: stride(from: 0, to: count, by: 7).filter { isSkin[$0] > 0.8 }.map { rough[$0] })
+        let apart = try redByItself(face, frame, width: width, height: height)
+
+        var seeds: [Int] = []
+        for y in 1..<(h - 1) {
+            for x in 1..<(w - 1) where score[y * w + x] > 2.6 && apart.data[(box.y0 + y * shrink) * width + box.x0 + x * shrink] == 0 {
+                let i = y * w + x
+                if [i - 1, i + 1, i - w, i + w, i - w - 1, i - w + 1, i + w - 1, i + w + 1].allSatisfy({ score[$0] <= score[i] }) { seeds.append(i) }
             }
         }
-        guard !found.isEmpty else { return nil }
-        // Each out to its foot, against the skin's lightness and redness without the spots in them.
-        let plainLight = light, plainRed = red
-        let clean = skin.subtracting(kept.blurred(sigma: Double(unit) * 0.02).scaled(by: 4))
-        for i in 0..<count where clean.data[i] < 255 {
-            light.data[i] = UInt8(Int(light.data[i]) * Int(clean.data[i]) / 255)
-            red.data[i] = UInt8(Int(red.data[i]) * Int(clean.data[i]) / 255)
-        }
-        let cleanBlur = clean.blurred(sigma: sigma), cleanLight = light.blurred(sigma: sigma), cleanRed = red.blurred(sigma: sigma)
-        let fineLight = plainLight.blurred(sigma: max(0.8, Double(unit) * 0.012)), fineRed = plainRed.blurred(sigma: max(0.8, Double(unit) * 0.012))
-        let leastDark = max(1.5, darkSigma * 0.5), leastFlush = max(1.5, flushSigma * 0.5)
-        for spot in found {
-            let reach = max(2, Int(Double(max(spot.x.count, spot.y.count)) * 0.45 + Double(unit) * 0.012))
-            let columns = max(0, spot.x.lowerBound - reach)...min(width - 1, spot.x.upperBound + reach)
-            let rows = max(0, spot.y.lowerBound - reach)...min(height - 1, spot.y.upperBound + reach)
-            queue = spot.pixels
-            var head = 0, atEdge = 0
-            while head < queue.count {
-                let x = queue[head] % width, y = queue[head] / width
+        var owner = [Int32](repeating: 0, count: count), last: Int32 = 0
+
+        /// The spot whose reddest point is `seed`, or nil if what is there doesn't look like one.
+        func spot(at seed: Int) -> Spot? {
+            // As far as it is half as red as in its middle.
+            let sx = seed % w, sy = seed / w, band = bands[best[seed]], farthest = Float(unit * 0.13)
+            var pixels = [seed], head = 0
+            last += 1
+            owner[seed] = last
+            while head < pixels.count {
+                let i = pixels[head], x = i % w, y = i / w
                 head += 1
-                if x == columns.lowerBound || x == columns.upperBound || y == rows.lowerBound || y == rows.upperBound { atEdge += 1 }
-                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] where columns.contains(x + dx) && rows.contains(y + dy) {
-                    let j = (y + dy) * width + x + dx
-                    guard kept.data[j] == 0, skin.data[j] > 120, cleanBlur.data[j] > 60 else { continue }
-                    let weight = Float(cleanBlur.data[j]) / 255
-                    guard Float(cleanLight.data[j]) / weight - Float(fineLight.data[j]) > leastDark
-                            || Float(fineRed.data[j]) - Float(cleanRed.data[j]) / weight > leastFlush else { continue }
-                    kept.data[j] = 255
-                    queue.append(j)
+                if hypot(Float(x - sx), Float(y - sy)) > farthest || x == 0 || y == 0 || x == w - 1 || y == h - 1 { return nil }
+                for j in [i - 1, i + 1, i - w, i + w] where owner[j] != last && band[j] > band[seed] * 0.5 && isSkin[j] > 0.5 { owner[j] = last; pixels.append(j) }
+            }
+            // About as wide as it is long.
+            let n = Float(pixels.count), radius = (n / .pi).squareRoot()
+            let mx = pixels.reduce(Float(0)) { $0 + Float($1 % w) } / n, my = pixels.reduce(Float(0)) { $0 + Float($1 / w) } / n
+            var xx: Float = 0, yy: Float = 0, xy: Float = 0, tone = SIMD3<Float>.zero, flushIn: Float = 0, darkIn: Float = 0
+            for i in pixels {
+                let dx = Float(i % w) - mx, dy = Float(i / w) - my
+                xx += dx * dx; yy += dy * dy; xy += dx * dy
+                tone += color[i]; flushIn += flush[i]; darkIn += dark[i]
+            }
+            let half = (xx + yy) / 2 / n + 1.0 / 12, off = ((xx - yy) * (xx - yy) / 4 + xy * xy).squareRoot() / n
+            let long = 2 * (half + off).squareRoot(), short = 2 * max(0.08, half - off).squareRoot()
+            guard long < short * 1.9, radius * 2 > Float(unit) * 0.0085 else { return nil }
+            // The skin round it, in twelve directions, all of which must be there.
+            let from = max(radius * 1.7, long * 1.25) + 0.7, to = from + max(radius * 0.9, Float(unit) * 0.012) + 0.7, reach = Int(to) + 1
+            var flushes = [Float](repeating: 0, count: 12), darks = flushes, counts = flushes, toneRound = SIMD3<Float>.zero, all: Float = 0
+            for y in (Int(my) - reach)...(Int(my) + reach) {
+                for x in (Int(mx) - reach)...(Int(mx) + reach) {
+                    let dx = Float(x) - mx, dy = Float(y) - my, far = (dx * dx + dy * dy).squareRoot()
+                    guard far >= from, far <= to else { continue }
+                    all += 1
+                    guard x >= 0, y >= 0, x < w, y < h, isSkin[y * w + x] > 0.7 else { continue }
+                    let i = y * w + x, turn = min(11, max(0, Int((atan2(dy, dx) / .pi + 1) * 6)))
+                    flushes[turn] += flush[i]; darks[turn] += dark[i]; toneRound += color[i]; counts[turn] += 1
                 }
             }
-            // One that goes on past any spot's foot is a part of something larger: in a flush it is still a spot of its own, a
-            // little wider than its middle, but a dark one is the shadow of a hair or a fold.
-            guard atEdge * 8 > columns.count + rows.count else { continue }
-            let near = reach / 2
-            for i in queue {
-                let x = i % width, y = i / width
-                let isNear = x >= spot.x.lowerBound - near && x <= spot.x.upperBound + near && y >= spot.y.lowerBound - near && y <= spot.y.upperBound + near
-                if !spot.isRed || !isNear { kept.data[i] = 0 }
+            let covered = counts.reduce(0, +)
+            guard covered > all * 0.85, !counts.contains(0) else { return nil }
+            for t in 0..<12 { flushes[t] /= counts[t]; darks[t] /= counts[t] }
+            tone /= n; toneRound /= covered
+            let flushRound = flushes.sorted()[5], darkRound = darks.sorted()[5], red = flushIn / n - flushRound, black = darkIn / n - darkRound
+            // Redder than all of it, and no glint.
+            guard red > 3, black > -red * 0.7, flushes.count(where: { $0 > flushRound + red * 0.55 }) <= 2 else { return nil }
+            // A line or a hair goes on past it, and beside a fold or a shadow one side is as dark as it is; but not by the light
+            // that falls away evenly over a cheek.
+            let angles = (0..<12).map { (Float($0) + 0.5) / 6 * .pi }
+            let slopeX = zip(darks, angles).reduce(Float(0)) { $0 + $1.0 * cos($1.1) } / 6, slopeY = zip(darks, angles).reduce(Float(0)) { $0 + $1.0 * sin($1.1) } / 6
+            let level = zip(darks, angles).map { $0 - slopeX * cos($1) - slopeY * sin($1) }
+            guard level.count(where: { $0 > darkRound + max(black * 0.7, 9) }) <= 2 else { return nil }
+            // Nor in the bend of a fold, where the skin round it goes up and down in light and in redness by as much as the spot does.
+            // Large ones are wider than most folds' bends are, and by themselves on skin less even.
+            let uneven = level.max()! - level.min()!, both = uneven * (flushes.max()! - flushes.min()!) / (max(1, black) * red)
+            guard uneven < 8 || both < (radius > Float(unit) * 0.021 ? 2 : 0.9) else { return nil }
+            // Nothing on the skin itself is as red as paint: a bindi, a smear of lipstick.
+            guard tone.y > toneRound.y * 0.45, var (brown, blue) = brownness(tone, on: toneRound), blue > 0.55 else { return nil }
+            // A mark takes no more of the blue out of the light than of the green, where moles and freckles do, and is wider than most of
+            // those are.
+            var isMark = blue < 1.07 && radius > Float(unit) * 0.0135 && toneRound.x > toneRound.y * 1.28
+            // A mole in the middle of a red spot is one all the same: a point much darker than what pores and hairs make there.
+            let core = pixels.sorted { dark[$0] > dark[$1] }.prefix(max(2, pixels.count / 12))
+            let coreTone = core.reduce(SIMD3<Float>.zero) { $0 + color[$1] } / Float(core.count)
+            if let middle = brownness(coreTone, on: toneRound), middle.brown >= 1.3, 100 * log(toneRound.y / max(1, coreTone.y)) > max(30, rough[seed] * 15) {
+                brown = middle.brown
+                isMark = false
             }
+            return Spot(pixels: pixels, x: mx, y: my, radius: radius, red: red, black: black, flushRound: flushRound, darkRound: darkRound,
+                        light: 0.299 * toneRound.x + 0.587 * toneRound.y + 0.114 * toneRound.z, brownness: brown, isMark: isMark)
+        }
+
+        var found: [Spot] = [], brown: [Spot] = [], known: Set<Int32> = [], clearlyBrown = 0
+        for seed in seeds.sorted(by: { score[$0] > score[$1] }) where !known.contains(owner[seed]) {
+            guard let one = spot(at: seed) else { continue }
+            if one.brownness >= (one.isMark ? 1.25 : 1) {
+                brown.append(one)
+                if one.red > rough[seed] * 3, one.brownness >= 1.3 { clearlyBrown += 1 }
+            } else {
+                // Clear enough: more so in the dark, where the grain has more color, and most of all among hairs, where a wrong
+                // one leaves a hole in a beard. A mark is darker than it is red, and that counts for it too.
+                let clear = one.red + (one.isMark ? 0.4 * max(0, one.black - one.red) : 0)
+                guard clear > 6 * (1 + 20 / max(1, one.light)), clear * score[seed] > 34,
+                      clear > rough[seed] * (rough[seed] > usualRough * 1.8 ? 3.5 : 1.8) else { continue }
+                found.append(one)
+            }
+            known.insert(last)
+        }
+        // On a freckled face the reddish ones among them are freckles too.
+        if clearlyBrown >= 10, clearlyBrown > found.count * 2 { found.removeAll { $0.brownness >= 0.7 } }
+        guard !found.isEmpty else { return nil }
+
+        // Each out to its foot, where it is hardly redder or darker than the skin round it; never over a mole or a freckle.
+        var kept = MaskPlane(width: w, height: h), spared = kept
+        for one in brown { for i in one.pixels { spared.data[i] = 255 } }
+        for one in found {
+            last += 1
+            let edge = one.radius * 2 + Float(unit) * 0.006 + 0.5
+            var pixels = one.pixels, head = 0
+            for i in pixels { kept.data[i] = 255; owner[i] = last }
+            while head < pixels.count {
+                let i = pixels[head], x = i % w, y = i / w
+                head += 1
+                guard x > 0, y > 0, x < w - 1, y < h - 1 else { continue }
+                for j in [i - 1, i + 1, i - w, i + w] where owner[j] != last && isSkin[j] > 0.5 && spared.data[j] == 0 {
+                    guard hypot(Float(j % w) - one.x, Float(j / w) - one.y) < edge,
+                          blurs[0][j] - one.flushRound > one.red * (smoothDark[j] - one.darkRound > max(one.black * 0.35, 4) ? 0.1 : 0.25) else { continue }
+                    owner[j] = last; kept.data[j] = 255
+                    pixels.append(j)
+                }
+            }
+        }
+        func whole(_ plane: MaskPlane) -> MaskPlane {
+            var out = MaskPlane(width: width, height: height)
+            for y in 0..<(h * shrink) { for x in 0..<(w * shrink) { out.data[(box.y0 + y) * width + box.x0 + x] = plane.data[y / shrink * w + x / shrink] } }
+            return out
         }
         // A little wider than the spot, so that nothing of its edge shows.
-        let spots = kept.blurred(sigma: max(1, Double(unit) * 0.012)).scaled(by: 3).multiplied(by: skin.scaled(by: 1.27))
+        var spots = whole(kept).grown(by: max(1, Int(size * 0.003))).blurred(sigma: max(1, Double(size) * 0.01)).scaled(by: 3).multiplied(by: skin.scaled(by: 1.27))
+        if !brown.isEmpty { spots = spots.subtracting(whole(spared).blurred(sigma: max(1, Double(size) * 0.008)).scaled(by: 2)) }
         return spots.isEmpty ? nil : spots
     }
 
-    /// Whether a spot is darker than the `skin` round it as a freckle or a mole is, and not a blemish. Blood takes green and blue out
-    /// of the light alike and leaves the red; the brown of the skin takes a good part of the red as well, and of the blue more than
-    /// of the green. The blue tells where the red is at its limit; without color nothing does.
-    static func isBrown(_ spot: SIMD3<Float>, on skin: SIMD3<Float>) -> Bool {
-        guard skin.x - skin.y > 6, spot.min() > 0 else { return false }
-        let red = log(skin.x / spot.x), green = log(skin.y / spot.y), blue = log(skin.z / spot.z)
-        return green > 0.02 && (skin.x < 251 ? red > green * 0.5 : blue > green * 1.2)
+    /// Where a face is red or dark by itself and no spot is looked for: the nostrils with their shadow and the edge of the nose
+    /// beside them, and the lids with the folds under them.
+    private static func redByItself(_ face: FaceLandmarks, _ frame: FaceFrame, width: Int, height: Int) throws -> MaskPlane {
+        let unit = frame.eyeDistance
+        var plane = MaskPlane(width: width, height: height)
+        if let tip = noseBase(face, frame) {
+            plane = try MaskPlane.ellipse(center: tip, radiusX: unit * 0.3 * frame.breadth, radiusY: unit * 0.22, angle: frame.tilt, width: width, height: height)
+            // The points of the nose go round it; all but the ones up its bridge.
+            let bridge = face.nose.map { $0.x * frame.up.dx + $0.y * frame.up.dy }.max() ?? 0
+            let wings = face.nose.filter { $0.x * frame.up.dx + $0.y * frame.up.dy < bridge - unit * 0.15 }
+            if wings.count >= 2 { plane = plane.union(try browShape(wings, lineWidth: unit * 0.22, edge: unit * 0.22, width: width, height: height)) }
+        }
+        for eye in [face.leftEye, face.rightEye] where eye.count >= 3 {
+            plane = plane.union(try .polygon(grown(eye, by: unit * 0.2), width: width, height: height))
+        }
+        return plane
+    }
+
+    /// Whether a spot is darker than the `skin` round it as a freckle or a mole is, and not a blemish.
+    static func isBrown(_ spot: SIMD3<Float>, on skin: SIMD3<Float>) -> Bool { (brownness(spot, on: skin)?.brown ?? 0) >= 1 }
+
+    /// How far the color of a spot on `skin` goes from blood's (0) to the skin's own brown (1 and over). Blood takes green and
+    /// blue out of the light alike and leaves most of the red; the brown of the skin takes a good part of the red as well, and of
+    /// the blue more than of the green. The blue alone tells where the red is at its limit. With it, how much blue is gone for
+    /// each part of green. Nil without color, which alone tells the two apart.
+    private static func brownness(_ spot: SIMD3<Float>, on skin: SIMD3<Float>) -> (brown: Float, blue: Float)? {
+        let green = log((skin.y + 3) / (spot.y + 3))
+        guard skin.x - skin.y > 6, green > 0.02 else { return nil }
+        let red = log((skin.x + 3) / (spot.x + 3)) / green, blue = log((skin.z + 3) / (spot.z + 3)) / green
+        return (max((red + 0.5 * (blue - 1)) / 0.48, (blue - 1) / (0.65 * max(0.2, 1 - red))), blue)
     }
 
     /// `values` blurred by about `sigma` pixels (three box passes), for second differences that mustn't read the grain.
@@ -1525,13 +1621,13 @@ nonisolated enum FaceMasks {
         return [first] + between + [last]
     }
 
-    /// The face's skin tone, the middle of the pixels on both cheeks; nil when they can't be read.
-    private static func cheekSamples(_ frame: FaceFrame, face: FaceLandmarks, unit: CGFloat, pixels: [UInt8], width: Int, height: Int)
+    /// The face's skin tone, the middle of the pixels on both cheeks, or on the one on `side`; nil when they can't be read.
+    private static func cheekSamples(_ frame: FaceFrame, face: FaceLandmarks, unit: CGFloat, pixels: [UInt8], width: Int, height: Int, side only: CGFloat? = nil)
         -> (y: Float, cb: Float, cr: Float)? {
         var ys: [Float] = [], cbs: [Float] = [], crs: [Float] = []
         let radius = max(2, unit * 0.1)
         pixels.withUnsafeBufferPointer { buffer in
-            for (center, side) in [(frame.leftEyeCenter, CGFloat(-1)), (frame.rightEyeCenter, CGFloat(1))] where frame.breadth(on: side) > 0.6 {
+            for (center, side) in [(frame.leftEyeCenter, CGFloat(-1)), (frame.rightEyeCenter, CGFloat(1))] where frame.breadth(on: side) > 0.6 && side == only ?? side {
                 let at = frame.point(center, up: -unit * 0.62, across: side * unit * 0.05)
                 for dy in stride(from: -radius, through: radius, by: max(1, radius / 4)) {
                     for dx in stride(from: -radius, through: radius, by: max(1, radius / 4)) {
@@ -1545,5 +1641,516 @@ nonisolated enum FaceMasks {
         }
         guard ys.count >= 8 else { return nil }
         return (median(of: ys), median(of: cbs), median(of: crs))
+    }
+
+    /// A face as its skin is told by: no finer than that takes, some eighty to a hundred and sixty pixels from eye to eye, so a face
+    /// that fills the picture costs no more than one in a group and reads the same. Rows top-down.
+    private struct FaceCopy {
+        let frame: FaceFrame
+        /// Where it lies in the picture, and how many of the picture's pixels each way go into one of its own.
+        let x0: Int, y0: Int, step: Int
+        let width: Int, height: Int
+        /// The distance between the eyes in its pixels.
+        let unit: Double
+        /// Lightness, and blue and red differences from gray; and those two softened, as a color is told by more than one pixel.
+        var luma: [Float], cb: [Float], cr: [Float], softCb: [Float] = [], softCr: [Float] = []
+        /// The face's outline, 0…1.
+        var shape: [Float]
+        /// Each pixel's place from the middle of the eyes, in eye distances.
+        var up: [Float], across: [Float]
+
+        init?(_ frame: FaceFrame, faceShape: MaskPlane, pixels: [UInt8], columns: Range<Int>, rows: Range<Int>) {
+            let step = max(1, Int(frame.eyeDistance / 80)), w = columns.count / step, h = rows.count / step
+            guard w > 8, h > 8 else { return nil }
+            (self.frame, self.step, x0, y0, width, height) = (frame, step, columns.lowerBound, rows.lowerBound, w, h)
+            unit = Double(frame.eyeDistance) / Double(step)
+            luma = [Float](repeating: 0, count: w * h)
+            (cb, cr, shape, up, across) = (luma, luma, luma, luma, luma)
+            let share = 1 / Float(step * step), size = Float(frame.eyeDistance)
+            let upX = Float(frame.up.dx) / size, upY = Float(frame.up.dy) / size, acrossX = Float(frame.across.dx) / size, acrossY = Float(frame.across.dy) / size
+            var sums = [Int32](repeating: 0, count: w * 4)
+            for y in 0..<h {
+                for i in sums.indices { sums[i] = 0 }
+                pixels.withUnsafeBufferPointer { pixels in
+                    faceShape.data.withUnsafeBufferPointer { covered in
+                        for row in 0..<step {
+                            var at = (y0 + y * step + row) * faceShape.width + x0
+                            for x in 0..<w {
+                                for _ in 0..<step {
+                                    for channel in 0..<3 { sums[x * 4 + channel] += Int32(pixels[at * 4 + channel]) }
+                                    sums[x * 4 + 3] += Int32(covered[at])
+                                    at += 1
+                                }
+                            }
+                        }
+                    }
+                }
+                let toY = Float(y0 + y * step) + Float(step - 1) / 2 - Float(frame.eyesMiddle.y)
+                for x in 0..<w {
+                    let i = y * w + x, r = Float(sums[x * 4]) * share, g = Float(sums[x * 4 + 1]) * share, b = Float(sums[x * 4 + 2]) * share
+                    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b
+                    cb[i] = -0.168736 * r - 0.331264 * g + 0.5 * b
+                    cr[i] = 0.5 * r - 0.418688 * g - 0.081312 * b
+                    shape[i] = Float(sums[x * 4 + 3]) * share / 255
+                    let toX = Float(x0 + x * step) + Float(step - 1) / 2 - Float(frame.eyesMiddle.x)
+                    up[i] = toX * upX + toY * upY
+                    across[i] = toX * acrossX + toY * acrossY
+                }
+            }
+            (softCb, softCr) = (blurred(cb, 0.025), blurred(cr, 0.025))
+        }
+
+        /// `values` blurred by a share of the distance between the eyes.
+        func blurred(_ values: [Float], _ share: Double) -> [Float] {
+            FaceMasks.blurredFloat(values, width: width, height: height, sigma: unit * share)
+        }
+
+        /// What `draw` paints in the picture's own pixels, 0…1 here.
+        func shape(_ draw: (CGContext) -> Void) throws -> [Float] {
+            try MaskPlane.shape(width: width, height: height) { context in
+                context.scaleBy(x: 1 / CGFloat(step), y: 1 / CGFloat(step))
+                context.translateBy(x: -CGFloat(x0), y: -CGFloat(y0))
+                draw(context)
+            }.data.map { Float($0) / 255 }
+        }
+
+        /// How far up and across from the middle of the eyes a point of the picture is, in eye distances.
+        func place(_ point: CGPoint) -> (up: Float, across: Float) {
+            let dx = point.x - frame.eyesMiddle.x, dy = point.y - frame.eyesMiddle.y
+            return (Float((dx * frame.up.dx + dy * frame.up.dy) / frame.eyeDistance), Float((dx * frame.across.dx + dy * frame.across.dy) / frame.eyeDistance))
+        }
+
+        /// `values` between its pixels, 0 past its edge.
+        @inline(__always) func value(_ values: UnsafeBufferPointer<Float>, _ x: Float, _ y: Float) -> Float {
+            guard x >= 0, y >= 0, x <= Float(width - 1), y <= Float(height - 1) else { return 0 }
+            let left = min(width - 2, Int(x)), top = min(height - 2, Int(y)), i = top * width + left
+            let fx = x - Float(left), fy = y - Float(top)
+            return (values[i] * (1 - fx) + values[i + 1] * fx) * (1 - fy) + (values[i + width] * (1 - fx) + values[i + width + 1] * fx) * fy
+        }
+
+        /// `values`, 0…1, over the whole picture they were read from.
+        func enlarged(_ values: [Float], width fullWidth: Int, height fullHeight: Int) -> MaskPlane {
+            var plane = MaskPlane(width: fullWidth, height: fullHeight)
+            // The pixels past the last whole one of its own, at the picture's edge, take that one's.
+            let columns = x0..<min(fullWidth, x0 + (width + 1) * step), rows = y0..<min(fullHeight, y0 + (height + 1) * step)
+            let places = columns.map { x -> (Int, Float) in
+                let at = min(Float(width - 1), max(0, (Float(x - x0) + 0.5) / Float(step) - 0.5)), left = min(width - 2, Int(at))
+                return (left, at - Float(left))
+            }
+            var line = [Float](repeating: 0, count: width)
+            for y in rows {
+                let at = min(Float(height - 1), max(0, (Float(y - y0) + 0.5) / Float(step) - 0.5)), top = min(height - 2, Int(at)), low = at - Float(top)
+                var most: Float = 0
+                for x in 0..<width {
+                    line[x] = values[top * width + x] * (1 - low) + values[(top + 1) * width + x] * low
+                    most = max(most, line[x])
+                }
+                guard most > 0 else { continue }
+                for (x, place) in zip(columns, places) {
+                    let value = line[place.0] * (1 - place.1) + line[place.0 + 1] * place.1
+                    plane.data[y * fullWidth + x] = UInt8(min(255, max(0, value * 255)))
+                }
+            }
+            return plane
+        }
+    }
+
+    /// What of a face is skin by its own pixels, 0…255 inside `faceShape`: of the color of the cheeks and not much darker than
+    /// they are, with no hair hanging over it and no beard on it. And the forehead above the outline's arc, where it can be told
+    /// from the hair for certain.
+    private static func skinGate(face: FaceLandmarks, frame: FaceFrame, faceShape: MaskPlane, skinTone: (y: Float, cb: Float, cr: Float),
+                                 pixels: [UInt8], width: Int, height: Int) throws -> (gate: MaskPlane, forehead: MaskPlane?) {
+        let unit = frame.eyeDistance
+        guard let covered = faceShape.covered else { return (MaskPlane(width: width, height: height), nil) }
+        // The outline and what is over it, up to the top of the tallest forehead and as wide as the widest.
+        let wide = max(1.3, templeArc(face, frame).map { abs($0.across) + $0.half } ?? 0)
+        let tops = [-wide, wide].map { frame.point(frame.eyesMiddle, up: unit * 1.9, across: unit * $0) }, edge = unit * 0.15 + 2
+        let columns = span(min(CGFloat(covered.columns.lowerBound), tops.map(\.x).min()!) - edge, max(CGFloat(covered.columns.upperBound), tops.map(\.x).max()!) + edge, limit: width)
+        let rows = span(min(CGFloat(covered.rows.lowerBound), tops.map(\.y).min()!) - edge, max(CGFloat(covered.rows.upperBound), tops.map(\.y).max()!) + edge, limit: height)
+        guard let copy = FaceCopy(frame, faceShape: faceShape, pixels: pixels, columns: columns, rows: rows) else { return (faceShape, nil) }
+        let count = copy.luma.count
+        let tone = (y: skinTone.y, cb: skinTone.cb - 128, cr: skinTone.cr - 128)
+        func cheek(_ side: CGFloat) -> (y: Float, cb: Float, cr: Float)? {
+            cheekSamples(frame, face: face, unit: unit, pixels: pixels, width: width, height: height, side: side).map { ($0.y, $0.cb - 128, $0.cr - 128) }
+        }
+        // The eyes and their cheeks from one side of the face to the other: in a picture lying on its side the right one may come first.
+        let sides: [CGFloat] = copy.place(frame.leftEyeCenter).across <= copy.place(frame.rightEyeCenter).across ? [-1, 1] : [1, -1]
+        let eyes = sides.map { (copy.place($0 < 0 ? frame.leftEyeCenter : frame.rightEyeCenter).across, $0) }
+        let left = cheek(sides[0]), right = cheek(sides[1])
+
+        // How rough the surface is: what stands out from a light blur of it. Its root, so that a few hairs count for more
+        // than one hard edge does; and by the light on it, as the same grain shows less in the shade.
+        let soft = softened(copy.luma, width: copy.width, height: copy.height, sigma: copy.unit * 0.006)
+        let near = copy.blurred(copy.luma, 0.025), around = copy.blurred(copy.luma, 0.05)
+        var detail = [Float](repeating: 0, count: count)
+        for i in 0..<count { detail[i] = abs(soft[i] - near[i]).squareRoot() }
+        let grain = copy.blurred(detail, 0.05)
+        var texture = grain
+        for i in 0..<count { texture[i] /= ((around[i] + 30) / 100).squareRoot() }
+        // The skin's own, on the cheeks: most of a cheek is free of beard on nearly everybody, so not its middle but less.
+        var cheeks: [[Float]] = [], plainTexture: [Float] = []
+        for (eye, side) in eyes where frame.breadth(on: side) > 0.6 {
+            var plain: [Float] = []
+            for i in 0..<count where abs(copy.across[i] - eye - Float(side) * 0.05) < 0.22 && abs(copy.up[i] + 0.62) < 0.18 && copy.shape[i] > 0.78 {
+                plain.append(grain[i]); plainTexture.append(texture[i])
+            }
+            cheeks.append(plain)
+        }
+        func calm(_ values: [Float], _ share: Double = 0.3) -> Float? { values.count > 50 ? values.sorted()[Int(Double(values.count) * share)] : nil }
+        let plain = calm(cheeks.flatMap { $0 }), skinTexture = min(1.4, max(0.9, (calm(plainTexture) ?? 1.2) / 1.2))
+        // A picture's noise is as rough all over: what even the calmest of the forehead and the cheeks has is not of hairs.
+        let high = (0..<count).filter { copy.up[$0] > 0.35 && copy.up[$0] < 0.95 && abs(copy.across[$0]) < 0.8 && copy.shape[$0] > 0.78 }.map { grain[$0] }
+        let noise = max(1, ([plain, calm(high, 0.15)].compactMap { $0 }.min() ?? 1) / 1.25)
+        for i in 0..<count { texture[i] /= skinTexture }
+
+        // The light across the face, and the grain of the skin, which shows more in more light: each cheek's own, and between them in
+        // between.
+        let way = copy.across.map { min(1, max(0, ($0 - eyes[0].0) / max(0.01, eyes[1].0 - eyes[0].0))) }
+        let light = way.map { t -> Float in
+            guard let left, let right else { return tone.y }
+            return left.y + (right.y - left.y) * t
+        }
+        let calmest = cheeks.compactMap { calm($0) }
+        let skinGrain = way.map { t in min(1.5, max(0.01, calmest.count == 2 ? calmest[0] + (calmest[1] - calmest[0]) * t : plain ?? 1.2)) }
+        // Well within the outline, 0…1: past it is what stands behind the face.
+        let inside = copy.blurred(copy.shape, 0.05).map { smooth($0, 200 / 255, 250 / 255) }
+        let strands = strandsOverForehead(copy, soft: soft, around: around, texture: texture, light: light)
+        var gate = try likeSkin(copy, face: face, tone: tone, left: left, right: right, eyes: (eyes[0].0, eyes[1].0), inside: inside, around: around, texture: texture)
+        for i in 0..<count { gate[i] *= 1 - strands[i] }
+        if let beard = try beard(copy, face: face, inside: inside, detail: detail, skinGrain: skinGrain, noise: noise, light: light, tone: tone) {
+            for i in 0..<count { gate[i] *= 1 - beard[i] }
+        }
+        for i in 0..<count where copy.shape[i] <= 4 / 255 { gate[i] = 0 }
+        gate = copy.blurred(gate, 0.035)
+        let above = try foreheadAbove(copy, face: face, gate: gate, near: near, texture: texture, strands: strands)
+        return (copy.enlarged(gate, width: width, height: height), above.map { copy.enlarged($0, width: width, height: height) })
+    }
+
+    /// A light blur of any size, some passes over three pixels each: the box blur's steps are too coarse for one of a pixel or two.
+    private static func softened(_ values: [Float], width: Int, height: Int, sigma: Double) -> [Float] {
+        let passes = max(1, Int((sigma * sigma / 0.6).rounded(.up))), side = Float(sigma * sigma / Double(2 * passes))
+        guard side > 0.01, width > 2, height > 2 else { return values }
+        var current = values, scratch = values
+        for _ in 0..<passes {
+            for y in 0..<height {
+                for x in 0..<width {
+                    let i = y * width + x
+                    scratch[i] = current[i] + side * (current[x > 0 ? i - 1 : i] + current[x < width - 1 ? i + 1 : i] - 2 * current[i])
+                }
+            }
+            for y in 0..<height {
+                let before = y > 0 ? -width : 0, after = y < height - 1 ? width : 0
+                for i in (y * width)..<((y + 1) * width) { current[i] = scratch[i] + side * (scratch[i + before] + scratch[i + after] - 2 * scratch[i]) }
+            }
+        }
+        return current
+    }
+
+    /// Hair over the forehead, 0…1. Light hair has skin's own color: what tells a fringe from the forehead under it is its
+    /// strands. Only above the brows, where a fringe hangs: below them the nose's edge, a lash line or a laugh line is as fine
+    /// as a strand. A forehead can be as rough as hair, lined or in hard light from the side: hair is darker than the skin, or
+    /// its strands all run one way, and not across the forehead as its lines do. Those of soft light hair are hardly rougher than
+    /// skin, and are told by hanging down.
+    private static func strandsOverForehead(_ copy: FaceCopy, soft: [Float], around: [Float], texture: [Float], light: [Float]) -> [Float] {
+        let w = copy.width, h = copy.height, upX = Float(copy.frame.up.dx), upY = Float(copy.frame.up.dy)
+        var result = [Float](repeating: 0, count: w * h)
+        let rough = (0..<(w * h)).filter { copy.up[$0] > 0.2 && copy.up[$0] < 1.9 && texture[$0] > 1.15 }
+        guard !rough.isEmpty else { return result }
+        // Without the shading of the forehead, which runs one way as well.
+        var alongUp = result, alongAcross = result, both = result, fine = soft
+        for i in fine.indices { fine[i] -= around[i] }
+        for y in 1..<(h - 1) {
+            for i in (y * w + 1)..<(y * w + w - 1) where copy.up[i] > 0 {
+                let dx = (fine[i + 1] - fine[i - 1]) / 2, dy = (fine[i + w] - fine[i - w]) / 2
+                let rise = dx * upX + dy * upY, side = dx * Float(copy.frame.across.dx) + dy * Float(copy.frame.across.dy)
+                alongUp[i] = rise * rise; alongAcross[i] = side * side; both[i] = rise * side
+            }
+        }
+        (alongUp, alongAcross, both) = (copy.blurred(alongUp, 0.05), copy.blurred(alongAcross, 0.05), copy.blurred(both, 0.05))
+        for i in rough {
+            let all = alongUp[i] + alongAcross[i] + 0.05, difference = alongAcross[i] - alongUp[i]
+            let oneWay = (difference * difference + 4 * both[i] * both[i]).squareRoot() / all, lines = -difference / all
+            let dark = smooth(log(max(8, light[i]) / max(8, around[i])), 0.15, 0.4)
+            let strands = smooth(oneWay, 0.45, 0.7)
+            let hair = max(smooth(texture[i], 1.5, 2.3) * max(dark, strands * (1 - smooth(lines, 0.35, 0.7))),
+                           smooth(texture[i], 1.15, 1.7) * strands * (1 - smooth(lines, -0.1, 0.4)))
+            result[i] = smooth(copy.up[i] - 0.2, 0, 0.15) * hair
+        }
+        return result
+    }
+
+    /// Where the pixels are of the skin's color and in enough light, 0…1. Two things change skin's color and leave it skin: a
+    /// shine lays the light's own white over it, and shade takes light and color from it. Shade is only looked for on a face
+    /// lit from one side, one cheek darker than the other and of the same hue.
+    private static func likeSkin(_ copy: FaceCopy, face: FaceLandmarks, tone: (y: Float, cb: Float, cr: Float), left: (y: Float, cb: Float, cr: Float)?,
+                                 right: (y: Float, cb: Float, cr: Float)?, eyes: (left: Float, right: Float), inside: [Float],
+                                 around: [Float], texture: [Float]) throws -> [Float] {
+        let count = copy.luma.count
+        func hue(_ cb: Float, _ cr: Float) -> Float { atan2(cr, -cb) * 180 / .pi }
+        func apart(_ a: Float, _ b: Float) -> Float { min(abs(a - b), 360 - abs(a - b)) }
+        func strength(_ y: Float, _ cb: Float, _ cr: Float) -> Float { hypot(cb, cr) / max(8, y) }
+        var tone = tone, shade: Float = 0, dark = tone, darkLeft = false
+        if let left, let right, eyes.right > eyes.left {
+            darkLeft = left.y < right.y
+            dark = darkLeft ? left : right
+            let lit = darkLeft ? right : left
+            // The darker cheek has to be skin too, not hair over it or a phone before it.
+            let sameColor = 1 - smooth(hypot(dark.cb / max(8, dark.y) - lit.cb / max(8, lit.y), dark.cr / max(8, dark.y) - lit.cr / max(8, lit.y)), 0.05, 0.1)
+            let sameHue = (1 - smooth(apart(hue(dark.cb, dark.cr), hue(lit.cb, lit.cr)), 10, 18))
+                * smooth(strength(dark.y, dark.cb, dark.cr) / max(0.01, strength(lit.y, lit.cb, lit.cr)), 0.6, 0.9)
+            shade = smooth(1 - dark.y / max(1, lit.y), 0.1, 0.3) * max(sameColor, sameHue)
+            // The middle of both is either's by chance then: it is the lit one's.
+            tone = (tone.y + (lit.y - tone.y) * shade, tone.cb + (lit.cb - tone.cb) * shade, tone.cr + (lit.cr - tone.cr) * shade)
+        }
+        var nostrils: [Float] = []
+        let toneHue = hue(tone.cb, tone.cr), toneStrength = strength(tone.y, tone.cb, tone.cr)
+        if shade > 0 {
+            // The nostrils are dark as well, and no skin.
+            nostrils = copy.blurred(try copy.shape { fill(face.nose, grownBy: copy.frame.eyeDistance * 0.06, in: $0) }, 0.03)
+        }
+        var result = [Float](repeating: 0, count: count), shine = result, white = [Bool](repeating: false, count: count)
+        for i in 0..<count where copy.shape[i] > 4 / 255 {
+            let y = copy.luma[i], cb = copy.cb[i], cr = copy.cr[i]
+            var own = tone, low: Float = 1
+            if shade > 0 {
+                // From the lit cheek to the dark one, the skin's tone goes over to the dark one's own.
+                let along = (copy.across[i] - eyes.left) / (eyes.right - eyes.left), k = smooth(darkLeft ? 1 - along : along, 0.1, 0.6) * shade
+                own = (tone.y + (dark.y - tone.y) * k, tone.cb + (dark.cb - tone.cb) * k, tone.cr + (dark.cr - tone.cr) * k)
+                // Darker yet is skin where it is smooth, and as much of the skin's color as that has.
+                low = 1 - 0.55 * shade * (1 - smooth(apart(hue(copy.softCb[i], copy.softCr[i]), toneHue), 8, 14))
+                    * smooth(strength(around[i], copy.softCb[i], copy.softCr[i]) / max(0.01, toneStrength), 0.7, 1)
+                    * (1 - smooth(texture[i], 1.6, 2.4)) * smooth(toneStrength, 0.08, 0.14) * (1 - nostrils[i])
+            }
+            let share = (cb * own.cb + cr * own.cr) / max(1, own.cb * own.cb + own.cr * own.cr)
+            // How much of the skin's color is there, when at the least so much of it has to be.
+            func like(_ least: Float) -> Float {
+                let share = min(1, max(least, share))
+                var distance = hypot(cb - own.cb * share, cr - own.cr * share)
+                if low < 1 {
+                    // In less light it has less color.
+                    let less = min(1, max(0.3, y / max(1, own.y)))
+                    distance = min(distance, hypot(cb - own.cb * less, cr - own.cr * less))
+                }
+                return (1 - smooth(distance, 16, 38)) * smooth(y, own.y * 0.28 * low, own.y * 0.5 * low)
+            }
+            result[i] = like(1)
+            // As light as it is lighter than the skin, it may be nearer to gray: on the way to the light's white. Not by the
+            // outline, where a white wall behind the face shows as well, nor where it is rough and white, as gray hair is.
+            let lighter = smooth(y / max(1, own.y), 1.02, 1.3)
+            guard lighter > 0, inside[i] > 0.02, share < 1 else { continue }
+            let gain = like(1 - 0.8 * lighter) - result[i]
+            white[i] = gain > 0.2 && share < 0.45
+            shine[i] = gain * inside[i] * (1 - smooth(texture[i], 1.8, 2.5) * (1 - smooth(share, 0.2, 0.45)))
+        }
+        leaveOutWhiteThings(copy, white: white, shine: &shine, skin: result, inside: inside, texture: texture)
+        for i in 0..<count { result[i] += shine[i] }
+        return result
+    }
+
+    /// Takes out of `shine` what is white and no shine: a collar, a cap, a blanket, another's cheek. A shine lies in the middle of the
+    /// skin and fades into it, so it is told by the edge of each `white` patch: one that ends at the face's outline, or has little
+    /// skin round it, is left out where that edge is hard.
+    private static func leaveOutWhiteThings(_ copy: FaceCopy, white: [Bool], shine: inout [Float], skin: [Float], inside: [Float], texture: [Float]) {
+        let w = copy.width, count = white.count
+        var seen = [Bool](repeating: false, count: count)
+        for start in 0..<count where white[start] && !seen[start] {
+            var patch = [start], next = 0, edge: [Float] = [], all: Float = 0, toSkin: Float = 0
+            seen[start] = true
+            while next < patch.count {
+                let i = patch[next], x = i % w
+                next += 1
+                for j in [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w] {
+                    if j >= 0, j < count, white[j] {
+                        if !seen[j] { seen[j] = true; patch.append(j) }
+                        continue
+                    }
+                    all += 1
+                    guard j >= 0, j < count, inside[j] > 0.02 else { continue }
+                    edge.append(texture[j])
+                    if skin[j] > 0.4 { toSkin += 1 }
+                }
+            }
+            // A spot is too small to tell, and to matter.
+            guard Double(patch.count) > copy.unit * copy.unit * 0.02 else { continue }
+            let doubt = max(smooth(1 - Float(edge.count) / all, 0.05, 0.15), 1 - smooth(toSkin / all, 0.4, 0.6))
+            let kept = 1 - doubt * smooth(median(of: edge), 1.45, 1.7)
+            if kept < 1 { for i in patch { shine[i] *= kept } }
+        }
+    }
+
+    /// Where the arcs over the forehead stand, from one end of the contour to the other: how far up and across from the middle of
+    /// the eyes their middle is, and half their breadth, in eye distances.
+    private static func templeArc(_ face: FaceLandmarks, _ frame: FaceFrame) -> (up: CGFloat, across: CGFloat, half: CGFloat)? {
+        guard let first = face.contour.first, let last = face.contour.last else { return nil }
+        let dx = (first.x + last.x) / 2 - frame.eyesMiddle.x, dy = (first.y + last.y) / 2 - frame.eyesMiddle.y
+        return ((dx * frame.up.dx + dy * frame.up.dy) / frame.eyeDistance, (dx * frame.across.dx + dy * frame.across.dy) / frame.eyeDistance,
+                hypot(first.x - last.x, first.y - last.y) / 2 / frame.eyeDistance)
+    }
+
+    /// `points` as a filled shape reaching `amount` past them, whatever order they come in.
+    private static func fill(_ points: [CGPoint], grownBy amount: CGFloat, in context: CGContext) {
+        guard points.count >= 3 else { return }
+        context.setStrokeColor(gray: 1, alpha: 1)
+        context.setLineWidth(amount * 2)
+        context.setLineJoin(.round)
+        context.addLines(between: points)
+        context.closePath()
+        context.drawPath(using: .fillStroke)
+    }
+
+    /// A beard, a mustache or heavy stubble, 0…1; nil on a face without. Below the nose, by its hairs: rougher than the face's
+    /// own cheeks, and darker or grayer than they are or as rough as only hairs are. A few pores, a scar or a rough patch are all
+    /// of that in places: it is a beard when most of the lip under the nose and of the chin is.
+    private static func beard(_ copy: FaceCopy, face: FaceLandmarks, inside: [Float], detail: [Float], skinGrain: [Float], noise: Float, light: [Float],
+                              tone: (y: Float, cb: Float, cr: Float)) throws -> [Float]? {
+        let count = copy.luma.count, unit = copy.frame.eyeDistance
+        let lips = face.outerLips.map { copy.place($0) }, sides = face.contour.map { copy.place($0).across }
+        guard lips.count >= 3, let leftmost = sides.min(), let rightmost = sides.max(),
+              let lipTop = lips.map(\.up).max(), let lipFoot = lips.map(\.up).min(), let lipLeft = lips.map(\.across).min(), let lipRight = lips.map(\.across).max()
+        else { return nil }
+        let noseFoot = noseBase(face, copy.frame).map { copy.place($0).up } ?? -0.95
+        // What counts there: the face within its outline, off the lips, the nose and the shade right under it. Their own hard
+        // edges would read as hairs, so no average reaches over them.
+        let features = try copy.shape { context in
+            context.addLines(between: grown(face.outerLips, by: unit * 0.07))
+            context.fillPath()
+            fill(face.nose, grownBy: unit * 0.09, in: context)
+        }
+        var weight = [Float](repeating: 0, count: count), lights = weight, details = weight, blues = weight, reds = weight
+        for i in 0..<count where copy.up[i] < -0.15 {
+            weight[i] = inside[i] * (1 - features[i])
+            lights[i] = weight[i] * copy.luma[i]
+            details[i] = weight[i] * detail[i]
+            blues[i] = weight[i] * copy.cb[i]
+            reds[i] = weight[i] * copy.cr[i]
+        }
+        let weights = copy.blurred(weight, 0.06)
+        (lights, details) = (copy.blurred(lights, 0.06), copy.blurred(details, 0.06))
+        (blues, reds) = (copy.blurred(blues, 0.06), copy.blurred(reds, 0.06))
+        let color = hypot(tone.cb, tone.cr)
+        var result = [Float](repeating: 0, count: count)
+        var lip: (sum: Float, all: Float) = (0, 0), middle = lip, chin = lip
+        let mouth = copy.place(copy.frame.mouthCenter).across, reach = (lipRight - lipLeft) / 2 * 1.15
+        for i in 0..<count where weights[i] > 0.04 {
+            let grain = details[i] / weights[i] / noise, lightness = lights[i] / weights[i]
+            let rough = grain / ((lightness + 30) / 100).squareRoot()
+            // Black, brown or white, most hair has less color than skin has, in the shade too: there skin keeps its color for the
+            // light it is in. In black and white, or in light of one color, there is nothing to tell by.
+            let colored = hypot(blues[i], reds[i]) / weights[i] / max(1, color) * max(1, tone.y / max(8, lightness))
+            let gray = (1 - smooth(colored, 0.55, 0.85)) * smooth(color, 8, 14)
+            let hairs = smooth(rough, 1.24, 1.67) * smooth(grain / skinGrain[i], 1 - 0.2 * gray, 1.3 - 0.2 * gray)
+            let dark = max(smooth(log(max(12, light[i]) / max(12, lightness)), 0.1, 0.35), smooth(rough, 2.42, 3.02), gray)
+            // Under the nose's foot, and up along the ears where a full beard comes from.
+            let aside = copy.across[i] < 0 ? copy.across[i] / min(-0.2, leftmost) : copy.across[i] / max(0.2, rightmost)
+            let top = noseFoot + 0.75 * smooth(aside, 0.5, 0.95)
+            result[i] = hairs * dark * (1 - smooth(copy.up[i] - top, -0.05, 0.12))
+            if abs(copy.across[i] - mouth) < reach {
+                if copy.up[i] < noseFoot, copy.up[i] > lipTop - 0.02 {
+                    lip.sum += result[i] * weight[i]; lip.all += weight[i]
+                    if abs(copy.across[i] - mouth) < reach * 0.75 { middle.sum += result[i] * weight[i]; middle.all += weight[i] }
+                }
+                if copy.up[i] < lipFoot, copy.up[i] > lipFoot - 0.45 { chin.sum += result[i] * weight[i]; chin.all += weight[i] }
+            }
+        }
+        // A mustache covers the lip's middle as well as its ends, where the folds beside an older mouth are alone.
+        if middle.sum * lip.all < lip.sum * middle.all { lip.sum = middle.sum / middle.all * lip.all }
+        // What of the two is in the picture, and not behind a hand: a corner of a chin tells nothing.
+        let places = [(lip, 0.02), (chin, 0.05)].filter { Double($0.0.all) > copy.unit * copy.unit * $0.1 }.map { $0.0.sum / $0.0.all }
+        guard !places.isEmpty else { return nil }
+        // Round a mouth held wide open the lips' and the teeth's edges and the folds beside them are rough and dark on anybody.
+        let inner = face.innerLips.map { copy.place($0).up }, open = (inner.max() ?? 0) - (inner.min() ?? 0)
+        let least = 0.3 + 0.45 * smooth(open / max(0.1, lipRight - lipLeft), 0.35, 0.6)
+        let bearded = smooth(places.reduce(0, +) / Float(places.count), least, least + 0.06)
+        guard bearded > 0 else { return nil }
+        for i in 0..<count { result[i] *= bearded }
+        return result
+    }
+
+    /// The forehead above the outline's arc, 0…1: from the skin under the arc straight up, as long as what comes is of that
+    /// skin's color, in its light and as smooth. The first hair or edge ends it. nil on a face turned aside and on one with hair
+    /// over its forehead, where the arc is the better guess.
+    private static func foreheadAbove(_ copy: FaceCopy, face: FaceLandmarks, gate: [Float], near: [Float], texture: [Float], strands: [Float]) throws -> [Float]? {
+        guard copy.frame.breadth >= 0.9, face.contour.count >= 5, let arc = templeArc(face, copy.frame) else { return nil }
+        let count = copy.luma.count, size = Float(copy.unit)
+        var band: [Int] = [], covered: Float = 0
+        for i in 0..<count where copy.up[i] > 0.5 && copy.up[i] < 0.95 && abs(copy.across[i]) < 0.55 && copy.shape[i] > 0.78 {
+            band.append(i); covered += gate[i]
+        }
+        guard Float(band.count) > size * size * 0.02, covered > Float(band.count) * 0.75 else { return nil }
+        let cb = median(of: band.map { copy.cb[$0] }), cr = median(of: band.map { copy.cr[$0] }), skinTexture = max(0.8, median(of: band.map { texture[$0] }))
+        var held = gate
+        for i in 0..<count { held[i] *= copy.shape[i] }
+
+        // Its columns, as the face lies: from over the brows up, and to both sides past the arc's soft edge, so that no column
+        // ends in the middle of a broad or bald forehead.
+        let foot: Float = 0.3, top: Float = 1.75, half = max(1.3, Float(abs(arc.across) + arc.half) + 0.2)
+        let wide = Int(half * 2 * size), tall = Int((top - foot) * size) + 1
+        guard wide > 8, tall > 8 else { return nil }
+        let middleX = (Float(copy.frame.eyesMiddle.x) - Float(copy.x0) + 0.5) / Float(copy.step) - 0.5
+        let middleY = (Float(copy.frame.eyesMiddle.y) - Float(copy.y0) + 0.5) / Float(copy.step) - 0.5
+        let upX = Float(copy.frame.up.dx), upY = Float(copy.frame.up.dy), acrossX = Float(copy.frame.across.dx), acrossY = Float(copy.frame.across.dy)
+        func sampled(_ values: [Float]) -> [Float] {
+            var result = [Float](repeating: 0, count: wide * tall)
+            values.withUnsafeBufferPointer { values in
+                for row in 0..<tall {
+                    let up = foot * size + Float(row)
+                    for column in 0..<wide {
+                        let across = Float(column) - half * size
+                        result[row * wide + column] = copy.value(values, middleX + upX * up + acrossX * across, middleY + upY * up + acrossY * across)
+                    }
+                }
+            }
+            return result
+        }
+        let light = sampled(near), blue = sampled(copy.softCb), red = sampled(copy.softCr), rough = sampled(texture), skin = sampled(held), hair = sampled(strands)
+        // The light on each column's own skin; past the last that has any, that one's.
+        var own = [Float](repeating: 0, count: wide)
+        for column in 0..<wide {
+            var sum: Float = 0, all: Float = 0
+            for row in Int((0.5 - foot) * size)..<min(tall, Int((0.95 - foot) * size)) where skin[row * wide + column] > 0.5 {
+                sum += light[row * wide + column] * skin[row * wide + column]; all += skin[row * wide + column]
+            }
+            if all > size * 0.03 { own[column] = sum / all }
+        }
+        let known = own.indices.filter { own[$0] > 0 }
+        guard Float(known.count) > size * 0.2 else { return nil }
+        for (a, b) in zip(known, known.dropFirst()) where b > a + 1 {
+            for column in (a + 1)..<b { own[column] = own[a] + (own[b] - own[a]) * Float(column - a) / Float(b - a) }
+        }
+        for column in 0..<known[0] { own[column] = own[known[0]] }
+        for column in known.last!..<wide { own[column] = own[known.last!] }
+
+        var reached = [Float](repeating: 0, count: wide * tall)
+        for column in 0..<wide {
+            var value: Float = 0
+            for row in 0..<tall {
+                let i = row * wide + column, darker = log(max(6, own[column]) / max(6, light[i]))
+                let same = (1 - smooth(hypot(blue[i] - cb, red[i] - cr), 7, 13)) * (1 - smooth(darker, 0.12, 0.3)) * (1 - smooth(-darker, 0.18, 0.4))
+                    * (1 - smooth(rough[i] / skinTexture, 1.35, 1.9)) * (1 - hair[i])
+                value = max(skin[i], min(value, light[i] > 0 ? same : 0))
+                reached[i] = value
+            }
+        }
+        reached = blurredFloat(reached, width: wide, height: tall, sigma: copy.unit * 0.04)
+
+        // A taller arc over the same temples bounds it.
+        let center = copy.frame.point(copy.frame.eyesMiddle, up: arc.up * copy.frame.eyeDistance, across: arc.across * copy.frame.eyeDistance)
+        let bound = copy.blurred(try copy.shape { context in
+            context.translateBy(x: center.x, y: center.y)
+            context.rotate(by: copy.frame.tilt)
+            let across = arc.half * copy.frame.eyeDistance, up = (CGFloat(top) - arc.up) * copy.frame.eyeDistance
+            context.fillEllipse(in: CGRect(x: -across, y: -up, width: across * 2, height: up * 2))
+        }, 0.0525)
+        var result = [Float](repeating: 0, count: count)
+        reached.withUnsafeBufferPointer { reached in
+            for i in 0..<count where copy.up[i] > 0.35 && bound[i] > 0 {
+                let x = (copy.across[i] + half) * size, y = (copy.up[i] - foot) * size
+                guard x >= 0, y >= 0, x < Float(wide - 1), y < Float(tall - 1) else { continue }
+                let left = Int(x), row = Int(y), at = row * wide + left, fx = x - Float(left), fy = y - Float(row)
+                let value = (reached[at] * (1 - fx) + reached[at + 1] * fx) * (1 - fy) + (reached[at + wide] * (1 - fx) + reached[at + wide + 1] * fx) * fy
+                result[i] = value * smooth(copy.up[i], 0.35, 0.45) * bound[i]
+            }
+        }
+        return result
     }
 }

@@ -7,7 +7,7 @@ nonisolated enum AutoPortraitStyle: String, CaseIterable, Sendable {
     case natural = "Natural", refined = "Refined", glam = "Glam"
     var title: String { rawValue.localized }
     /// Skin smoothing's pores kept, 0–100, and its edge threshold.
-    var texture: Double { self == .natural ? 85 : self == .refined ? 62 : 38 }
+    var texture: Double { self == .natural ? 100 : self == .refined ? 90 : 75 }
     var threshold: Double { self == .glam ? 30 : 24 }
     /// A factor on every part's share.
     var reach: Double { self == .natural ? 0.8 : self == .refined ? 1 : 1.2 }
@@ -662,7 +662,7 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         let frames = framed.map(\.frame)
         // Each face is worked on at its own size, and what is under it with it.
         let places = framed.map { FacePlace(box: $0.box, frame: $0.frame) }
-        let faceSizes = FaceSizes(places, width: image.width, height: image.height, shown: masks.face), hasSizes = !faceSizes.own.isEmpty
+        let faceSizes = FaceSizes(places, width: image.width, height: image.height, shown: masks.face.union(masks.skin)), hasSizes = !faceSizes.own.isEmpty
         /// The largest face and those near it keep the least radii they always had; a smaller one's go lower, or they would be too much for it.
         @Sendable func isLarge(_ width: CGFloat) -> Bool { width >= faceWidth * FaceSizes.alike }
         @Sendable func field(_ skin: MaskPlane, _ sizes: FaceSizes, _ sigma: @escaping (Double) -> Double) throws -> CGImage? {
@@ -693,6 +693,8 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
             options.tone ? try field(masks.skin, faceSizes) { max(2, $0 / 14) } : nil
         }
         var settings = SkinSmoothingSettings()
+        // All of it: how much shows is the layer's opacity.
+        settings.amount = 100
         settings.texture = options.style.texture
         settings.threshold = options.style.threshold
         // The body's: more of its texture kept, and fainter edges, as fingers and tendons have.
@@ -701,12 +703,17 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         bodySettings.threshold = settings.threshold * 0.75
         if options.smoothing || options.bodySmoothing {
             let wanted = (options.smoothing ? [settings] : []) + (options.bodySmoothing ? [bodySettings] : [])
-            var copies = try PortraitPixels.smoothed(image, deep: deep, largest: faceWidth, sizes: {
+            // Evened without the spots that are healed, as a large red one would leave the skin round it a little darker.
+            let spots = options.blemishes ? masks.blemishes : nil
+            let clean = try spots.map { try BlemishHealing.healed(deep ?? image, photo: deep ?? image, smoothed: nil, amount: 0, spots: $0, skin: masks.skin, pore: Double(faceWidth) / 100) }
+            var copies = try PortraitPixels.evened(deep == nil ? clean ?? image : image, deep: deep.map { clean ?? $0 }, largest: faceWidth, sizes: {
                 guard options.bodySmoothing, hasSizes, let found = try body.value()?.0 else { return faceSizes }
-                return FaceSizes(places, width: image.width, height: image.height, shown: masks.face.union(found.skin))
+                return FaceSizes(places, width: image.width, height: image.height, shown: masks.face.union(masks.skin).union(found.skin))
             }, radius: {
                 isLarge($0) ? PortraitPixels.smoothingRadius(faceWidth: $0, width: image.width, height: image.height) : PortraitPixels.ownSmoothingRadius(faceWidth: $0)
             }, settings: wanted)
+            // The spots themselves are in it as they are: one kept after all, by hand or with the healing hidden, isn't smoothed away.
+            if let spots { copies = try copies.map { try BlemishHealing.keeping(spots, of: deep ?? image, in: $0) } }
             if options.bodySmoothing { build.bodySmooth = copies.removeLast() }
             build.smooth = copies.first
         }

@@ -13,6 +13,7 @@
 #import "Rendering/DitherPixels.h"
 #import "Rendering/DeepPixels.h"
 #import "Rendering/RetouchPixels.h"
+#import "Rendering/SkinEvening.h"
 #import "ThirdParty/libwebp/src/webp/encode.h"
 #import "Rendering/WarpFieldPixels.h"
 #import "Rendering/PNGPixels.h"

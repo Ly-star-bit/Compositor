@@ -93,8 +93,9 @@ nonisolated struct RelightSettings: Equatable, Sendable {
     /// Skin's own answer to the light, 0–100: a sheen where the light glances off it toward the camera, and a warm edge
     /// where the light gives way to shadow, as light that has passed through skin comes out redder.
     var skin: Double = 40
-    /// A small bright spot in each open eye, on the side toward the lamp, 0–100.
-    var catchLights: Double = 40
+    /// A small bright spot in each open eye, on the side toward the lamp, 0–100. Most portraits have their own already, and
+    /// a second one beside it looks painted on, so it starts at nothing, in the presets too.
+    var catchLights: Double = 0
     /// How much of what the shadows take is given back in the colors round the subject, 0–100: the light the
     /// surroundings throw into the shade.
     var ambient: Double = 30
@@ -119,7 +120,7 @@ nonisolated struct RelightSettings: Equatable, Sendable {
         result.edge = ImageAdjustmentPixels.clamp(edge, -100...100, 0)
         result.castShadows = ImageAdjustmentPixels.clamp(castShadows, 0...100, 60)
         result.skin = ImageAdjustmentPixels.clamp(skin, 0...100, 40)
-        result.catchLights = ImageAdjustmentPixels.clamp(catchLights, 0...100, 40)
+        result.catchLights = ImageAdjustmentPixels.clamp(catchLights, 0...100, 0)
         result.ambient = ImageAdjustmentPixels.clamp(ambient, 0...100, 30)
         result.flatten = ImageAdjustmentPixels.clamp(flatten, 0...100, 0)
         return result
@@ -173,22 +174,22 @@ extension RelightSettings {
             look = (15, 20, 65, 65, AdjustmentColor(red: 1, green: 1, blue: 1))
             result.softness = 40; result.depth = 60; result.roundness = 60
             result.subjectOnly = true; result.edge = 0
-            result.castShadows = 60; result.skin = 40; result.catchLights = 40; result.ambient = 30; result.flatten = 0
+            result.castShadows = 60; result.skin = 40; result.catchLights = 0; result.ambient = 30; result.flatten = 0
         case .warm:
             look = (30, 45, 55, 45, AdjustmentColor(red: 1, green: 0.80, blue: 0.56))
             result.softness = 45; result.depth = 50; result.roundness = 50
             result.subjectOnly = true; result.edge = 0
-            result.castShadows = 40; result.skin = 35; result.catchLights = 40; result.ambient = 35; result.flatten = 0
+            result.castShadows = 40; result.skin = 35; result.catchLights = 0; result.ambient = 35; result.flatten = 0
         case .subjectOnly:
             look = (0, 65, 55, 60, AdjustmentColor(red: 1, green: 1, blue: 1))
             result.softness = 35; result.depth = 55; result.roundness = 70
             result.subjectOnly = true; result.edge = 8
-            result.castShadows = 40; result.skin = 30; result.catchLights = 40; result.ambient = 30; result.flatten = 0
+            result.castShadows = 40; result.skin = 30; result.catchLights = 0; result.ambient = 30; result.flatten = 0
         case .sculpted:
             look = (15, 45, 30, 85, AdjustmentColor(red: 1, green: 0.96, blue: 0.90))
             result.softness = 22; result.depth = 60; result.roundness = 75
             result.subjectOnly = true; result.edge = 0
-            result.castShadows = 45; result.skin = 35; result.catchLights = 40; result.ambient = 20; result.flatten = 0
+            result.castShadows = 45; result.skin = 35; result.catchLights = 0; result.ambient = 20; result.flatten = 0
         }
         for index in result.lamps.indices {
             result.lamps[index].height = look.height

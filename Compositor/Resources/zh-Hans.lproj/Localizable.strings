@@ -39,7 +39,6 @@
 "50% gray in Soft Light: paint white to lighten, black to darken" = "柔光模式下的 50% 灰：涂白提亮，涂黑压暗";
 "A ComfyUI server on this Mac or your network, running the workflows below. Start ComfyUI before using the AI panel." = "本机或局域网中的 ComfyUI 服务器，运行下方的工作流。使用 AI 面板前请先启动 ComfyUI。";
 "A center stroke became an outside stroke half as wide." = "居中描边已变为宽度减半的外部描边。";
-"A change in lightness this strong (levels) is an edge to keep, such as an eye or a strand of hair; fainter ones are evened out" = "亮度变化达到此强度（色阶）即视为需要保留的边缘，例如眼睛或发丝；更弱的变化则会被抹平";
 "A gradient inner glow isn’t supported and was left out." = "不支持渐变内发光，已略去。";
 "A gradient or pattern stroke isn’t supported and was left out." = "不支持渐变或图案描边，已略去。";
 "A gradient outer glow isn’t supported and was left out." = "不支持渐变外发光，已略去。";
@@ -851,6 +850,19 @@
 "How much of the picture reaches white in a channel: the highest of the three channels' shares, each pixel counted by its opacity." = "画面中有多少像素在某个通道上达到纯白：取三个通道中占比最高的一个，按每个像素的不透明度加权。";
 "How much of the profile distortion correction is applied." = "应用配置文件扭曲校正的程度。";
 "How much of the profile vignetting correction is applied." = "应用配置文件晕影校正的程度。";
+"How far spots, red marks and blotches go. Freckles, moles and hair stay" = "瑕疵、红印和色块去掉多少。雀斑、痣和毛发会保留";
+"How well edges are kept, such as an eye, a lip or a strand of hair. Higher keeps fainter ones too, and smooths less; lower evens more out, and blurs the soft edges with it" = "边缘保留的程度，例如眼睛、嘴唇、发丝。调高：较弱的边缘也保留，磨得更少；调低：磨得更平，柔和的边缘也会跟着变糊";
+"The sliders change the smoothing already there. Your mask stays." = "拖动滑块会直接更新已有的磨皮，蒙版保持不变。";
+"Painted on since, or made before the project was opened: smooth again for the sliders to count." = "这一层被手动改过，或项目是重新打开的：点“重新磨皮”后滑块才起作用。";
+"Smooth Again" = "重新磨皮";
+"Makes the smoothed copy again from the photo as it is now, such as after healing it. The mask stays; what was painted on the copy itself is replaced" = "按照片现在的样子重新生成磨皮副本，例如在照片上修过瑕疵之后。蒙版保留；直接画在磨皮副本上的内容会被替换";
+"What’s chosen here is in the project already." = "选中的图层在项目里都已经有了。";
+"Painting on the neutral gray: white lightens, black (X) darkens." = "正在刷中性灰：白色提亮，黑色（X）压暗。";
+"Painting on the smoothing’s mask: white smooths, black (X) takes it back." = "正在刷磨皮蒙版：白色磨皮，黑色（X）还原。";
+"Painting on the lightening curve’s mask: white lightens, black (X) takes it back." = "正在刷提亮曲线的蒙版：白色提亮，黑色（X）还原。";
+"Painting on the darkening curve’s mask: white darkens, black (X) takes it back." = "正在刷压暗曲线的蒙版：白色压暗，黑色（X）还原。";
+"The brush isn’t on what is painted here but on the layer’s other part, where white paints white. Click its button above." = "画笔没有落在该刷的地方，现在刷白色会直接涂上白色。请点上方对应的按钮。";
+"Choose what to paint on." = "请选择要刷的内容。";
 "How much of the skin’s finest texture, its pores, stays" = "保留多少皮肤最细腻的纹理，即毛孔";
 "How much the beams break up into separate shafts" = "光束分裂成独立光柱的程度";
 "How much the curve also changes color strength. Zero matches Photoshop; lower keeps it to brightness, higher adds more color." = "曲线同时改变颜色强度的程度。0 与 Photoshop 一致；调低则只影响亮度，调高则增加更多色彩。";

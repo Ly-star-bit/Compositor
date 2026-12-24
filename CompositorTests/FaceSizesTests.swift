@@ -119,6 +119,58 @@ import Testing
         #expect(both.faceWidth == first.faceWidth)
     }
 
+    /// The small face's own size goes as high as its bare forehead does, over the arc its outline is closed with.
+    @Test func aSmallFacesHighForeheadGoesByItsOwnSize() throws {
+        let width = 1200, height = 900, context = try BrushRaster.context(width: width, height: height, mask: false)
+        func fill(_ r: Double, _ g: Double, _ b: Double, _ rect: CGRect, ellipse: Bool = true) {
+            context.setFillColor(CGColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: 1))
+            ellipse ? context.fillEllipse(in: rect) : context.fill(rect)
+        }
+        fill(70, 90, 110, CGRect(x: 0, y: 0, width: width, height: height), ellipse: false)
+        // The eyes on 450 and 200 apart, the hair begins at 90; blotches all over.
+        func place(_ x: CGFloat, _ y: CGFloat, _ scale: CGFloat) -> FaceLandmarks {
+            context.saveGState()
+            context.translateBy(x: x, y: y); context.scaleBy(x: scale, y: scale); context.translateBy(x: -300, y: -450)
+            fill(224, 172, 150, CGRect(x: 90, y: 20, width: 420, height: 820))
+            fill(30, 22, 20, CGRect(x: 60, y: -20, width: 480, height: 110), ellipse: false)
+            for row in 0..<20 { for column in 0..<14 {
+                fill(236, 158, 136, CGRect(x: 100 + Double(column) * 30 + Double(row % 2) * 15, y: 60 + Double(row) * 30, width: 14, height: 14))
+            } }
+            for eye in [200.0, 400.0] {
+                fill(235, 235, 235, CGRect(x: eye - 40, y: 436, width: 80, height: 28))
+                fill(60, 40, 30, CGRect(x: eye - 14, y: 436, width: 28, height: 28))
+            }
+            fill(170, 70, 75, CGRect(x: 220, y: 632, width: 160, height: 56))
+            context.restoreGState()
+            return AutoPortraitTests.face(center: CGPoint(x: 300, y: 450)).mapped { CGPoint(x: x + ($0.x - 300) * scale, y: y + ($0.y - 450) * scale) }
+        }
+        let large = place(375, 425, 1), small = place(975, 500, 0.3)
+        let data = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        var seed: UInt32 = 9
+        for y in 0..<height { for x in 0..<width {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            for c in 0..<3 { let i = y * context.bytesPerRow + x * 4 + c; data[i] = UInt8(min(255, max(0, Int(data[i]) + Int(seed >> 24) % 7 - 3))) }
+        } }
+        let photo = try #require(context.makeImage())
+        var options = AutoPortraitOptions()
+        options.style = .glam; options.blemishes = false; options.bodySmoothing = false; options.bodyTone = false
+        /// How uneven the small forehead is left, 1.5 eye distances over the eyes.
+        func uneven(_ faces: [FaceLandmarks]) throws -> Double {
+            let made = try #require(try AutoPortraitBuild.make(image: photo, deep: nil, options: options, known: faces))
+            let x = 975 * made.masks.width / width, y = 410 * made.masks.height / height
+            #expect(made.masks.skin.data[y * made.masks.width + x] > 180, "skin up there")
+            let copy = try BrushRaster.copy(try #require(made.smooth)), pixels = try #require(copy.data).assumingMemoryBound(to: UInt8.self)
+            return withExtendedLifetime(copy) {
+                var values: [Double] = []
+                for y in 406..<414 { for x in 945..<1005 { values.append(Double(pixels[y * copy.bytesPerRow + x * 4 + 1])) } }
+                let mean = values.reduce(0, +) / Double(values.count)
+                return (values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(values.count)).squareRoot()
+            }
+        }
+        let beside = try uneven([large, small]), alone = try uneven([small])
+        #expect(beside < alone * 1.25, "\(beside) beside the large face, \(alone) alone")
+    }
+
     @Test func aFaceStraightAheadOrALittleAsideIsMeasuredAsItWas() throws {
         var face = AutoPortraitTests.face()
         let front = try #require(FaceFrame(face))

@@ -18,7 +18,7 @@ nonisolated struct PortraitRetouchOptions: Equatable, Sendable {
     var frequencyRadius: Double?
     var smoothing = SkinSmoothingSettings()
 
-    /// The everyday flow: neutral gray for light and shade, then the skin brushed smooth where it needs it.
+    /// The everyday flow: the skin brushed smooth where it needs it, and neutral gray for light and shade.
     static let daily = PortraitRetouchOptions()
     /// A studio retouch: frequency separation to work on by hand, light and shade both ways, nothing smoothed.
     static let studio = PortraitRetouchOptions(frequencySeparation: true, skinSmoothing: false, neutralGray: true,
@@ -27,14 +27,40 @@ nonisolated struct PortraitRetouchOptions: Equatable, Sendable {
 }
 
 nonisolated struct SkinSmoothingSettings: Equatable, Sendable {
+    /// How far what is uneven goes, 0–100: spots, red marks and blotches, light and dark. All of it makes a small, clean face
+    /// look made up.
+    var amount: Double = 70
     /// The size of what's smoothed away (blemishes, blotches, uneven patches), in the photo's pixels; nil sizes it from
     /// the largest face (a 60th of its width), or without one from the picture.
     var radius: Double?
     /// How much of the skin's finest texture, its pores, stays: 0–100.
     var texture: Double = 100
     /// A change in lightness as strong as this (levels) counts as an edge, an eye or a strand of hair, and is left
-    /// alone; fainter ones are evened out.
+    /// alone; fainter ones are evened out. The evening of the skin (`PortraitPixels.evened`) takes it as a share of 24.
     var threshold: Double = 24
+
+    /// The same as the panel's Edges slider has it, 0–100, more of it keeping more edges: 50 is 24 levels, and every 50 more
+    /// a third as many.
+    var edges: Double {
+        get { 50 - 50 * log(threshold / 24) / log(3) }
+        set { threshold = 24 * pow(3, (50 - newValue) / 50) }
+    }
+}
+
+/// The Set Up page's parts to paint on, each with a brush on the Tools page.
+nonisolated enum RetouchBrush: CaseIterable, Sendable {
+    case gray, smoothing, lighten, darken
+
+    var mark: String {
+        switch self {
+        case .gray: PortraitRetouchNames.grayMark
+        case .smoothing: PortraitRetouchNames.smoothingMark
+        case .lighten: PortraitRetouchNames.lightenMark
+        case .darken: PortraitRetouchNames.darkenMark
+        }
+    }
+    /// Its layer's mask is what's painted; the neutral gray is painted itself.
+    var isOnMask: Bool { self != .gray }
 }
 
 /// The names the parts are given and known by. Each begins with compositor-retouch's emoji, which is what either app
@@ -173,6 +199,111 @@ nonisolated enum PortraitPixels {
         }
     }
 
+    /// The photo with its skin evened out (see `skin_even8`), once for each of `settings`: spots, red marks and blotches up to
+    /// several times `radius`, itself a 60th of the face's width, go as far as Amount says; the pores, hair, the edges of the
+    /// features, freckles and the shine's own color stay.
+    static func evened(_ image: CGImage, deep: CGImage?, radius: Double, settings: [SkinSmoothingSettings], sixteenBit: Bool = false) throws -> [CGImage] {
+        let source = deep ?? image, sixteenBit = sixteenBit || deep != nil
+        let wanted = settings.map {
+            SkinEvening(amount: Float(min(100, max(0, $0.amount)) / 100), texture: Float(min(100, max(0, $0.texture)) / 100),
+                        edges: Float(min(3, max(1.0 / 3, $0.threshold / 24))))
+        }
+        let parts = eveningParts(width: source.width, height: source.height, faceWidth: radius * 60)
+        var room = SkinEveningRoom()
+        defer { skin_evening_end(&room) }
+        guard parts.count > 1 else {
+            return try evened(pixels(source, sixteenBit: sixteenBit), faceWidth: radius * 60, settings: wanted, sixteenBit: sixteenBit, room: &room).map(picture)
+        }
+        let results = try settings.map { _ in try blank(width: source.width, height: source.height, sixteenBit: sixteenBit) }
+        for (part, around) in parts {
+            try autoreleasepool {
+                let from = try pixels(Self.part(source, around), sixteenBit: sixteenBit), pixelBytes = sixteenBit ? 8 : 4
+                for (whole, piece) in zip(results, try evened(from, faceWidth: radius * 60, settings: wanted, sixteenBit: sixteenBit, room: &room)) {
+                    guard let target = whole.data, let made = piece.data else { throw ExportError.render }
+                    for y in Int(part.minY)..<Int(part.maxY) {
+                        memcpy(target + y * whole.bytesPerRow + Int(part.minX) * pixelBytes,
+                               made + (y - Int(around.minY)) * piece.bytesPerRow + Int(part.minX - around.minX) * pixelBytes, Int(part.width) * pixelBytes)
+                    }
+                }
+            }
+        }
+        return try results.map(picture)
+    }
+
+    private static func evened(_ from: CGContext, faceWidth: Double, settings: [SkinEvening], sixteenBit: Bool, room: inout SkinEveningRoom) throws -> [CGContext] {
+        let results = try settings.map { _ in try blank(width: from.width, height: from.height, sixteenBit: sixteenBit) }
+        guard let data = from.data, results.allSatisfy({ $0.data != nil && $0.bytesPerRow == from.bytesPerRow }) else { throw ExportError.render }
+        let width = Int32(from.width), height = Int32(from.height), face = Float(faceWidth), rowBytes = from.bytesPerRow
+        let done = withExtendedLifetime((from, results)) {
+            sixteenBit
+                ? skin_even16(data.assumingMemoryBound(to: UInt16.self), rowBytes, width, height, face, settings, Int32(settings.count),
+                              results.map { $0.data?.assumingMemoryBound(to: UInt16.self) }, &room)
+                : skin_even8(data.assumingMemoryBound(to: UInt8.self), rowBytes, width, height, face, settings, Int32(settings.count),
+                             results.map { $0.data?.assumingMemoryBound(to: UInt8.self) }, &room)
+        }
+        guard done else { throw ExportError.render }
+        return results
+    }
+
+    private static func blank(width: Int, height: Int, sixteenBit: Bool) throws -> CGContext {
+        sixteenBit ? try DeepLayer.context(width: width, height: height) : try BrushRaster.context(width: width, height: height, mask: false)
+    }
+
+    private static func picture(_ context: CGContext) throws -> CGImage {
+        guard let image = context.makeImage() else { throw ExportError.render }
+        return image
+    }
+
+    /// The parts a picture is evened out in, each with as much round it as reaches it: the whole at once, unless its face would
+    /// be too small for its spots to be told on the one copy of 6.5 megapixels the whole is read on, as one far off in a large
+    /// photo is. The parts begin on the pixels that copy is made of, so they meet without a seam.
+    static func eveningParts(width: Int, height: Int, faceWidth: Double) -> [(part: CGRect, around: CGRect)] {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height), most = 6_500_000.0
+        let own = max(1, Int(faceWidth / 600))
+        var step = own
+        while Double(width) / Double(step) * (Double(height) / Double(step)) > most { step += 1 }
+        guard faceWidth.isFinite, step > own, faceWidth / Double(step) < 300 else { return [(bounds, bounds)] }
+        let margin = Int((faceWidth * evenedReach / 60 / Double(own)).rounded(.up)) * own
+        let side = Int(most.squareRoot()) * own - 2 * margin
+        return stride(from: 0, to: height, by: side).flatMap { y in
+            stride(from: 0, to: width, by: side).map { x in
+                let part = CGRect(x: x, y: y, width: side, height: side).intersection(bounds)
+                return (part, part.insetBy(dx: CGFloat(-margin), dy: CGFloat(-margin)).intersection(bounds))
+            }
+        }
+    }
+
+    /// `evened` at each face's own size: the largest one's over the whole photo, each smaller one's round it. `sizes` is asked
+    /// for once the whole photo is done.
+    static func evened(_ image: CGImage, deep: CGImage?, largest: CGFloat, sizes: () throws -> FaceSizes, radius: (CGFloat) -> Double,
+                       settings: [SkinSmoothingSettings]) throws -> [CGImage] {
+        let whole = try evened(image, deep: deep, radius: radius(largest), settings: settings)
+        return try sizes().blended(whole, width: image.width, height: image.height, reach: { CGFloat(radius($0) * evenedReach) }) { face, part in
+            try evened(Self.part(deep ?? image, part), deep: nil, radius: radius(face.width), settings: settings, sixteenBit: deep != nil)
+        }
+    }
+
+    /// How far round a pixel `evened` looks, in radii, 0.3 of the face's width: what is beyond changes it by a level at most.
+    static let evenedReach = 18.0
+
+    /// How far two pictures are apart as a whole, clear parts included: the mean difference of their bytes at a small size.
+    static func difference(_ a: CGImage, _ b: CGImage) -> Double? {
+        let side = 48, rect = CGRect(x: 0, y: 0, width: side, height: side)
+        func small(_ image: CGImage) -> CGContext? {
+            guard let context = try? BrushRaster.context(width: side, height: side, mask: false) else { return nil }
+            context.interpolationQuality = .medium
+            context.draw(image, in: rect)
+            return context
+        }
+        guard let first = small(a), let second = small(b), let p = first.data?.assumingMemoryBound(to: UInt8.self),
+              let q = second.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        return withExtendedLifetime((first, second)) {
+            var sum = 0
+            for y in 0..<side { for x in 0..<(side * 4) { sum += abs(Int(p[y * first.bytesPerRow + x]) - Int(q[y * second.bytesPerRow + x])) } }
+            return Double(sum) / Double(side * side * 4)
+        }
+    }
+
     /// A part of `image` as an image of its own, 8 bits a channel or 16 as `image` is.
     static func part(_ image: CGImage, _ rect: CGRect) throws -> CGImage {
         let width = Int(rect.width), height = Int(rect.height)
@@ -193,6 +324,30 @@ nonisolated enum PortraitPixels {
         return try sizes().blended(whole, width: image.width, height: image.height, reach: { CGFloat(max(3, radius($0)) * 3.6) }) { face, part in
             try smoothed(Self.part(deep ?? image, part), deep: nil, radius: radius(face.width), settings: settings, sixteenBit: deep != nil)
         }
+    }
+
+    /// The faces in the photo, the largest first, as places in its pixels: found on a copy no larger than 1024 pixels, as
+    /// reliable, and far quicker.
+    static func facePlaces(in image: CGImage) -> [FacePlace] {
+        let factor = min(1, 1024 / CGFloat(max(image.width, image.height)))
+        let small = factor < 1 ? try? scaled(image, by: factor) : image
+        let found = (small.map(faces) ?? []).map {
+            FacePlace(box: CGRect(x: $0.minX / factor, y: $0.minY / factor, width: $0.width / factor, height: $0.height / factor))
+        }
+        guard found.isEmpty else { return found }
+        // That quick look passes over a close-up's face, and one in the dark: they are looked for as Auto looks for them. The whole
+        // picture goes by the size of what is found, so a squirrel's face doesn't count.
+        return ((try? FaceDetection.faces(in: image, peopleOnly: true)) ?? []).sorted { $0.bounds.width > $1.bounds.width }.map { FacePlace(box: $0.bounds, frame: FaceFrame($0)) }
+    }
+
+    /// The Set Up page's smoothed copy of the photo: at a radius asked for all over, or else at each face's own.
+    static func evened(_ image: CGImage, deep: CGImage?, faces: [FacePlace], settings: SkinSmoothingSettings) throws -> CGImage {
+        let largest = faces.first?.width, usual = smoothingRadius(faceWidth: largest, width: image.width, height: image.height)
+        guard settings.radius == nil, faces.count > 1, let largest else {
+            return try evened(image, deep: deep, radius: settings.radius ?? usual, settings: [settings])[0]
+        }
+        return try evened(image, deep: deep, largest: largest, sizes: { FaceSizes(faces, width: image.width, height: image.height) },
+                          radius: { $0 == largest ? usual : ownSmoothingRadius(faceWidth: $0) }, settings: [settings])[0]
     }
 
     /// `image` at `factor` of its size.
@@ -427,19 +582,23 @@ extension EditorSession {
         }
     }
 
-    /// Builds the parts `options` asks for, as one undo step, then sets the brush up for the first one to paint on.
-    /// A part already in the project (by its emoji) isn't added twice.
+    /// Builds the parts `options` asks for, as one undo step, then sets the brush up for the one to paint on first: the skin
+    /// smoothing's mask, or without one the neutral gray or the lightening curve. A part already in the project (by its
+    /// emoji) isn't added twice.
     func buildPortraitRetouch(_ options: PortraitRetouchOptions) async {
         guard canBuildPortraitRetouch, !options.isEmpty, let document else { return }
         commitTransform()
         let names = PortraitRetouchNames.self
         var options = options
         if retouchLayer(marked: names.frequencyMark) != nil { options.frequencySeparation = false }
-        if retouchLayer(marked: names.smoothingMark) != nil { options.skinSmoothing = false }
+        if skinSmoothingLayer != nil { options.skinSmoothing = false }
         if retouchLayer(marked: names.grayMark) != nil { options.neutralGray = false }
         if retouchLayer(marked: names.lightenMark) != nil || retouchLayer(marked: names.darkenMark) != nil { options.dualCurves = false }
         if retouchLayer(marked: names.inspectionMark) != nil { options.inspection = false }
-        guard !options.isEmpty else { NSSound.beep(); return }
+        guard !options.isEmpty else {
+            notice = EditorNotice(text: String(localized: "What’s chosen here is in the project already."))
+            return
+        }
         let needsPhoto = options.frequencySeparation || options.skinSmoothing
         let photo = retouchPhotoLayer.map(pixelEditingLayer(for:))
         if needsPhoto, photo == nil {
@@ -477,13 +636,8 @@ extension EditorSession {
             built = try await Task.detached(priority: .userInitiated) {
                 let options = wanted, deep = wide, composite = small
                 var built = Built()
-                if let image, needsPhoto {
-                    // Faces found on a copy no larger than 1024 pixels: as reliable, and far quicker.
-                    let factor = min(1, 1024 / CGFloat(max(image.width, image.height)))
-                    let small = factor < 1 ? try? PortraitPixels.scaled(image, by: factor) : image
-                    let faces = (small.map(PortraitPixels.faces) ?? []).map {
-                        FacePlace(box: CGRect(x: $0.minX / factor, y: $0.minY / factor, width: $0.width / factor, height: $0.height / factor))
-                    }
+                if let image {
+                    let faces = PortraitPixels.facePlaces(in: image)
                     // The largest by its area comes first, as the one the brush is sized by.
                     built.faceWidth = faces.first?.width
                     let sizes = faces.count > 1 ? FaceSizes(faces, width: image.width, height: image.height) : nil
@@ -497,15 +651,7 @@ extension EditorSession {
                         (built.low, built.high) = try PortraitPixels.frequencySeparation(image, deep: deep, radius: radius, sizes: own)
                     }
                     if options.skinSmoothing {
-                        let radius = options.smoothing.radius
-                            ?? PortraitPixels.smoothingRadius(faceWidth: built.faceWidth, width: image.width, height: image.height)
-                        let whole = try PortraitPixels.smoothed(image, deep: deep, radius: radius, settings: options.smoothing)
-                        built.smooth = try options.smoothing.radius != nil ? whole : sizes?.blended(
-                            [whole], width: image.width, height: image.height, reach: { CGFloat(max(3, PortraitPixels.ownSmoothingRadius(faceWidth: $0)) * 3.6) }
-                        ) { face, part in
-                            try PortraitPixels.smoothed(PortraitPixels.part(deep ?? image, part), deep: nil, radius: PortraitPixels.ownSmoothingRadius(faceWidth: face.width),
-                                                        settings: [options.smoothing], sixteenBit: deep != nil)
-                        }[0] ?? whole
+                        built.smooth = try PortraitPixels.evened(image, deep: deep, faces: faces, settings: options.smoothing)
                     }
                 }
                 if let composite {
@@ -613,6 +759,7 @@ extension EditorSession {
                                parent: nil, mask: LayerMask.solid(revealing: false))
             place([layer], mark: names.skinMark, name: names.skinFolder, above: &anchor, parent: parent)
             paintOn = (layer.id, true)
+            RetouchSmoothingMemory.shared.remember(layer, options.smoothing, of: photo.id)
         }
         var light: [ImageLayer] = []
         if options.dualCurves {
@@ -623,7 +770,7 @@ extension EditorSession {
             let lighten = curves(names.lighten, parent: nil, blend: .luminosity, mask: LayerMask.solid(revealing: false),
                                  channels: [0: [CurvePoint(x: 0, y: 0), CurvePoint(x: 128, y: 160), CurvePoint(x: 255, y: 255)]])
             light += [darken, lighten]
-            paintOn = (lighten.id, true)
+            if built.smooth == nil { paintOn = (lighten.id, true) }
         }
         if options.neutralGray {
             // Over the photo, in its own pixels, to go where it goes; without one, over the canvas.
@@ -632,7 +779,7 @@ extension EditorSession {
                                name: names.neutralGray, transform: photo?.transform ?? LayerTransform(origin: .zero, size: canvas), parent: nil,
                                blend: .softLight)
             light.append(layer)
-            paintOn = (layer.id, false)
+            if built.smooth == nil { paintOn = (layer.id, false) }
         }
         if !light.isEmpty { place(light, mark: names.lightMark, name: names.lightFolder, above: &anchor, parent: parent) }
         if let tuned = built.inspection {
@@ -666,6 +813,95 @@ extension EditorSession {
         if let paintOn { setUpRetouchBrush(on: paintOn.id, mask: paintOn.mask, faceWidth: faceWidth) }
     }
 
+    /// The Set Up page's skin smoothing, on its own terms: not the layer Auto Portrait made, which has the same mark and
+    /// goes by the Auto and Pro pages.
+    var skinSmoothingLayer: ImageLayer? {
+        let auto = autoPortraitFolder?.id
+        return retouchLayer(marked: PortraitRetouchNames.smoothingMark) { $0.asset != nil && ($0.parentID == nil || $0.parentID != auto) }
+    }
+
+    /// What that layer was smoothed with; nil without one, or where its pixels aren't as they were made any more: painted
+    /// on since, or in a project opened again.
+    var skinSmoothingSettings: SkinSmoothingSettings? { skinSmoothingLayer.flatMap(RetouchSmoothingMemory.shared.settings) }
+
+    /// The photo `layer`, the skin smoothing, is of, whatever is active: the one it was made from, as far as that is known. In a
+    /// project opened again, the layer under its folder that lies where it does and looks the most like it, not a backdrop or
+    /// what was healed on a layer over the photo. Failing that, the active layer.
+    private func smoothedPhoto(of layer: ImageLayer) -> ImageLayer? {
+        let layers = document?.layers ?? []
+        if let id = RetouchSmoothingMemory.shared.photo(of: layer), let photo = layers.first(where: { $0.id == id }), Self.isPhoto(photo, in: layers) {
+            return photo
+        }
+        var outer = layer
+        while let parent = outer.parentID.flatMap({ id in layers.first { $0.id == id } }), Self.isRetouch(parent, in: layers) { outer = parent }
+        if let smooth = layer.asset?.image, let at = layers.firstIndex(where: { $0.id == outer.id }) {
+            let under = layers[..<at].filter {
+                $0.parentID == outer.parentID && Self.isPhoto($0, in: layers) && $0.asset?.image.width == smooth.width && $0.asset?.image.height == smooth.height
+            }
+            let same = under.filter { $0.transform == layer.transform }
+            let near = (same.isEmpty ? under : same).compactMap { photo in
+                photo.asset.flatMap { PortraitPixels.difference($0.image, smooth) }.map { (photo: photo, by: $0) }
+            }
+            if let photo = near.min(by: { $0.by < $1.by })?.photo { return photo }
+        }
+        return activeLayer.flatMap { Self.isPhoto($0, in: layers) ? $0 : nil }
+    }
+
+    /// Smooths the photo again, as it is now and with `settings`, into the layer already there, as one undo step: its mask,
+    /// opacity and place in the layers stay, and so does what the brush is on.
+    @discardableResult
+    func redoSkinSmoothing(_ settings: SkinSmoothingSettings) async -> Bool {
+        guard canBuildPortraitRetouch else { return false }
+        commitTransform()
+        guard let document, let layer = skinSmoothingLayer else { return false }
+        guard let photo = smoothedPhoto(of: layer).map(pixelEditingLayer(for:)), let image = photo.asset?.image else {
+            brushError = String(localized: "Frequency separation and skin smoothing work from a layer with pixels. Select the photo’s layer and try again.")
+            return false
+        }
+        var deep: CGImage?
+        do {
+            if let asset = photo.asset, let wide = try DeepLayer.flattened(asset), !DeepLayer.isHDR(wide) { deep = wide }
+        } catch { brushError = error.localizedDescription; return false }
+        let wide = deep
+        isProjectBusy = true
+        brushError = nil
+        let made: Result<CGImage, Error> = await Task.detached(priority: .userInitiated) {
+            Result { try PortraitPixels.evened(image, deep: wide, faces: settings.radius == nil ? PortraitPixels.facePlaces(in: image) : [], settings: settings) }
+        }.value
+        isProjectBusy = false
+        // The project may have moved on while the pixels were worked out.
+        guard canEditLayers, let current = self.document, current.id == document.id,
+              let now = current.layers.first(where: { $0.id == photo.id }), pixelEditTargetMatches(now, original: photo),
+              let index = current.layers.firstIndex(where: { $0.id == layer.id }), current.layers[index].asset?.image === layer.asset?.image else {
+            brushError = String(localized: "The photo changed while its retouch was being made. Try again.")
+            return false
+        }
+        do {
+            let pixels = try made.get(), name = current.layers[index].name
+            var smoothed = Self.settled(current.layers[index], on: photo, madeUnlinked: false)
+            smoothed.asset = pixels.bitsPerComponent > 8 ? try DeepLayer.asset(pixels, name: name)
+                : ImportedImage(image: pixels, thumbnail: try PixelAdjust.thumbnail(of: pixels), name: name)
+            finishOpacityEdit()
+            beginEdit(String(localized: "Skin Smoothing"))
+            self.document?.layers[index] = smoothed
+            endEdit()
+            RetouchSmoothingMemory.shared.remember(smoothed, settings, of: photo.id)
+            return true
+        } catch { brushError = error.localizedDescription; return false }
+    }
+
+    /// The layer `brush` paints on. For the smoothing the Set Up page's own, and without one the one Auto Portrait made.
+    func retouchLayer(for brush: RetouchBrush) -> ImageLayer? {
+        brush == .smoothing ? skinSmoothingLayer ?? retouchLayer(marked: brush.mark) : retouchLayer(marked: brush.mark)
+    }
+
+    /// The part of the retouch whose layer is the active one, with the Brush in hand, and whether it is on what is meant to
+    /// be painted there rather than, say, the smoothed copy itself.
+    var retouchBrush: (brush: RetouchBrush, isReady: Bool)? {
+        guard tool == .brush, selectedLayerIDs.count <= 1, let id = activeLayerID,
+              let brush = RetouchBrush.allCases.first(where: { retouchLayer(for: $0)?.id == id }) else { return nil }
+        return (brush, isMaskSelected == brush.isOnMask)
+    }
 
     /// The Brush, set up as a retoucher sets it for `id`: soft and faint, sized to the face. On the skin smoothing or a
     /// dual curve's mask, white reveals it a stroke at a time; on the neutral gray, white lightens and black (X) darkens.

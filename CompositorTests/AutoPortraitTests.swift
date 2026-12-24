@@ -45,6 +45,24 @@ import Testing
         return Array(UnsafeBufferPointer(start: d, count: w * h * 4))
     }
 
+    /// In a close-up an eye can lie beyond the picture's edge, a guess of which a little may reach in: nothing is made for it.
+    @Test func anEyeBeyondTheEdgeIsNoEye() throws {
+        let pixels = try Self.image()
+        for (cut, both) in [(150, true), (206, false)] {
+            // The picture without its first columns; the left eye's middle was at 200, its corner at 240.
+            let part = FaceMasks.part(of: pixels, width: 600, columns: cut..<600, rows: 0..<720)
+            let face = Self.face().mapped { CGPoint(x: $0.x - CGFloat(cut), y: $0.y) }
+            let set = try #require(try FaceMasks.masks(for: [face], over: part, width: 600 - cut, height: 720))
+            func most(_ plane: MaskPlane, _ columns: Range<Int>) -> UInt8 {
+                (0..<720).map { y in columns.map { plane.data[y * plane.width + $0] }.max() ?? 0 }.max() ?? 0
+            }
+            for plane in [set.eyeWhites, set.irises, set.liner, set.lids, set.aegyo] {
+                #expect((most(plane, 0..<(290 - cut)) > 60) == both && most(plane, (310 - cut)..<(600 - cut)) > 60)
+            }
+            #expect(set.skin.data[300 * set.width + max(0, 206 - cut)] < 100, "nor is it skin")
+        }
+    }
+
     private func masks() throws -> FaceMaskSet {
         try #require(try FaceMasks.masks(for: Self.face(), pixels: Self.image(), width: 600, height: 720))
     }
@@ -191,6 +209,44 @@ import Testing
         #expect(FaceDetection.overlap(a, CGRect(x: 50, y: 0, width: 100, height: 100)) == 0.5)
         #expect(FaceDetection.overlap(a, CGRect(x: 10, y: 10, width: 20, height: 20)) == 1)
         #expect(FaceDetection.overlap(a, CGRect(x: 200, y: 200, width: 20, height: 20)) == 0)
+    }
+
+    /// A close-up's face goes on past the picture's edges, and its turn is one of a few round numbers.
+    @Test(arguments: [0, Double.pi / 4, -.pi / 4]) func aFaceThatGoesOnPastThePictureHasMasks(yaw: Double) throws {
+        for (zoom, dx, dy) in [(2.0, -300.0, -300.0), (3, -300, -600), (3, -1100, -700)] {
+            var face = Self.face().mapped { CGPoint(x: $0.x * zoom + dx, y: $0.y * zoom + dy) }
+            face.yaw = yaw
+            let small = try Self.image()
+            var pixels = [UInt8](repeating: 255, count: 600 * 720 * 4)
+            for y in 0..<720 { for x in 0..<600 {
+                let sx = Int((Double(x) - dx) / zoom), sy = Int((Double(y) - dy) / zoom)
+                for k in 0..<4 { pixels[(y * 600 + x) * 4 + k] = small[(min(719, max(0, sy)) * 600 + min(599, max(0, sx))) * 4 + k] }
+            } }
+            let set = try #require(try FaceMasks.masks(for: face, pixels: pixels, width: 600, height: 720))
+            let covered = set.skin.data.count { $0 > 200 }
+            #expect(covered > 600 * 720 / 5, "\(covered) at \(zoom) from \(dx), \(dy)")
+        }
+    }
+
+    /// Room round the picture finds no face where there is none, and Set Up then goes by the picture's size.
+    @Test func aPictureWithoutAFaceHasNoneUpClose() throws {
+        let context = try BrushRaster.context(width: 640, height: 480, mask: false)
+        for y in 0..<12 {
+            context.setFillColor(CGColor(srgbRed: 0.3, green: CGFloat(y) / 24 + 0.3, blue: 0.7, alpha: 1))
+            context.fill(CGRect(x: 0, y: y * 40, width: 640, height: 40))
+        }
+        let image = try #require(context.makeImage())
+        #expect(try FaceDetection.closeUp(in: image).isEmpty)
+        #expect(PortraitPixels.facePlaces(in: image).isEmpty)
+    }
+
+    /// Curls beside a face that fills much of the picture are no second face; someone farther off is, and so is anyone beside a small one.
+    @Test func whatIsRoundALargeFaceIsItsOwnPersons() {
+        let large = CGRect(x: 900, y: 400, width: 980, height: 980)
+        #expect(FaceDetection.isPart(CGRect(x: 460, y: 860, width: 690, height: 690), of: large, short: 1590))
+        #expect(FaceDetection.isPart(CGRect(x: 1950, y: 1200, width: 220, height: 220), of: large, short: 1590))
+        #expect(!FaceDetection.isPart(CGRect(x: 80, y: 700, width: 220, height: 220), of: large, short: 1590))
+        #expect(!FaceDetection.isPart(CGRect(x: 460, y: 860, width: 690, height: 690), of: large, short: 4000))
     }
 
     @Test func theCropRoundAFaceStaysInsideThePhoto() throws {

@@ -22,10 +22,16 @@ private extension CGRect {
 /// in tiles, and each face's features are placed again on a crop of the full-size photo, where they land closer than on the
 /// shrunken copy (a first pass at 2048 pixels can put an iris a dozen pixels off on a squinting face).
 nonisolated enum FaceDetection {
-    /// The faces in `image`, left to right, their features refined.
-    static func faces(in image: CGImage) throws -> [FaceLandmarks] {
+    /// The faces in `image`, left to right, their features refined. With `peopleOnly` a small one, found close up, has to be a
+    /// person's: an animal or a pattern can pass for a face there.
+    static func faces(in image: CGImage, peopleOnly: Bool = false) throws -> [FaceLandmarks] {
         var found = try FaceLiquify.detect(in: image)
-        if found.isEmpty { found = try inTiles(image) }
+        if found.isEmpty {
+            // As they are: a closer look would cut them off at the picture's edges again.
+            let close = try closeUp(in: image)
+            if !close.isEmpty { return close.sorted { $0.bounds.midX < $1.bounds.midX } }
+            found = try inTiles(image).filter { !peopleOnly || isPerson($0, in: image) }
+        }
         if found.isEmpty, let brighter = brightened(image) { found = try FaceLiquify.detect(in: brighter) }
         return found.map { refined($0, in: image) }.sorted { $0.bounds.midX < $1.bounds.midX }
     }
@@ -42,11 +48,71 @@ nonisolated enum FaceDetection {
         return (try FaceMasks.inParallel(seen) { refined($0, in: image) }.sorted { $0.bounds.midX < $1.bounds.midX }, more)
     }
 
+    /// The face of a close-up, which goes on past the picture's edges or nearly fills it: only with room round it is one like
+    /// that found at all. Its points may lie outside the picture, as those of any face cut off by an edge do.
+    static func closeUp(in image: CGImage) throws -> [FaceLandmarks] {
+        let whole = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        for border in [0.4, 0.8] as [CGFloat] {
+            let faces = try detectWithBorder(border, in: image).filter { fills(whole, $0, in: whole) }
+            if !faces.isEmpty { return try faces.count == 1 ? twoHeads(in: image) ?? faces : faces }
+        }
+        return []
+    }
+
+    /// Two heads side by side that fill the picture: seen whole they can pass for one face, with an eye from each. Each half of the
+    /// picture shows its own then, where the halves of a single face show none, or the same one again.
+    private static func twoHeads(in image: CGImage) throws -> [FaceLandmarks]? {
+        let whole = CGRect(x: 0, y: 0, width: image.width, height: image.height), half = (whole.width / 2).rounded(.up)
+        for border in [0.4, 0.8] as [CGFloat] {
+            let sides = try FaceMasks.inParallel([0, whole.width - half]) { left -> FaceLandmarks? in
+                let part = CGRect(x: left, y: 0, width: half, height: whole.height)
+                guard let piece = image.cropping(to: part) else { return nil }
+                return try detectWithBorder(border, in: piece).map { $0.mapped { CGPoint(x: $0.x + left, y: $0.y) } }
+                    .filter { fills(whole, $0, in: part) }.max { $0.bounds.width < $1.bounds.width }
+            }.compactMap { $0 }
+            if sides.count == 2, overlap(sides[0].bounds, sides[1].bounds) < 0.4 { return sides }
+        }
+        return nil
+    }
+
+    /// Whether `face` is one of a close-up, its middle in `part` of the picture. Nothing small: that is what the tiles are for,
+    /// which look at it closer.
+    private static func fills(_ whole: CGRect, _ face: FaceLandmarks, in part: CGRect) -> Bool {
+        let b = face.bounds
+        return b.width > min(whole.width, whole.height) * 0.4 && part.contains(CGPoint(x: b.midX, y: b.midY)) && b.intersection(whole).area > b.area * 0.4
+    }
+
+    /// The faces in `image` seen with plain gray round it, a `border` of its longer side wide: a face that fills the picture and is
+    /// cut off by its edges is found only with room round it.
+    static func detectWithBorder(_ border: CGFloat, in image: CGImage, side: CGFloat = 2048) throws -> [FaceLandmarks] {
+        let longest = CGFloat(max(image.width, image.height)), factor = min(1, side / (longest * (1 + border * 2)))
+        let width = (CGFloat(image.width) * factor).rounded(), height = (CGFloat(image.height) * factor).rounded(), room = (longest * border * factor).rounded()
+        let context = try BrushRaster.context(width: Int(width + room * 2), height: Int(height + room * 2), mask: false)
+        context.setFillColor(CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width + room * 2, height: height + room * 2))
+        context.interpolationQuality = .high
+        context.translateBy(x: room, y: room + height)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let framed = context.makeImage() else { throw ExportError.render }
+        let sx = CGFloat(image.width) / width, sy = CGFloat(image.height) / height
+        return try FaceLiquify.detect(in: framed).map { $0.mapped { CGPoint(x: ($0.x - room) * sx, y: ($0.y - room) * sy) } }
+    }
+
     /// The people `seen` leaves out: small faces found close up, large enough to have something to retouch, and not a face on a
     /// poster, a photo or a screen. Rather one too few than a face made of a pattern.
     static func others(than seen: [FaceLandmarks], in image: CGImage) throws -> [FaceLandmarks] {
-        let found = try inTiles(image, besides: seen.map(\.bounds), least: leastWidth(in: image))
+        let short = CGFloat(min(image.width, image.height))
+        let found = try inTiles(image, besides: seen.map(\.bounds), least: leastWidth(in: image)).filter { face in
+            !seen.contains { isPart(face.bounds, of: $0.bounds, short: short) }
+        }
         return zip(found, try FaceMasks.inParallel(found) { isPerson($0, in: image) }).filter(\.1).map(\.0)
+    }
+
+    /// Whether what looks like a face at `box` is only something of the person whose face is at `seen`, in a picture `short` pixels on
+    /// its shorter side. Round a face that takes up much of the picture are its own hair, neck and shoulders, where curls can pass for one.
+    static func isPart(_ box: CGRect, of seen: CGRect, short: CGFloat) -> Bool {
+        seen.width > short * 0.4 && seen.insetBy(dx: seen.width * -0.5, dy: seen.height * -0.5).contains(CGPoint(x: box.midX, y: box.midY))
     }
 
     /// The narrowest face worth adding, in pixels: narrower, its eyes and lips are a few pixels each.

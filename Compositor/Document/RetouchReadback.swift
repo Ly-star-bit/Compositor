@@ -27,6 +27,38 @@ import Foundation
     func held(_ smoothing: Double?, for folder: UUID) { heldSmoothing[folder] = smoothing }
 }
 
+/// The smoothed copies the Set Up page has made, each with the settings it was made with: a slider moved since works one out
+/// again only while it is still as it was made, so nothing painted or healed on it by hand is lost to a slider. Known by the
+/// picture itself, so an undo brings its settings back with it. For this run of the app only.
+@MainActor final class RetouchSmoothingMemory {
+    static let shared = RetouchSmoothingMemory()
+    private struct Made {
+        weak var image: CGImage?
+        var settings: SkinSmoothingSettings
+        /// The layer of the photo it was made from.
+        var photo: UUID
+    }
+    private var made: [Made] = []
+
+    /// `layer`'s pixels have just been made with `settings` from the photo in the layer `photo`.
+    func remember(_ layer: ImageLayer, _ settings: SkinSmoothingSettings, of photo: UUID) {
+        let gone = made.indices.filter { made[$0].image == nil }
+        for index in gone.reversed() { made.remove(at: index) }
+        if let image = layer.asset?.image { made.append(Made(image: image, settings: settings, photo: photo)) }
+    }
+
+    /// What `layer`'s pixels were made with; nil where they are something else.
+    func settings(of layer: ImageLayer) -> SkinSmoothingSettings? { made(for: layer)?.settings }
+
+    /// The layer of the photo they were made from.
+    func photo(of layer: ImageLayer) -> UUID? { made(for: layer)?.photo }
+
+    private func made(for layer: ImageLayer) -> Made? {
+        guard let image = layer.asset?.image else { return nil }
+        return made.last { $0.image === image }
+    }
+}
+
 nonisolated struct BackgroundBlurSettings: Equatable, Sendable {
     var amount = 40.0
     var usesDepth = true
@@ -302,7 +334,7 @@ extension EditorSession {
 
     var retouchState: RetouchState {
         guard let layers = document?.layers else { return RetouchState(layers: []) }
-        let tops = [autoPortraitFolder, makeupFolder, backgroundBlurLayer].compactMap { $0?.id }
+        let tops = [autoPortraitFolder, makeupFolder, backgroundBlurLayer, skinSmoothingLayer].compactMap { $0?.id }
         return RetouchState(layers: layers.filter { tops.contains($0.id) || $0.parentID.map(tops.contains) == true }.map {
             RetouchState.Layer(id: $0.id, name: $0.name, opacity: $0.opacity, isVisible: $0.isVisible, adjustment: $0.adjustment,
                                image: $0.asset.map { ObjectIdentifier($0.image) })
@@ -316,6 +348,12 @@ extension EditorSession {
     @Published private(set) var auto = AutoPortraitOptions()
     @Published private(set) var makeup = MakeupLook.rose.options
     @Published var blur = BackgroundBlurSettings()
+    /// The Set Up page's skin smoothing: what the next one is made with, or the one in the project is worked out again with.
+    @Published var smoothing = SkinSmoothingSettings()
+    /// What the layer in the project had when it was last read or made: the sliders take its settings on only when it has
+    /// others since (an undo, another project), not while one is being moved.
+    private var smoothingRead: SkinSmoothingSettings?
+    private var isSmoothing = false
 
     init() {}
     init(reading session: EditorSession) { read(session) }
@@ -325,6 +363,26 @@ extension EditorSession {
         if let settings = session.autoPortraitSettings, settings != auto { auto = settings }
         if let settings = session.makeupSettings, settings != makeup { makeup = settings }
         if let settings = session.backgroundBlurSettings, settings != blur { blur = settings }
+        guard !isSmoothing else { return }
+        // With none there the sliders are the next one's, so whichever is there after that is read afresh.
+        let settings = session.skinSmoothingSettings
+        if let settings, settings != smoothingRead { smoothing = settings }
+        smoothingRead = settings
+    }
+
+    /// The smoothing in the project worked out again, once a slider is let go, where it is still as it was made; `anyway`,
+    /// for the button, whatever has been done to it, and with the photo as it is now. Moved again meanwhile, it goes once more.
+    func redoSmoothing(in session: EditorSession, anyway: Bool = false) async {
+        guard !isSmoothing else { return }
+        isSmoothing = true
+        defer { isSmoothing = false }
+        var anyway = anyway
+        while anyway || session.skinSmoothingSettings.map({ $0 != smoothing }) == true {
+            anyway = false
+            let settings = smoothing
+            guard await session.redoSkinSmoothing(settings) else { return }
+            smoothingRead = settings
+        }
     }
 
     func change(_ options: AutoPortraitOptions, in session: EditorSession, standalone: Bool = true) {

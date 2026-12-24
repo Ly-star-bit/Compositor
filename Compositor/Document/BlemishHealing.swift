@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// Takes the spots found on the skin out of a copy of the photo: the tone of the skin round each goes over into its middle,
 /// and the texture on it is that of clean skin close by. So the skin keeps its pores and its grain, where a smoothed copy
@@ -34,6 +35,20 @@ nonisolated enum BlemishHealing {
             }
         }
         guard let image = result.makeImage() else { throw ExportError.render }
+        return image
+    }
+
+    /// `copy` with the places in `spots` as they are in `photo`, a picture of the same size.
+    static func keeping(_ spots: MaskPlane, of photo: CGImage, in copy: CGImage) throws -> CGImage {
+        let context = copy.bitsPerComponent > 8 ? try DeepLayer.canonical(copy) : try BrushRaster.copy(copy)
+        let bounds = CGRect(x: 0, y: 0, width: copy.width, height: copy.height)
+        context.translateBy(x: 0, y: bounds.height)
+        context.scaleBy(x: 1, y: -1)
+        context.clip(to: bounds, mask: try spots.image(width: copy.width, height: copy.height))
+        context.setBlendMode(.copy)
+        context.interpolationQuality = .none
+        context.draw(photo, in: bounds)
+        guard let image = context.makeImage() else { throw ExportError.render }
         return image
     }
 
@@ -114,10 +129,10 @@ nonisolated enum BlemishHealing {
         func column(_ x: Int) -> Int { min(width - 1, max(0, Int((CGFloat(x + left) + 0.5) / scale.width) - x0)) }
         func row(_ y: Int) -> Int { min(height - 1, max(0, Int((CGFloat(y + top) + 0.5) / scale.height) - y0)) }
 
-        /// Whether a box of the part worked on is all clean skin.
-        func isClean(_ x: Int, _ y: Int, _ w: Int, _ h: Int, loosely: Bool) -> Bool {
+        /// Whether a box of the part worked on is all clean skin, or all but a `share` of it.
+        func isClean(_ x: Int, _ y: Int, _ w: Int, _ h: Int, loosely: Bool, but share: Double = 0) -> Bool {
             let x0 = column(x), x1 = column(x + w - 1) + 1, y0 = row(y), y1 = row(y + h - 1) + 1, sums = loosely ? loose : strict, line = width + 1
-            return sums[y1 * line + x1] - sums[y0 * line + x1] - sums[y1 * line + x0] + sums[y0 * line + x0] == 0
+            return Double(sums[y1 * line + x1] - sums[y0 * line + x1] - sums[y1 * line + x0] + sums[y0 * line + x0]) <= share * Double((x1 - x0) * (y1 - y0))
         }
     }
 
@@ -142,8 +157,16 @@ nonisolated enum BlemishHealing {
             let size = max(hx1 - hx0, hy1 - hy0), ring = max(3, size / 4)
             let x0 = max(0, hx0 - ring), y0 = max(0, hy0 - ring), w = min(width, hx1 + ring) - x0, h = min(height, hy1 + ring) - y0
             guard w > 2, h > 2 else { continue }
-            // 1 the ring, 2 the spot, 0 what is neither: another spot, or no skin.
-            var role = [UInt8](repeating: 0, count: w * h), inside: [Int] = [], round: [Int] = []
+            // 1 the ring, 2 the spot, 0 what is neither: another spot, or no skin. The skin's soft edge, with some of what is beside
+            // it in its tone, is in the ring only if there is little else. But where it is more surely skin farther out, it is the spot
+            // that makes it soft: skin reddened round one is part of the ring, or the healed place is paler than what is round it.
+            var role = [UInt8](repeating: 0, count: w * h), inside: [Int] = [], round: [Int] = [], edge: [Int] = []
+            let middleX = Double(hx0 + hx1) / 2, middleY = Double(hy0 + hy1) / 2
+            func opensOut(_ x: Int, _ y: Int) -> Bool {
+                let dx = Double(x) + 0.5 - middleX, dy = Double(y) + 0.5 - middleY, on = Double(ring) / max(1, hypot(dx, dy))
+                let farther = field.row(y + Int((dy * on).rounded())) * field.width + field.column(x + Int((dx * on).rounded()))
+                return field.skin[farther] > field.skin[field.row(y) * field.width + field.column(x)]
+            }
             for y in 0..<h {
                 let my = field.row(y + y0)
                 for x in 0..<w {
@@ -151,15 +174,24 @@ nonisolated enum BlemishHealing {
                     if cx >= 0, cy >= 0, cx < hole.columns.count, cy < hole.rows.count, hole.isIn[cy * hole.columns.count + cx] {
                         role[y * w + x] = 2
                         inside.append(y * w + x)
-                    } else if field.isClean(x + x0, y + y0, 1, 1, loosely: true) {
-                        role[y * w + x] = 1
+                    } else if field.isClean(x + x0, y + y0, 1, 1, loosely: false) {
                         round.append(y * w + x)
+                    } else if field.isClean(x + x0, y + y0, 1, 1, loosely: true) {
+                        if opensOut(x + x0, y + y0) { round.append(y * w + x) } else { edge.append(y * w + x) }
                     }
                 }
             }
+            if round.count < max(8, edge.count) { round += edge }
             guard round.count >= 8 else { continue }
             var here = [SIMD4<Float>](repeating: .zero, count: w * h)
             for y in 0..<h { for x in 0..<w { here[y * w + x] = shown(x + x0, y + y0) } }
+            for i in round { role[i] = 1 }
+            // Nor is a hair or a freckle beside the spot the skin's tone: what is much darker than all that is near it. A shade
+            // that goes on across the spot is.
+            let near = evened(here, where: role.map { $0 == 1 }, width: w, height: h, radius: ring), offs = round.map { light(here[$0] - near[$0]) }
+            let most = max(20, 3 * offs.map(abs).sorted()[offs.count / 2])
+            for (i, off) in zip(round, offs) where off < -most { role[i] = 0 }
+            round.removeAll { role[$0] == 0 }
             let ringSample = stride(from: 0, to: round.count, by: max(1, round.count / 400)).map { round[$0] }
             let holeSample = stride(from: 0, to: inside.count, by: max(1, inside.count / 200)).map { inside[$0] }
             /// The fine detail about a pixel: what sets it off from those beside it.
@@ -169,16 +201,18 @@ nonisolated enum BlemishHealing {
             }
             let ringDetail = ringSample.reduce(Float(0)) { $0 + detail(x0 + $1 % w, y0 + $1 / w) } / Float(ringSample.count)
             let ringTone = ringSample.reduce(SIMD4<Float>.zero) { $0 + here[$1] } / Float(ringSample.count)
+            let ringSpread = ringSample.reduce(Float(0)) { $0 + ((here[$1] - ringTone) * (here[$1] - ringTone)).sum() } / Float(ringSample.count)
 
-            // The clean skin near by that is as fine in its grain, the evenest and nearest in its tone.
+            // The clean skin near by that is as fine in its grain, no less even and the nearest in its tone. Where the skin shines or has
+            // hairs all over, some of that is let in: even so it is nearer to that skin than none.
             var best: (cost: Float, dx: Int, dy: Int)?
-            for loosely in [false, true] where best == nil {
+            for (loosely, share) in [(false, 0), (true, 0), (true, 0.1), (true, 0.25)] where best == nil {
                 for away in [1.02, 1.25, 1.55, 1.95, 2.5, 3.2, 4.1, 5.2] {
                     for turn in 0..<20 {
                         let angle = (Double(turn) + away) / 20 * 2 * .pi
                         let dx = Int((cos(angle) * away * Double(max(w, h))).rounded()), dy = Int((sin(angle) * away * Double(max(w, h))).rounded())
                         guard abs(dx) >= hx1 - hx0 || abs(dy) >= hy1 - hy0, x0 + dx >= 0, y0 + dy >= 0, x0 + dx + w <= width, y0 + dy + h <= height,
-                              field.isClean(x0 + dx, y0 + dy, w, h, loosely: loosely) else { continue }
+                              field.isClean(hx0 + dx, hy0 + dy, hx1 - hx0, hy1 - hy0, loosely: loosely, but: share) else { continue }
                         var sum = SIMD4<Float>.zero, squares = SIMD4<Float>.zero, grain: Float = 0
                         for i in holeSample {
                             let x = x0 + dx + i % w, y = y0 + dy + i / w, v = shown(x, y)
@@ -186,7 +220,7 @@ nonisolated enum BlemishHealing {
                         }
                         let n = Float(holeSample.count), mean = sum / n, off = mean - ringTone, spread = (squares / n - mean * mean).sum()
                         grain = grain / n - ringDetail
-                        let cost = (spread + (off * off).sum() * 0.15 + grain * grain * 6 + 1) * Float(1 + 0.12 * away)
+                        let cost = (max(0, spread - ringSpread) + (off * off).sum() * 0.15 + grain * grain * (6 + 200 / (ringDetail * ringDetail + 1)) + 1) * Float(1 + 0.12 * away)
                         if cost < best?.cost ?? .infinity { best = (cost, dx, dy) }
                     }
                 }
@@ -196,14 +230,15 @@ nonisolated enum BlemishHealing {
             if let best {
                 for i in texture.indices { texture[i] = shown(x0 + best.dx + i % w, y0 + best.dy + i / w) }
                 // No more of it than grain is: a hair or a gleam in that skin isn't.
-                let most = SIMD4<Float>(repeating: 3 + ringDetail * 3)
-                texture = zip(texture, evened(texture, where: nil, width: w, height: h, radius: min(pore, ring))).map { ($0 - $1).clamped(lowerBound: -most, upperBound: most) }
+                let limit = SIMD4<Float>(repeating: 3 + ringDetail * 3)
+                texture = zip(texture, evened(texture, where: nil, width: w, height: h, radius: min(pore, ring))).map { ($0 - $1).clamped(lowerBound: -limit, upperBound: limit) }
             }
             // The ring's tone, evened out as its grain is no tone, and from there across the spot.
-            var tone = evened(here, where: role.map { $0 == 1 }, width: w, height: h, radius: max(1, ring / 2))
+            var tone = evened(here, where: role.map { $0 == 1 }, width: w, height: h, radius: max(1, ring / 4))
             let middle = round.reduce(SIMD4<Float>.zero) { $0 + tone[$1] } / Float(round.count)
             for i in inside { tone[i] = middle }
             tone.withUnsafeMutableBytes { heal_membrane($0.baseAddress!.assumingMemoryBound(to: Float.self), role, w, h, 0) }
+            shade(&tone, from: here, role: role, inside: inside, round: round, width: w, height: h, radius: max(1, min(pore, ring) / 2))
             for i in inside {
                 let color = texture[i] + tone[i], alpha = min(255, max(0, here[i].w))
                 let p = result + (i / w + y0 + field.top) * resultRow + (i % w + x0 + field.left) * 4
@@ -211,6 +246,39 @@ nonisolated enum BlemishHealing {
                 p[3] = T(alpha * unit)
             }
         }
+    }
+
+    /// Across a fold or the edge of a beard the tone from all sides makes a flat disc: there `tone` gets back the light and shade the
+    /// place itself has. Blood takes hardly any red out of the light, so what the red is darker by than the tone round it is shade, but
+    /// for a part that goes with how red the place is. Where the skin round the spot is even its tone stays as it is, as the light and
+    /// shade there are the spot's own.
+    private static func shade(_ tone: inout [SIMD4<Float>], from here: [SIMD4<Float>], role: [UInt8], inside: [Int], round: [Int],
+                              width: Int, height: Int, radius: Int) {
+        // How uneven the skin round it is, but for the light that falls away evenly.
+        let n = Float(round.count), lights = round.map { 0.299 * tone[$0].x + 0.587 * tone[$0].y + 0.114 * tone[$0].z }
+        let mean = lights.reduce(0, +) / n, mx = round.reduce(Float(0)) { $0 + Float($1 % width) } / n, my = round.reduce(Float(0)) { $0 + Float($1 / width) } / n
+        var slope = SIMD2<Float>.zero, across = SIMD2<Float>(repeating: 1e-3), off: Float = 0, darkest: Float = 0, lightest: Float = 0
+        for (i, light) in zip(round, lights) {
+            let at = SIMD2(Float(i % width) - mx, Float(i / width) - my)
+            slope += at * (light - mean); across += at * at
+        }
+        slope /= across
+        for (i, light) in zip(round, lights) {
+            let left = light - mean - (slope * SIMD2(Float(i % width) - mx, Float(i / width) - my)).sum()
+            off += left * left; darkest = min(darkest, left); lightest = max(lightest, left)
+        }
+        // Pores and grain are averaged out of it: an even cheek stays under 3 parts in 100.
+        let share = min(1, ((off / n).squareRoot() / max(1, mean) - 0.03) / 0.03)
+        guard share > 0 else { return }
+        let own = evened(here, where: role.map { $0 > 0 }, width: width, height: height, radius: radius)
+        func flush(_ v: SIMD4<Float>) -> Float { log((v.x + 3) / (v.y + 3)) }
+        var both: Float = 0, squares: Float = 1e-6
+        let dark = inside.map { log((own[$0].x + 3) / (tone[$0].x + 3)) }, red = inside.map { flush(own[$0]) - flush(tone[$0]) }
+        for (a, b) in zip(dark, red) { both += a * b; squares += b * b }
+        let withRed = min(0, max(-0.4, both / squares))
+        // No more of either than there is round it.
+        let least = log(max(0.4, 1 + 1.2 * darkest / max(1, mean))), most = log(1 + 1.2 * lightest / max(1, mean))
+        for (k, i) in inside.enumerated() { tone[i] *= exp(share * min(most, max(least, dark[k] - withRed * red[k]))) }
     }
 
     /// `values` averaged over the pixels within `radius` that are `isKnown`, at those that are; nil when all are.
