@@ -68,7 +68,8 @@ nonisolated extension CameraRawSettings {
     }
 
     /// The same look on a picture `factor` times the size: the sliders whose reach is in pixels (Sharpening's Radius,
-    /// Color noise's Smoothness, Glow's Spread and Grain's Size) reach as much farther, as far as each goes. The others
+    /// Color noise's Smoothness, Glow's Spread and Grain's Size) reach as much farther, as far as each goes. Sharpening's
+    /// Masking, told from slopes a few pixels long, moves so that about as much of the picture is sharpened. The others
     /// reach a share of the picture already.
     func sized(by factor: Double) -> Self {
         guard factor.isFinite, factor > 0, factor != 1 else { return self }
@@ -78,7 +79,13 @@ nonisolated extension CameraRawSettings {
             return min(100, max(0, ((least + value / 100 * span) * factor - least) / span * 100))
         }
         var result = self
-        if detail.sharpenAmount != 0 { result.detail.sharpenRadius = moved(detail.sharpenRadius, least: 0.5, span: 2.5) }
+        if detail.sharpenAmount != 0 {
+            result.detail.sharpenRadius = moved(detail.sharpenRadius, least: 0.5, span: 2.5)
+            // Its threshold goes as e^(2.8 × Masking / 100) − 1 (see `sharpen_mask`). A photo's slopes don't quite double at
+            // half the size, as its finest detail is lost: over 33 photos, by 1/√factor the mask let through what it had.
+            let threshold = (exp(2.8 * detail.sharpenMasking / 100) - 1) / factor.squareRoot()
+            result.detail.sharpenMasking = min(100, log(1 + threshold) / 2.8 * 100)
+        }
         if detail.noiseColor != 0 {
             let reach = detail.noiseColor / 100 * 4
             result.detail.noiseColorSmoothness = moved(detail.noiseColorSmoothness, least: 1.5 + reach / 2, span: reach)

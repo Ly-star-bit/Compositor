@@ -4,7 +4,8 @@ import Testing
 @testable import Compositor
 
 /// What Camera Raw's controls do to a photo against what they say: the curve drawn is the curve applied, nearly nothing
-/// changes nearly nothing, a lens is the photo's own, and Auto leaves a studio's backdrop alone.
+/// changes nearly nothing, a lens is the photo's own, Auto leaves a studio's backdrop alone, Shadows and softening keep
+/// to a picture's own colors, and Masking lets skin go before lashes.
 @MainActor struct CameraRawTuningTests {
     /// Every gray from black to white, left to right.
     private static func grays() throws -> CGImage {
@@ -167,5 +168,353 @@ import Testing
         let image = try Self.picture(width: 120, height: 80) { x, _ in (0.10, 0.25, 0.70 + 0.02 * Double(x) / 120) }
         let raw = try #require(CameraRawAuto(image)?.solve())
         #expect(raw.exposure <= 0.5, "exposure \(raw.exposure)")
+    }
+
+    /// Every pixel's red, green and blue, 0…255, row by row.
+    private static func colors(_ image: CGImage) throws -> [SIMD3<Double>] {
+        let context = try BrushRaster.copy(image)
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        return withExtendedLifetime(context) {
+            (0..<(image.width * image.height)).map { i in
+                let pixel = bytes + i / image.width * context.bytesPerRow + i % image.width * 4
+                return SIMD3(Double(pixel[0]), Double(pixel[1]), Double(pixel[2]))
+            }
+        }
+    }
+    private static func brightness(_ color: SIMD3<Double>) -> Double { 0.2126 * color.x + 0.7152 * color.y + 0.0722 * color.z }
+    /// How far a color's hue is from another's, in degrees.
+    private static func turned(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double {
+        func hue(_ c: SIMD3<Double>) -> Double { atan2((c.y - c.z) * 3.0.squareRoot() / 2, c.x - (c.y + c.z) / 2) * 180 / .pi }
+        let off = abs(hue(a) - hue(b))
+        return min(off, 360 - off)
+    }
+    /// A pale wall with a fine weave, as bright as Shadows' table goes, and in the middle a black jacket with a shirt of
+    /// `color` under it, every other thread of it `gap` as bright.
+    private static func jacket(width: Int, shirt color: SIMD3<Double>, gap: Double) throws -> CGImage {
+        let height = width * 2 / 3
+        return try picture(width: width, height: height) { x, y in
+            let across = abs(Double(x) / Double(width) - 0.5), down = abs(Double(y) / Double(height) - 0.5), thread = (x + y) % 2 == 1
+            if across < 0.08, down < 0.2 { let c = color * (thread ? 1 : gap) / 255; return (c.x, c.y, c.z) }
+            let gray = (across < 0.3 && down < 0.35 ? (thread ? 16.0 : 12) : (thread ? 248 : 236)) / 255
+            return (gray, gray, gray)
+        }
+    }
+    /// The shirt's threads and the gaps between them.
+    private static func shirt(_ image: CGImage) throws -> (threads: [SIMD3<Double>], gaps: [SIMD3<Double>]) {
+        let all = try colors(image), width = image.width, height = image.height
+        var threads: [SIMD3<Double>] = [], gaps: [SIMD3<Double>] = []
+        for y in (height * 2 / 5)..<(height * 3 / 5) {
+            for x in (width * 9 / 20)..<(width * 11 / 20) { if (x + y) % 2 == 1 { threads.append(all[y * width + x]) } else { gaps.append(all[y * width + x]) } }
+        }
+        return (threads, gaps)
+    }
+
+    /// Nothing in the table Shadows goes by for bright pictures may swing: a gain under −1 turns texture inside out, and
+    /// one of 5 takes a dark blue shirt to white.
+    @Test func shadowsTableIsSmoothForBrightPictures() throws {
+        let tables = try #require(CameraRawShadows.tables)
+        for (set, amounts) in tables.coefficients.enumerated() {
+            for (amount, terms) in zip(tables.amounts, amounts) {
+                let finite = terms.allSatisfy { $0.isFinite }
+                #expect(finite, "set \(set), Shadows \(amount)")
+                for term in 1...2 {
+                    let first = (term * tables.kCount + tables.kCount - 1) * tables.xCount, row = terms[first..<(first + tables.xCount)]
+                    let step = zip(row, row.dropFirst()).map { abs($0 - $1) }.max()!
+                    #expect(row.min()! > -1 && row.max()! < 1.5 && step < 0.8, "set \(set), Shadows \(amount), term \(term): \(row.min()!) to \(row.max()!), a step of \(step)")
+                }
+            }
+        }
+    }
+
+    /// In a bright picture, dark cloth keeps its weave the right way round and about as strong, at any depth of gray.
+    @Test(arguments: [1200, 600]) func shadowsKeepsTheWeaveOfDarkCloth(width: Int) throws {
+        for gray in [55.0, 65, 75, 87, 100, 115, 130, 150] {
+            let image = try Self.jacket(width: width, shirt: SIMD3(repeating: gray), gap: 0.8), before = try Self.shirt(image)
+            func contrast(_ cloth: (threads: [SIMD3<Double>], gaps: [SIMD3<Double>])) -> Double {
+                let threads = cloth.threads.reduce(0.0) { $0 + $1.y } / Double(cloth.threads.count)
+                return threads - cloth.gaps.reduce(0.0) { $0 + $1.y } / Double(cloth.gaps.count)
+            }
+            for amount in [100.0, 50, 25, -50, -100] {
+                var raw = CameraRawSettings()
+                raw.shadows = amount
+                let kept = contrast(try Self.shirt(raw.apply(image))) / contrast(before)
+                #expect(kept > 0.1 && kept < 4, "\(width) wide, gray \(gray), Shadows \(amount): \(kept) of its weave")
+            }
+        }
+    }
+
+    /// Beside white, a gray ramp only gets lighter from end to end, whichever way Shadows goes.
+    @Test(arguments: [1200, 600]) func shadowsNeverTurnsARampAround(width: Int) throws {
+        let height = width * 2 / 3
+        let image = try Self.picture(width: width, height: height) { x, y in
+            let across = Double(x) / Double(width), down = abs(Double(y) / Double(height) - 0.5)
+            let gray = (0.1..<0.9).contains(across) && down < 0.2 ? (across - 0.1) / 0.8 : ((x + y) % 2 == 1 ? 252.0 : 244) / 255
+            return (gray, gray, gray)
+        }
+        for amount in [100.0, 75, 50, 25, -50, -100] {
+            var raw = CameraRawSettings()
+            raw.shadows = amount
+            let row = try Self.colors(raw.apply(image))[(height / 2 * width + width / 10)..<(height / 2 * width + width * 9 / 10)]
+            var lightest = 0.0, fall = 0.0
+            for color in row { lightest = max(lightest, color.y); fall = max(fall, lightest - color.y) }
+            #expect(fall <= 2, "\(width) wide, Shadows \(amount): falls \(fall) levels")
+        }
+    }
+
+    /// A lift stops at white by the color, not by the channel: a blue shirt gets light, not cyan.
+    @Test(arguments: [1200, 600]) func shadowsLiftsAStrongColorWithoutTurningIt(width: Int) throws {
+        for color in [SIMD3(30.0, 70, 200), SIMD3(40, 90, 160), SIMD3(190, 50, 30)] {
+            let image = try Self.jacket(width: width, shirt: color, gap: 0.65), before = try Self.shirt(image)
+            for amount in [50.0, 100] {
+                var raw = CameraRawSettings()
+                raw.shadows = amount
+                let after = try Self.shirt(raw.apply(image))
+                let turned = zip(before.threads + before.gaps, after.threads + after.gaps).map { Self.turned($0, $1) }.max()!
+                #expect(turned < 3, "\(width) wide, \(color), Shadows \(amount): the hue turned \(turned)°")
+                #expect(after.gaps[0].max() > before.gaps[0].max() + 5, "\(width) wide, \(color), Shadows \(amount): not lifted")
+            }
+        }
+    }
+
+    /// Nor does it end in one flat color: lifted until its brightest channel is at white, cloth keeps its folds and weave.
+    @Test(arguments: [1200, 600]) func shadowsKeepsTheWeaveOfColoredCloth(width: Int) throws {
+        for color in [SIMD3(40.0, 70, 170), SIMD3(60, 110, 240), SIMD3(190, 50, 30), SIMD3(200, 120, 95)] {
+            let image = try Self.jacket(width: width, shirt: color, gap: 0.65), before = try Self.shirt(image)
+            func contrast(_ cloth: (threads: [SIMD3<Double>], gaps: [SIMD3<Double>])) -> Double {
+                let threads = cloth.threads.reduce(0.0) { $0 + Self.brightness($1) } / Double(cloth.threads.count)
+                return threads - cloth.gaps.reduce(0.0) { $0 + Self.brightness($1) } / Double(cloth.gaps.count)
+            }
+            for amount in [50.0, 100] {
+                var raw = CameraRawSettings()
+                raw.shadows = amount
+                let kept = contrast(try Self.shirt(raw.apply(image))) / contrast(before)
+                #expect(kept > 0.2 && kept < 4, "\(width) wide, \(color), Shadows \(amount): \(kept) of its weave")
+            }
+        }
+    }
+
+    /// Texture and Clarity below zero take the color along with the brightness: the line between two lips doesn't come up
+    /// glowing red, a speck of blue in black hair doesn't light up, and shine takes on some of the skin around it.
+    @Test func softeningTakesTheColorAlong() throws {
+        let width = 900, height = 600, skin = SIMD3(214.0, 160, 136), line = SIMD3(60.0, 14, 12)
+        func within(_ x: Int, _ y: Int, of centerX: Int, _ centerY: Int, _ radius: Int) -> Bool { (x - centerX) * (x - centerX) + (y - centerY) * (y - centerY) < radius * radius }
+        func color(_ x: Int, _ y: Int) -> SIMD3<Double> {
+            if abs(y - 150) < 3 { return line }
+            if within(x, y, of: 200, 400, 12) { return SIMD3(repeating: 255) }
+            if x >= 450 && y >= 300 { return within(x, y, of: 650, 420, 3) ? SIMD3(0, 0, 6) : SIMD3(40, 38, 36) }
+            return skin
+        }
+        let image = try Self.picture(width: width, height: height) { x, y in let c = color(x, y) / 255; return (c.x, c.y, c.z) }
+        let plain = try Self.picture(width: width, height: height) { x, y in let gray = Self.brightness(color(x, y)) / 255; return (gray, gray, gray) }
+        for (texture, clarity) in [(-60.0, -30.0), (0, -100), (-100, -100)] {
+            var raw = CameraRawSettings()
+            raw.texture = texture
+            raw.clarity = clarity
+            let made = try Self.colors(raw.apply(image)), asked = try Self.colors(raw.apply(plain)), name = "Texture \(texture), Clarity \(clarity)"
+            func at(_ x: Int, _ y: Int) -> SIMD3<Double> { made[y * width + x] }
+            let lip = at(450, 150)
+            #expect(Self.brightness(lip) > Self.brightness(line) + 3 && lip.x - lip.z < (line.x - line.z) + 8, "\(name): the line came up red, \(lip)")
+            let speck = at(650, 420)
+            #expect(speck.max() - speck.min() < 12, "\(name): the speck came up blue, \(speck)")
+            let shine = at(200, 400)
+            #expect(shine.x >= shine.z + 3, "\(name): the shine is still gray, \(shine)")
+            // A picture without color gets the brightness asked for, and stays without it.
+            #expect(asked.allSatisfy { $0.x == $0.y && $0.y == $0.z }, "\(name): gray took on color")
+            let off = zip(made, asked).map { abs(Self.brightness($0) - $1.x) }.max()!
+            #expect(off < 2, "\(name): the brightness is \(off) from what was asked")
+        }
+    }
+
+    /// Where two colors are as bright as each other there is nothing to smooth, and neither runs into the other.
+    @Test func softeningKeepsColorsApart() throws {
+        let rose = (200.0 / 255, 120.0 / 255, 110.0 / 255), green = (96.0 / 255, 151.0 / 255, 120.0 / 255)
+        let image = try Self.picture(width: 900, height: 400) { x, _ in x < 450 ? rose : green }
+        var raw = CameraRawSettings()
+        raw.texture = -100
+        raw.clarity = -100
+        let before = try Self.colors(image), after = try Self.colors(raw.apply(image))
+        let off = zip(before, after).map { max(abs($0.x - $1.x), abs($0.y - $1.y), abs($0.z - $1.z)) }.max()!
+        #expect(off <= 5, "\(off) levels ran over")
+    }
+
+    /// Above zero a color keeps its proportions, as before.
+    @Test func sharpeningTextureKeepsAColorsProportions() throws {
+        let image = try Self.picture(width: 900, height: 300) { x, _ in let light = x / 6 % 2 == 0 ? 0.8 : 0.6; return (light, light * 0.7, light * 0.5) }
+        var raw = CameraRawSettings()
+        raw.texture = 60
+        raw.clarity = 40
+        let before = try Self.colors(image), after = try Self.colors(raw.apply(image))
+        let off = after.map { max(abs($0.y - $0.x * 0.7), abs($0.z - $0.x * 0.5)) }.max()!
+        #expect(off < 1.5 && after != before, "\(off) levels off")
+    }
+
+    /// Skin with soft texture on the left, plain noise in the middle past a lash, and a faint outline on the right.
+    private static func lash(width: Int = 900, height: Int = 600, noise: Double, scale: Double = 1) throws -> CGImage {
+        var state: UInt64 = 7
+        func unit() -> Double {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Double(state >> 11) / Double(1 << 53)
+        }
+        return try picture(width: width, height: height) { column, row in
+            let x = Double(column) / scale, y = Double(row) / scale
+            var gray = 150 + noise * (unit() + unit() - 1)
+            if x < 300 { gray += 4 * sin(x / 9) * sin(y / 11) }
+            if abs(x - 450 + 0.4 * (y - 300)) < 2, abs(y - 300) < 200 { gray -= 110 }
+            if x >= 700 { gray -= 14 }
+            return (gray / 255, gray / 255, gray / 255)
+        }
+    }
+    /// How far sharpening at `masking` moves the lash, the soft skin, the noise and the outline.
+    private static func moved(_ image: CGImage, masking: Double, _ edit: (inout CameraRawSettings) -> Void = { _ in }) throws -> [String: Double] {
+        var raw = CameraRawSettings()
+        raw.detail.sharpenAmount = 100
+        raw.detail.sharpenMasking = masking
+        edit(&raw)
+        let before = try colors(image), after = try colors(raw.apply(image))
+        var sums: [String: (Double, Double)] = [:]
+        for y in 150..<450 {
+            for x in 50..<702 {
+                let lash = abs(Double(x) - 450 + 0.4 * (Double(y) - 300))
+                let place = lash < 4 ? "lash" : x < 250 ? "skin" : (560..<680).contains(x) ? "noise" : x >= 698 ? "outline" : ""
+                let i = y * image.width + x, sum = sums[place] ?? (0, 0)
+                sums[place] = (sum.0 + abs(after[i].y - before[i].y), sum.1 + 1)
+            }
+        }
+        return sums.mapValues { $0.0 / $0.1 }
+    }
+
+    /// Masking lets go of smooth skin and noise first, then of faint outlines, and holds on to a lash to the end; and
+    /// there is no jump at its start.
+    @Test func maskingLetsSkinGoBeforeLashes() throws {
+        for noise in [6.0, 14] {
+            for edit in [{ _ in }, { $0.detail.sharpenRadius = 60; $0.detail.sharpenDetail = 80 }] as [(inout CameraRawSettings) -> Void] {
+                let image = try Self.lash(noise: noise), whole = try Self.moved(image, masking: 0, edit)
+                var last = whole.mapValues { _ in 1.0 }
+                for masking in [1.0, 20, 40, 60, 80, 100] {
+                    let left = try Self.moved(image, masking: masking, edit).reduce(into: [String: Double]()) { $0[$1.key] = $1.value / whole[$1.key]! }
+                    let name = "noise \(noise), Masking \(masking): \(left)"
+                    #expect(left.allSatisfy { $0.value <= last[$0.key]! + 0.03 }, "more is sharpened, \(name)")
+                    if masking == 1 { #expect(left.values.min()! > 0.95, "a jump, \(name)") }
+                    if masking == 20 { #expect(left["noise"]! < 0.75 && left["skin"]! < 0.75 && left["outline"]! > 0.9, "\(name)") }
+                    if masking >= 40 { #expect(left["noise"]! < 0.15 && left["skin"]! < 0.15, "\(name)") }
+                    if masking == 60 { #expect(left["outline"]! > 0.35, "\(name)") }
+                    if masking == 100 { #expect(left["outline"]! < 0.1, "\(name)") }
+                    #expect(left["lash"]! > 0.9, "\(name)")
+                    last = left
+                }
+            }
+        }
+    }
+
+    /// Where a cutout ends is no edge of the picture's: with Masking up its rim is let go like the skin beside it.
+    @Test func maskingDoesNotTakeACutoutsRimForAnEdge() throws {
+        let cut = try BrushRaster.copy(try Self.lash(noise: 6)), width = 900
+        cut.clear(CGRect(x: 620, y: 0, width: 280, height: 600))
+        let image = try #require(cut.makeImage()), before = try Self.colors(image)
+        func rim(_ masking: Double) throws -> Double {
+            var raw = CameraRawSettings()
+            raw.detail.sharpenAmount = 100
+            raw.detail.sharpenMasking = masking
+            let after = try Self.colors(raw.apply(image))
+            return (100..<500).map { abs(after[$0 * width + 619].y - before[$0 * width + 619].y) }.reduce(0, +) / 400
+        }
+        let whole = try rim(0), masked = try rim(50)
+        #expect(whole > 10 && masked < whole / 10, "\(masked) levels of \(whole)")
+    }
+
+    /// Option on Masking shows what the sharpening really gets, whatever else has been done to the picture before it.
+    @Test func maskingsViewIsTheMaskUsed() throws {
+        let image = try Self.lash(noise: 10)
+        var raw = CameraRawSettings()
+        raw.exposure = 0.3
+        raw.contrast = 20
+        raw.curve.lights = 20
+        raw.clarity = 20
+        raw.detail.noiseLuminance = 40
+        raw.detail.sharpenMasking = 50
+        let view = try Self.colors(raw.apply(image, sharpenMask: true)), before = try Self.colors(raw.apply(image))
+        raw.detail.sharpenAmount = 100
+        let masked = try Self.colors(raw.apply(image))
+        raw.detail.sharpenMasking = 0
+        let whole = try Self.colors(raw.apply(image)), allWhite = try Self.colors(raw.apply(image, sharpenMask: true))
+        var off = 0.0, count = 0.0
+        for i in view.indices where abs(whole[i].y - before[i].y) >= 12 && whole[i].y > 0 && whole[i].y < 255 {
+            off += abs((masked[i].y - before[i].y) / (whole[i].y - before[i].y) - view[i].y / 255)
+            count += 1
+        }
+        #expect(count > 1000 && off / count < 0.05, "\(off / count) apart over \(count) pixels")
+        #expect(view.contains { $0.y > 240 } && view.contains { $0.y < 10 })
+        #expect(allWhite.allSatisfy { $0.y == 255 }, "at 0 everything is sharpened")
+    }
+
+    /// The mask is told from what is near a pixel alone, so a part of a picture has the whole one's, and so has the small
+    /// copy worked on while a slider is dragged.
+    @Test func maskingIsTheSameInAPartAndInASmallCopy() throws {
+        let image = try Self.lash(noise: 6), width = image.width
+        var raw = CameraRawSettings()
+        raw.detail.sharpenMasking = 50
+        let whole = try Self.colors(raw.apply(image, sharpenMask: true))
+        let part = CGRect(x: 331, y: 207, width: 420, height: 300), margin = 24
+        let cut = try Self.colors(raw.apply(try #require(image.cropping(to: part)), sharpenMask: true))
+        var most = 0.0
+        for y in margin..<(300 - margin) {
+            for x in margin..<(420 - margin) {
+                let here = cut[y * 420 + x].y, there = whole[(y + 207) * width + x + 331].y
+                most = max(most, abs(here - there))
+            }
+        }
+        #expect(most <= 1, "\(most) levels apart in a part")
+
+        let pixels = try Self.colors(image), half = width / 2
+        func quarter(_ all: [SIMD3<Double>], _ x: Int, _ y: Int) -> Double {
+            let top = 2 * y * width + 2 * x, below = top + width
+            return (all[top].y + all[top + 1].y + all[below].y + all[below + 1].y) / 4
+        }
+        let small = try Self.picture(width: half, height: image.height / 2) { x, y in let gray = quarter(pixels, x, y) / 255; return (gray, gray, gray) }
+        let copy = try Self.colors(raw.apply(small, scale: 0.5, sharpenMask: true))
+        var apart = 0.0
+        for i in copy.indices { apart += abs(copy[i].y - quarter(whole, i % half, i / half)) / Double(copy.count) }
+        #expect(apart < 8, "\(apart) levels apart in a copy at half the size")
+    }
+
+    /// On a picture resized, Masking moves so that as much of it is sharpened as before. These waves are as a photo's
+    /// detail is: the finer, the steeper, by the square root of their length.
+    @Test func maskingMovesWithTheSizeOfThePicture() throws {
+        let width = 600, height = 400
+        func gray(_ x: Double, _ y: Double) -> Double {
+            var gray = 0.5, length = 3.0, wave = 0.0
+            while length < 200 {
+                for _ in 0..<3 {
+                    gray += 0.007 * length.squareRoot() * sin(2 * .pi * (x * cos(2.4 * wave) + y * sin(2.4 * wave)) / length + 1.7 * wave)
+                    wave += 1
+                }
+                length *= 1.6
+            }
+            return min(1, max(0, gray))
+        }
+        let whole = try Self.picture(width: width, height: height) { x, y in let gray = gray(Double(x), Double(y)); return (gray, gray, gray) }
+        let half = try Self.picture(width: width / 2, height: height / 2) { x, y in
+            let x = Double(2 * x), y = Double(2 * y), mean = (gray(x, y) + gray(x + 1, y) + gray(x, y + 1) + gray(x + 1, y + 1)) / 4
+            return (mean, mean, mean)
+        }
+        func through(_ raw: CameraRawSettings, _ image: CGImage) throws -> Double {
+            let mask = try Self.colors(raw.apply(image, sharpenMask: true))
+            return mask.reduce(0.0) { $0 + $1.y } / Double(mask.count) / 255
+        }
+        var raw = CameraRawSettings()
+        raw.detail.sharpenAmount = 60
+        for masking in [40.0, 60, 80] {
+            raw.detail.sharpenMasking = masking
+            let small = raw.sized(by: 0.5), full = try through(raw, whole), made = try through(small, half)
+            #expect(abs(made - full) < 0.05, "Masking \(masking): \(made) of the small one, \(full) of the whole")
+            #expect(small.detail.sharpenMasking > masking && abs(small.sized(by: 2).detail.sharpenMasking - masking) < 1e-6)
+        }
+        for (masking, factor) in [(0.0, 0.25), (0, 4), (100, 0.25)] {
+            raw.detail.sharpenMasking = masking
+            #expect(raw.sized(by: factor).detail.sharpenMasking == masking)
+        }
+        raw.detail.sharpenAmount = 0
+        raw.detail.sharpenMasking = 50
+        #expect(raw.sized(by: 0.5).detail.sharpenMasking == 50, "nothing to mask")
     }
 }

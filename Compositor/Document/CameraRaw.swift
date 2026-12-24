@@ -239,16 +239,18 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         guard settings.isValid else { throw ProjectError.invalid }
         let mode = clipping?.rawValue ?? 0
         let pixelScale = scale > 0 ? Double(scale) : 1
+        // Masking's view is of the picture the sharpening gets, so every stage before it runs as for the grade.
+        let visualizePointColor = sharpenMask ? -1 : visualizePointColor
         // Curve, Color Mixer and Color Grading go into the one composed table with Light and Color, a single lookup a
         // pixel, unless point colors or Refine Saturation (which the curve pass draws) are in play, or the curve turns
         // too sharply for the table's grid.
         let mayFold = visualizePointColor < 0 && settings.mixer.points.isEmpty && settings.curve.refineSaturation == 0
         let colorAdjusts = settings.adjustsCurve || settings.adjustsMixer || settings.adjustsGrading
-        let paintColor = clipping == nil && !sharpenMask && (colorAdjusts || visualizePointColor >= 0)
-        let paintEffects = clipping == nil && !sharpenMask && settings.adjustsEffects
+        let paintColor = clipping == nil && (colorAdjusts || visualizePointColor >= 0)
+        let paintEffects = clipping == nil && settings.adjustsEffects
         let paintDetailOptics = clipping == nil && (settings.adjustsDetail || settings.adjustsOptics || sharpenMask)
         var source = image
-        if clipping == nil && !sharpenMask && visualizePointColor < 0 && settings.adjustsGeometry {
+        if clipping == nil && visualizePointColor < 0 && settings.adjustsGeometry {
             source = try settings.geometry.apply(source)
         }
         func applyTable(_ table: [Float]?, pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, stride: Int, clipping: Int32) {
@@ -273,7 +275,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
                 if settings.adjustsCalibration { settings.applyCalibration(pixels: shownPixels, width: width, height: height, stride: width * 4) }
                 if let before { adjust_camera_raw(shownPixels, width, height, width * 4, before, Int32(CameraRawTables.grid), 0) }
             }
-            if clipping == nil && !sharpenMask && settings.adjustsCalibration {
+            if clipping == nil && settings.adjustsCalibration {
                 settings.applyCalibration(pixels: pixels, width: width, height: height, stride: stride, sixteenBit: sixteenBit)
             }
             if shadows {

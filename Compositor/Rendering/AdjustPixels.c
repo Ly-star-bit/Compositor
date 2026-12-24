@@ -524,6 +524,134 @@ static int box_mean_plane(const float *src, float *dst, size_t width, size_t hei
     return 1;
 }
 
+// How the colors go along when Texture or Clarity below zero smooths the brightness. Scaled with it, as they are above
+// zero, a nostril or the line between the lips, lifted out of the dark, kept its share of deep red and glowed, and
+// shine brought down from white stayed gray. So a color is taken as its brightness and how far red and blue lie from
+// that, and around each pixel, in the smoothing's own window, a line is fitted from the brightness to those two: what
+// is lifted or brought down moves along it, into the color of what lies around. What the line leaves over, blotches
+// and speckle of color, is smoothed like the brightness, but only while it is faint: between two colors as bright as
+// each other there is no brightness to go by, and one would run into the other. Fitted on squares of `scale` pixels, a
+// quarter of the window's radius, since it changes no faster than that: a 45-megapixel photo's takes some 30 MB.
+enum { follow_sums = 8, follow_terms = 8 };
+typedef struct {
+    size_t scale, width, height;   // the squares' side, in pixels, and how many there are across and down
+    int radius;                    // the window's, in squares
+    float *sums;                   // `follow_sums` planes, until they're fitted
+    float *terms;                  // `follow_terms` numbers for each square, side by side: see `color_follow`
+} ColorFollow;
+
+// Readies `follow` for its sums, for a smoothing `radius` pixels wide either side. Returns 0 when there isn't the memory.
+static int color_follow_start(ColorFollow *follow, size_t width, size_t height, int radius) {
+    size_t scale = radius / 4 > 1 ? radius / 4 : 1;
+    follow->scale = scale;
+    follow->width = (width + scale - 1) / scale;
+    follow->height = (height + scale - 1) / scale;
+    follow->radius = (int)lround(((2 * radius + 1) / (double)scale - 1) / 2);
+    if (follow->radius < 1) follow->radius = 1;
+    follow->sums = calloc(follow->width * follow->height * follow_sums, sizeof(float));
+    return follow->sums != NULL;
+}
+
+// Turns the sums into the terms `color_follow` reads, and lets go of the sums. Returns 0 when there isn't the memory.
+static int color_follow_fit(ColorFollow *follow) {
+    const size_t width = follow->width, height = follow->height, cells = width * height;
+    float *sums = follow->sums, *plane = malloc(cells * sizeof(float)), *terms = malloc(cells * follow_terms * sizeof(float));
+    int ok = plane && terms;
+    for (int k = 0; ok && k < follow_sums; ++k) {
+        ok = box_blur_plane(sums + k * cells, plane, width, height, follow->radius);
+        if (ok) memcpy(sums + k * cells, plane, cells * sizeof(float));
+    }
+    if (ok) {
+        in_bands(cells, ^(size_t first, size_t last) { for (size_t i = first; i < last; ++i) {
+            float weight = sums[i], term[follow_terms] = {0};
+            if (weight > 1e-6f) {
+                float mean[follow_sums];
+                for (int k = 1; k < follow_sums; ++k) mean[k] = sums[k * cells + i] / weight;
+                float variance = fmaxf(0, mean[2] - mean[1] * mean[1]), left = mean[7] - mean[3] * mean[3] - mean[4] * mean[4];
+                for (int k = 0; k < 2; ++k) {
+                    // Where the brightness hardly changes there is no telling the line from noise, and the color keeps its
+                    // proportions to it, as in shading. A line steeper than one is an edge between two things rather than a
+                    // color in light and shade.
+                    const float unsure = 0.0015f;
+                    float together = mean[5 + k] - mean[1] * mean[3 + k];
+                    float slope = (together + unsure * mean[3 + k] / fmaxf(mean[1], 0.05f)) / (variance + unsure);
+                    slope = slope < -1 ? -1 : slope > 1 ? 1 : slope;
+                    left += slope * (slope * variance - 2 * together);
+                    term[k] = slope;
+                }
+                const float faint = 0.0008f;
+                float ease = faint / (fmaxf(0, left) + faint);
+                term[2] = ease;
+                for (int k = 0; k < 2; ++k) {
+                    term[3 + k] = ease * term[k];
+                    term[5 + k] = ease * (mean[3 + k] - term[k] * mean[1]);
+                }
+            }
+            for (int k = 0; k < follow_terms; ++k) sums[k * cells + i] = term[k];
+        } });
+    }
+    // Averaged over the window once more, as the brightness's own filter does with its line.
+    for (int k = 0; ok && k < follow_terms; ++k) {
+        ok = box_blur_plane(sums + k * cells, plane, width, height, follow->radius);
+        if (ok) in_bands(cells, ^(size_t first, size_t last) { for (size_t i = first; i < last; ++i) terms[i * follow_terms + k] = plane[i]; });
+    }
+    free(plane); free(sums);
+    follow->sums = NULL;
+    if (!ok) { free(terms); terms = NULL; }
+    follow->terms = terms;
+    return ok;
+}
+
+// Adds to `movedRed` and `movedBlue` what a color `red` and `blue` off its brightness `tone` gains as `share` of the way
+// to the smoothed brightness, `rise` from here, is gone.
+static inline void color_follow(const ColorFollow *follow, size_t x, size_t y, double tone, double rise, double red, double blue,
+                                double share, double *movedRed, double *movedBlue) {
+    const size_t width = follow->width, height = follow->height;
+    float fx = fminf(width - 1, fmaxf(0, (x + 0.5f) / follow->scale - 0.5f)), fy = fminf(height - 1, fmaxf(0, (y + 0.5f) / follow->scale - 0.5f));
+    size_t x0 = (size_t)fx, x1 = x0 + 1 < width ? x0 + 1 : x0, y0 = (size_t)fy, y1 = y0 + 1 < height ? y0 + 1 : y0;
+    float tx = fx - x0, ty = fy - y0;
+    const float *a = follow->terms + (y0 * width + x0) * follow_terms, *b = follow->terms + (y0 * width + x1) * follow_terms;
+    const float *c = follow->terms + (y1 * width + x0) * follow_terms, *d = follow->terms + (y1 * width + x1) * follow_terms;
+    float at[follow_terms];
+    for (int k = 0; k < follow_terms; ++k) at[k] = (a[k] * (1 - tx) + b[k] * tx) * (1 - ty) + (c[k] * (1 - tx) + d[k] * tx) * ty;
+    *movedRed += share * (rise * at[0] - (at[2] * red - at[3] * tone - at[5]));
+    *movedBlue += share * (rise * at[1] - (at[2] * blue - at[4] * tone - at[6]));
+}
+
+// `value`, a channel in linear light, lifted by `gain`, more than one, and held under white: hardly at all until most of the
+// room up there is used, and eased from there.
+static inline double lifted_channel(double value, double gain) {
+    double rise = value * (gain - 1), room = 1 - value;
+    if (!(room > 0)) return value;
+    double share = rise / room, square = share * share, eighth = square * square * square * square;
+    return value + rise / sqrt(sqrt(sqrt(1 + eighth)));
+}
+
+// Lifts `color`, in linear light, by `gain` with nothing cut off at white. Its channels lifted each on its own have the
+// brightness asked for, but as one after another stops at white the hue turns, and a blue shirt goes cyan. So all three go
+// up in proportion, as far as the brightest has room, and white makes up for the brightness still missing: the hue
+// stays, and so do folds and weave, which would else end up in one and the same blue. The white is mixed in by square roots,
+// near enough to how colors are encoded: mixed in linear light it turns a blue to lavender.
+static inline void lift_within_white(double color[3], double gain) {
+    double top = fmax(color[0], fmax(color[1], color[2]));
+    // Nowhere near white the easing is nothing.
+    if (!(gain > 1) || top * (gain - 1) < 0.25 * (1 - top)) {
+        for (int k = 0; k < 3; ++k) color[k] *= gain;
+        return;
+    }
+    double held = lifted_channel(top, gain) / top, root[3], own[3];
+    for (int k = 0; k < 3; ++k) {
+        root[k] = sqrt(color[k] * held);
+        own[k] = sqrt(lifted_channel(color[k], gain));
+    }
+    double brightness = rec709(root[0], root[1], root[2]), missing = rec709(own[0], own[1], own[2]) - brightness;
+    double white = fmax(0, missing) / fmax(1e-9, 1 - brightness);
+    for (int k = 0; k < 3; ++k) {
+        double mixed = root[k] + (1 - root[k]) * white;
+        color[k] = mixed * mixed;
+    }
+}
+
 static int effects_radius(double base, double scale) {
     double radius = base * (scale > 0 ? scale : 1);
     if (radius < 1) radius = 1;
@@ -786,55 +914,179 @@ static int hue_in_range(double hue, double low, double high) {
     return hue >= low || hue <= high;
 }
 
-static float sharpen_edge_at(const float *luma, size_t width, size_t height, size_t x, size_t y, int radius) {
-    if (radius < 1) radius = 1;
-    float center = luma[y * width + x];
-    float sum = 0;
-    int count = 0;
-    for (int dy = -radius; dy <= radius; dy += radius) {
-        for (int dx = -radius; dx <= radius; dx += radius) {
-            if (dx == 0 && dy == 0) continue;
-            long sx = (long)x + dx, sy = (long)y + dy;
-            if (sx < 0 || sy < 0 || (size_t)sx >= width || (size_t)sy >= height) continue;
-            sum += fabsf(luma[sy * width + sx] - center);
-            count++;
-        }
+// Weights of a Gaussian `sigma` pixels wide, at 0, 1, 2 … `reach` from its middle, which together come to one over both
+// sides. Returns the reach, at most `edge_reach`.
+enum { edge_reach = 16 };
+static int gaussian_weights(double sigma, float weights[edge_reach + 1]) {
+    int reach = sigma < 0.2 ? 0 : (int)fmin(edge_reach, ceil(3 * sigma));
+    double total = 0;
+    for (int k = 0; k <= reach; ++k) {
+        double weight = reach ? exp(-0.5 * k * k / (sigma * sigma)) : 1;
+        weights[k] = (float)weight;
+        total += k ? 2 * weight : weight;
     }
-    return count ? sum / count : 0;
+    for (int k = 0; k <= reach; ++k) weights[k] = (float)(weights[k] / total);
+    return reach;
 }
 
-void adjust_camera_raw_sharpen_mask_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride,
-                                            double sharpenRadius, double sharpenDetail, double sharpenMasking, double scale) {
+// `row` blurred along itself into `out`. It has room for `edge_reach` more either side, filled here with its ends.
+static void blur_row(float *row, float *out, size_t width, const float *weights, int reach) {
+    for (int k = 1; k <= reach; ++k) { row[-k] = row[0]; row[width - 1 + k] = row[width - 1]; }
+    for (size_t x = 0; x < width; ++x) out[x] = row[x] * weights[0];
+    for (int k = 1; k <= reach; ++k) {
+        const float *before = row - k, *after = row + k;
+        const float weight = weights[k];
+        for (size_t x = 0; x < width; ++x) out[x] += (before[x] + after[x]) * weight;
+    }
+}
+
+// Sharpening's Masking: how much of the sharpening each pixel gets, 0 to 1, into `mask`. An edge is told by the slope of
+// the brightness, gently blurred, and by how far the slopes in the few pixels around it agree in direction: along a
+// lash, a strand of hair or an outline they do, while those of noise and pores point every way and take from each other.
+// It is held against a threshold that rises from nothing at Masking 0, past smooth skin and sky (20 to 40) and pores
+// and grain (60), to all but the strongest edges at 100, and fades as the threshold goes by rather than being cut off.
+// Everything here is a distance in the layer's pixels or a step in brightness, and nothing is told from the picture as a
+// whole, so a part of it, or a copy at `scale`, has the same mask. Pixels count by their coverage, so where a cutout ends
+// is not an edge in itself: taken for one, it had a white rim at any Masking. `alpha` is the first pixel's (its upper
+// eight bits of sixteen), with `step` bytes to the next and `stride` to the next row. Returns 0 when there isn't the memory.
+static int sharpen_mask(const float *luma, const uint8_t *alpha, size_t stride, size_t step, float *mask, size_t width, size_t height,
+                        double masking, double scale) {
+    if (!(scale > 0)) scale = 1;
+    // The slope is taken between a pixel's two neighbors, which is already a blur of its own; on a small copy it's enough.
+    const double slopeWidth = 1.6, around = 5;
+    float near[edge_reach + 1], wide[edge_reach + 1];
+    const float *nearWeights = near, *wideWeights = wide;
+    const int nearReach = gaussian_weights(sqrt(fmax(0, slopeWidth * slopeWidth * scale * scale - 0.42)), near);
+    const int wideReach = gaussian_weights(fmax(0.5, around * scale), wide);
+    const float perPixel = (float)(slopeWidth * scale / 2);
+    // `CameraRawSettings.sized(by:)` moves the slider along this curve.
+    const float threshold = (float)(0.0018 * (exp(2.8 * masking / 100) - 1));
+    // Not quite nothing, so that a flat patch is 0 rather than nothing over nothing.
+    const float limit = threshold * threshold * threshold + 1e-30f;
+    enum { chunk = 32 };
+    const size_t room = width + 2 * edge_reach;
+    __block int failed = 0, anyClear = 0;
+    in_bands(height, ^(size_t first, size_t last) {
+        int least = 255;
+        for (size_t y = first; y < last; ++y) {
+            const uint8_t *covered = alpha + y * stride;
+            for (size_t x = 0; x < width; ++x) { int cover = covered[x * step]; least = cover < least ? cover : least; }
+        }
+        if (least < 255) anyClear = 1;
+    });
+    const int clear = anyClear, planes = clear ? 4 : 3;
+    in_bands(height, ^(size_t first, size_t last) {
+        // The blurred brightness of the chunk's rows and those around it, then its slopes' products, three rows a row, and
+        // a fourth of coverage when some of the picture is clear.
+        const size_t rows = chunk + 2 * wideReach;
+        float *blurred = malloc((rows + 2) * width * sizeof(float)), *products = malloc(rows * planes * width * sizeof(float));
+        float *line = malloc(room * sizeof(float)), *sums = malloc(planes * width * sizeof(float));
+        float *cover = malloc(room * sizeof(float)), *covers = malloc(width * sizeof(float));
+        if (!blurred || !products || !line || !sums || !cover || !covers) failed = 1;
+        else for (size_t top = first; top < last; top += chunk) {
+            const size_t count = last - top < chunk ? last - top : chunk;
+            float *middle = line + edge_reach, *share = cover + edge_reach;
+            for (size_t i = 0; i < count + 2 * wideReach + 2; ++i) {
+                const int y = (int)(top + i) - wideReach - 1;
+                float *out = blurred + i * width;
+                if (clear) { memset(middle, 0, width * sizeof(float)); memset(share, 0, width * sizeof(float)); }
+                for (int k = -nearReach; k <= nearReach; ++k) {
+                    const size_t from = clamped_index(y + k, height);
+                    const float *row = luma + from * width;
+                    const float weight = nearWeights[abs(k)];
+                    if (clear) {
+                        const uint8_t *covered = alpha + from * stride;
+                        for (size_t x = 0; x < width; ++x) { float part = weight * covered[x * step]; middle[x] += row[x] * part; share[x] += part; }
+                    }
+                    else if (k == -nearReach) for (size_t x = 0; x < width; ++x) middle[x] = row[x] * weight;
+                    else for (size_t x = 0; x < width; ++x) middle[x] += row[x] * weight;
+                }
+                blur_row(middle, out, width, nearWeights, nearReach);
+                if (clear) {
+                    blur_row(share, covers, width, nearWeights, nearReach);
+                    // Below zero where there is nothing in reach.
+                    for (size_t x = 0; x < width; ++x) out[x] = covers[x] > 0 ? out[x] / covers[x] : -1;
+                }
+            }
+            for (size_t i = 0; i < count + 2 * wideReach; ++i) {
+                const float *above = blurred + i * width, *row = above + width, *below = row + width;
+                float *across = products + i * planes * width, *both = across + width, *down = both + width;
+                if (clear) {
+                    const uint8_t *covered = alpha + clamped_index((int)(top + i) - wideReach, height) * stride;
+                    float *covering = down + width;
+                    for (size_t x = 0; x < width; ++x) {
+                        const float here = row[x], left = row[x ? x - 1 : 0], right = row[x + 1 < width ? x + 1 : x];
+                        float dx = ((right < 0 ? here : right) - (left < 0 ? here : left)) * perPixel;
+                        float dy = ((below[x] < 0 ? here : below[x]) - (above[x] < 0 ? here : above[x])) * perPixel;
+                        float part = covered[x * step];
+                        across[x] = dx * dx * part; both[x] = dx * dy * part; down[x] = dy * dy * part; covering[x] = part;
+                    }
+                }
+                else for (size_t x = 0; x < width; ++x) {
+                    float dx = (row[x + 1 < width ? x + 1 : x] - row[x ? x - 1 : 0]) * perPixel, dy = (below[x] - above[x]) * perPixel;
+                    across[x] = dx * dx; both[x] = dx * dy; down[x] = dy * dy;
+                }
+            }
+            for (size_t i = 0; i < count; ++i) {
+                for (int plane = 0; plane < planes; ++plane) {
+                    for (int k = -wideReach; k <= wideReach; ++k) {
+                        const float *row = products + ((i + (size_t)(k + wideReach)) * planes + (size_t)plane) * width;
+                        const float weight = wideWeights[abs(k)];
+                        if (k == -wideReach) for (size_t x = 0; x < width; ++x) middle[x] = row[x] * weight;
+                        else for (size_t x = 0; x < width; ++x) middle[x] += row[x] * weight;
+                    }
+                    blur_row(middle, sums + (size_t)plane * width, width, wideWeights, wideReach);
+                }
+                float *across = sums, *both = sums + width, *down = sums + 2 * width;
+                if (clear) {
+                    const float *covering = sums + 3 * width;
+                    for (size_t x = 0; x < width; ++x) {
+                        float part = covering[x] > 0 ? 1 / covering[x] : 0;
+                        across[x] *= part; both[x] *= part; down[x] *= part;
+                    }
+                }
+                float *out = mask + (top + i) * width;
+                for (size_t x = 0; x < width; ++x) {
+                    // The mean slope along the direction it is steepest in, less most of the one square to it.
+                    float half = (across[x] + down[x]) / 2, off = (across[x] - down[x]) / 2, spread = sqrtf(off * off + both[x] * both[x]);
+                    float edge = fmaxf(0, sqrtf(half + spread) - 0.7f * sqrtf(fmaxf(0, half - spread)));
+                    float cube = edge * edge * edge;
+                    out[x] = cube / (cube + limit);
+                }
+            }
+        }
+        free(blurred); free(products); free(line); free(sums); free(cover); free(covers);
+    });
+    return !failed;
+}
+
+void adjust_camera_raw_sharpen_mask_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride, double sharpenMasking, double scale) {
     if (width == 0 || height == 0) return;
     size_t count = width * height;
-    float *luma = malloc(count * sizeof(float));
-    if (!luma) return;
-    for (size_t y = 0; y < height; ++y) {
-        uint8_t *row = rgba + y * stride;
+    float *luma = malloc(count * sizeof(float)), *mask = malloc(count * sizeof(float));
+    if (!luma || !mask) { free(luma); free(mask); return; }
+    in_bands(height, ^(size_t first, size_t last) { for (size_t y = first; y < last; ++y) {
+        const uint8_t *row = rgba + y * stride;
         for (size_t x = 0; x < width; ++x) {
-            uint8_t *p = row + x * 4;
+            const uint8_t *p = row + x * 4;
             double alpha = p[3];
             if (!alpha) { luma[y * width + x] = 0; continue; }
             double r = fmin(1.0, p[0] / alpha), g = fmin(1.0, p[1] / alpha), b = fmin(1.0, p[2] / alpha);
             luma[y * width + x] = (float)rec709(r, g, b);
         }
+    } });
+    // White all over at 0: everything is sharpened.
+    if (sharpenMasking <= 0) { for (size_t i = 0; i < count; ++i) mask[i] = 1; }
+    if (sharpenMasking <= 0 || sharpen_mask(luma, rgba + 3, stride, 4, mask, width, height, sharpenMasking, scale)) {
+        in_bands(height, ^(size_t first, size_t last) { for (size_t y = first; y < last; ++y) {
+            uint8_t *row = rgba + y * stride;
+            for (size_t x = 0; x < width; ++x) {
+                uint8_t *p = row + x * 4;
+                p[0] = p[1] = p[2] = (uint8_t)lround(mask[y * width + x] * p[3]);
+            }
+        } });
     }
-    int radius = effects_radius(detail_radius(sharpenRadius, scale), 1);
-    double threshold = (sharpenMasking / 100.0) * 0.35;
-    double detailBoost = 0.5 + sharpenDetail / 100.0;
-    for (size_t y = 0; y < height; ++y) {
-        uint8_t *row = rgba + y * stride;
-        for (size_t x = 0; x < width; ++x) {
-            uint8_t *p = row + x * 4;
-            double alpha = p[3];
-            if (!alpha) continue;
-            float edge = sharpen_edge_at(luma, width, height, x, y, radius);
-            double mask = camera_clamp((edge * detailBoost - threshold) / fmax(0.04, 0.35 - threshold * 0.5));
-            uint8_t gray = (uint8_t)lround(mask * alpha);
-            p[0] = p[1] = p[2] = gray;
-        }
-    }
-    free(luma);
+    free(luma); free(mask);
 }
 
 // How much noise `luma` carries, as its standard deviation (0–1): Immerkær's estimate, from how far each pixel strays

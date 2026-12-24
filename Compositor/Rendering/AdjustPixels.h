@@ -122,9 +122,8 @@ void adjust_camera_raw_detail(uint8_t *rgba, size_t width, size_t height, size_t
                               double sharpenAmount, double sharpenRadius, double sharpenDetail, double sharpenMasking,
                               double noiseLuminance, double noiseLuminanceDetail, double noiseLuminanceContrast,
                               double noiseColor, double noiseColorDetail, double noiseColorSmoothness, double scale);
-// Preview only: white where sharpening would land, black where masking protects. Uses the current sharpen sliders.
-void adjust_camera_raw_sharpen_mask_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride,
-                                            double sharpenRadius, double sharpenDetail, double sharpenMasking, double scale);
+// Preview only: white where sharpening lands, black where Masking keeps it off, as `adjust_camera_raw_detail` has it.
+void adjust_camera_raw_sharpen_mask_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride, double sharpenMasking, double scale);
 // Chromatic aberration, lens distortion, defringe, and lens-vignetting correction. `distortionK` matches `lens_distort`.
 void adjust_camera_raw_optics(uint8_t *rgba, size_t width, size_t height, size_t stride,
                               int removeChromatic, int lensProfile, double profileDistortion, double profileVignetting,

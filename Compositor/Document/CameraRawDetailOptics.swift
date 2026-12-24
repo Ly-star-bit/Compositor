@@ -101,15 +101,11 @@ nonisolated struct CameraRawOpticsSettings: Codable, Equatable, Sendable {
 }
 
 nonisolated extension CameraRawSettings {
+    /// `sharpenMask` paints where Masking lets the sharpening through, in its place.
     func applyDetailOptics(pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, stride: Int, scale: Double,
                            profileStrength: Double, sharpenMask: Bool, sixteenBit: Bool = false) {
         let detail = detail.normalized
         let optics = optics.normalized
-        if sharpenMask {
-            adjust_camera_raw_sharpen_mask_overlay(pixels, width, height, stride,
-                                                     detail.sharpenRadius, detail.sharpenDetail, detail.sharpenMasking, scale)
-            return
-        }
         if optics.adjusts {
             (sixteenBit ? adjust_camera_raw_optics_16 : adjust_camera_raw_optics)(
                                      pixels, width, height, stride,
@@ -122,14 +118,15 @@ nonisolated extension CameraRawSettings {
                                      optics.vignetteAmount, optics.vignetteMidpoint, scale,
                                      CameraRawTables.exposureTables, Int32(CameraRawTables.size))
         }
-        if detail.adjusts {
+        if sharpenMask ? detail.adjustsNoise : detail.adjusts {
             _ = MetalNonlocalMeans.installed
             (sixteenBit ? adjust_camera_raw_detail_16 : adjust_camera_raw_detail)(
                                      pixels, width, height, stride,
-                                     detail.sharpenAmount, detail.sharpenRadius, detail.sharpenDetail, detail.sharpenMasking,
+                                     sharpenMask ? 0 : detail.sharpenAmount, detail.sharpenRadius, detail.sharpenDetail, detail.sharpenMasking,
                                      detail.noiseLuminance, detail.noiseLuminanceDetail, detail.noiseLuminanceContrast,
                                      detail.noiseColor, detail.noiseColorDetail, detail.noiseColorSmoothness, scale)
         }
+        if sharpenMask { adjust_camera_raw_sharpen_mask_overlay(pixels, width, height, stride, detail.sharpenMasking, scale) }
     }
 }
 

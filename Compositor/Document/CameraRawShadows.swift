@@ -9,6 +9,16 @@ import Foundation
 ///
 /// Photoshop works a picture under about 1020 pixels on its long side differently, lifting much less, so there are two
 /// sets of coefficients. Which one applies goes by the layer's own size, so a preview drawn smaller matches the result.
+///
+/// 56 numbers in the file are not the fit's own. Its brightest row, for pictures whose reference is about half of white
+/// (K −1), had little to go by where regions are dark, as they hold next to no brighter texture in such a picture. There
+/// the gain above swung from −4.3 to +5.8, at every amount and in both sets, and a blue shirt under a black jacket came
+/// out cyan or white; under −1 a gain even turns texture inside out. So these columns of that row are on a straight line
+/// between their neighbors: the gain above for regions 3 to 1.5 stops under the reference (3.5 to 1.5 in the normal set),
+/// and the gain below for 5 and 4.5 stops under in the normal set's three amounts above zero. At +100 the gain below also
+/// had a spike among dark midtones, where a gray ramp beside white came out darker as it got lighter: there it is on such
+/// a line for 4 and 3.5 stops under, and for 3.5 to 2.5 in the normal set. The lifts, and every other row, are as they
+/// were fitted, so a picture whose reference is −3 or less comes out as it did.
 nonisolated enum CameraRawShadows {
     struct Tables {
         /// The long side, in pixels, from which a picture takes the second set.

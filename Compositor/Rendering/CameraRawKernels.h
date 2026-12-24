@@ -164,7 +164,7 @@ void CR_NAME(adjust_camera_raw)(uint8_t *rgba, size_t width, size_t height, size
 // the reference is the mean linear luminance of the pixels that differ from a neighbor, as Photoshop leaves perfectly
 // flat areas out. `coefficients` are the lift Δ, the gain above and the gain below, each over K rows by x columns
 // (x the region's level against the reference, K the reference, both log2), fitted to Photoshop's renders.
-// Color keeps its proportions.
+// Color keeps its proportions, and its hue where the brightest channel runs out of room (`lift_within_white`).
 //
 // `shown` is the picture at 8 bits: the pixels themselves, or for a 16-bit layer its 8-bit copy, taken through the same
 // stages before this one. Which pixels are textured is told from it, as it was for the fit and is for the preview: told
@@ -291,12 +291,13 @@ void CR_NAME(adjust_camera_raw_shadows)(uint8_t *rgba, size_t width, size_t heig
                     term[t] = row0 * (1 - kt) + row1 * kt;
                 }
                 double lift = term[0] + term[1] * fmax(detail, 0) + term[2] * fmin(detail, 0);
-                double gain = exp2(lift);
+                double color[3] = {r, g, bl};
+                lift_within_white(color, exp2(lift));
                 if (CR_FULL == 255 && p[3] == CR_FULL) {
-                    p[0] = encoded_level(levels, r * gain);
-                    p[1] = encoded_level(levels, g * gain);
-                    p[2] = encoded_level(levels, bl * gain);
-                } else CR_NAME(write_pixel)(p, srgb_encode(r * gain), srgb_encode(g * gain), srgb_encode(bl * gain), alpha);
+                    p[0] = encoded_level(levels, color[0]);
+                    p[1] = encoded_level(levels, color[1]);
+                    p[2] = encoded_level(levels, color[2]);
+                } else CR_NAME(write_pixel)(p, srgb_encode(color[0]), srgb_encode(color[1]), srgb_encode(color[2]), alpha);
             }
         } });
     }
@@ -355,6 +356,31 @@ static void CR_NAME(dehaze_haze)(const uint8_t *rgba, size_t width, size_t heigh
     if (sum[3] > 0) for (int k = 0; k < 3; ++k) haze[k] = sum[k] / sum[3];
 }
 
+// Sums up the picture for `color_follow_fit`: `follow->sums`, a plane for each, over squares of `scale` pixels. Pixels
+// count by their coverage, so clear ones lend no color.
+static void CR_NAME(color_follow_sums)(const uint8_t *rgba, size_t width, size_t height, size_t stride, const ColorFollow *follow) {
+    const size_t scale = follow->scale, cells = follow->width * follow->height;
+    float *sums = follow->sums;
+    // A band is whole rows of squares, so no two add to the same one.
+    in_bands(follow->height, ^(size_t first, size_t last) { for (size_t y = first * scale; y < last * scale && y < height; ++y) {
+        const CR_PIXEL *row = CR_ROW(rgba, y);
+        for (size_t column = 0; column < follow->width; ++column) {
+            float total[follow_sums] = {0};
+            for (size_t x = column * scale; x < (column + 1) * scale && x < width; ++x) {
+                const CR_PIXEL *p = row + x * 4;
+                if (!p[3]) continue;
+                float alpha = p[3], coverage = alpha / CR_FULL;
+                float r = fminf(1, p[0] / alpha), g = fminf(1, p[1] / alpha), b = fminf(1, p[2] / alpha);
+                float tone = 0.2126f * r + 0.7152f * g + 0.0722f * b, red = r - tone, blue = b - tone;
+                const float values[follow_sums] = {1, tone, tone * tone, red, blue, tone * red, tone * blue, red * red + blue * blue};
+                for (int k = 0; k < follow_sums; ++k) total[k] += coverage * values[k];
+            }
+            float *cell = sums + (y / scale) * follow->width + column;
+            for (int k = 0; k < follow_sums; ++k) cell[(size_t)k * cells] += total[k];
+        }
+    } });
+}
+
 void CR_NAME(adjust_camera_raw_effects)(uint8_t *rgba, size_t width, size_t height, size_t stride,
                                double texture, double clarity, double dehaze,
                                double glow, int glowStyle, double glowRange, double glowSpread, double glowWarmth,
@@ -365,6 +391,7 @@ void CR_NAME(adjust_camera_raw_effects)(uint8_t *rgba, size_t width, size_t heig
     if (texture == 0 && clarity == 0 && dehaze == 0 && !(glow > 0) && vignetteAmount == 0) return;
     size_t count = width * height;
     float *luma = NULL, *fine = NULL, *coarse = NULL, *glowPlane = NULL;
+    ColorFollow fineColor = {0}, coarseColor = {0};
     int glowRadius = 1;
     int failed = 0;
     if (texture != 0 || clarity != 0 || glow > 0) {
@@ -389,11 +416,19 @@ void CR_NAME(adjust_camera_raw_effects)(uint8_t *rgba, size_t width, size_t heig
             fine = malloc(count * sizeof(float));
             int radius = (int)fmax(1, lround(side * 8 / 1456));
             if (!fine || !guided_filter_plane(luma, fine, width, height, radius, 0.01f)) failed = 1;
+            if (!failed && texture < 0) {
+                failed = !color_follow_start(&fineColor, width, height, radius);
+                if (!failed) { CR_NAME(color_follow_sums)(rgba, width, height, stride, &fineColor); failed = !color_follow_fit(&fineColor); }
+            }
         }
         if (!failed && clarity != 0) {
             coarse = malloc(count * sizeof(float));
             int radius = (int)fmax(2, lround(side * 32 / 1456));
             if (!coarse || !guided_filter_plane(luma, coarse, width, height, radius, 0.01f)) failed = 1;
+            if (!failed && clarity < 0) {
+                failed = !color_follow_start(&coarseColor, width, height, radius);
+                if (!failed) { CR_NAME(color_follow_sums)(rgba, width, height, stride, &coarseColor); failed = !color_follow_fit(&coarseColor); }
+            }
         }
         if (!failed && glow > 0) {
             double spread = glowSpread / 100.0;
@@ -420,9 +455,10 @@ void CR_NAME(adjust_camera_raw_effects)(uint8_t *rgba, size_t width, size_t heig
         }
     }
     if (failed) {
-        free(luma); free(fine); free(coarse); free(glowPlane);
+        free(luma); free(fine); free(coarse); free(glowPlane); free(fineColor.terms); free(coarseColor.terms);
         return;
     }
+    const ColorFollow fineFollows = fineColor, coarseFollows = coarseColor;
     double hazeColor[3] = {1, 1, 1};
     if (dehaze != 0) CR_NAME(dehaze_haze)(rgba, width, height, stride, hazeColor);
     const double *haze = hazeColor;
@@ -461,6 +497,23 @@ void CR_NAME(adjust_camera_raw_effects)(uint8_t *rgba, size_t width, size_t heig
                 double detail = 0;
                 if (fine) detail += (texture / 100.0) * (texture > 0 ? 0.6 : 0.5) * (tone - fine[index]);
                 if (coarse) detail += (clarity / 100.0) * (clarity > 0 ? 0.85 : 0.5) * (tone - coarse[index]);
+                if (fineFollows.terms || coarseFollows.terms) {
+                    // Below zero the color goes along; the brightness is then what it is set to below, either way.
+                    double smoothed = tone, red = r - tone, blue = b - tone, movedRed = red, movedBlue = blue;
+                    if (fineFollows.terms) {
+                        double change = -texture / 100.0 * 0.5;
+                        smoothed += change * (fine[index] - tone);
+                        color_follow(&fineFollows, x, y, tone, fine[index] - tone, red, blue, change, &movedRed, &movedBlue);
+                    }
+                    if (coarseFollows.terms) {
+                        double change = -clarity / 100.0 * 0.5;
+                        smoothed += change * (coarse[index] - tone);
+                        color_follow(&coarseFollows, x, y, tone, coarse[index] - tone, red, blue, change, &movedRed, &movedBlue);
+                    }
+                    r = camera_clamp(smoothed + movedRed);
+                    b = camera_clamp(smoothed + movedBlue);
+                    g = camera_clamp(smoothed - (0.2126 * movedRed + 0.0722 * movedBlue) / 0.7152);
+                }
                 if (detail != 0) scale_luminance(&r, &g, &b, camera_clamp(tone + detail));
             }
             if (dehaze != 0) effects_dehaze(&r, &g, &b, dehaze, haze);
@@ -488,6 +541,8 @@ void CR_NAME(adjust_camera_raw_effects)(uint8_t *rgba, size_t width, size_t heig
     free(fine);
     free(coarse);
     free(glowPlane);
+    free(fineColor.terms);
+    free(coarseColor.terms);
 }
 
 void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t height, size_t stride,
@@ -725,7 +780,16 @@ void CR_NAME(adjust_camera_raw_detail)(uint8_t *rgba, size_t width, size_t heigh
         if (!box_blur_plane(luma, work, width, height, radius)) { free(luma); free(work); return; }
         double amount = sharpenAmount / 100.0;
         double detailMix = sharpenDetail / 100.0;
-        double threshold = (sharpenMasking / 100.0) * 0.35;
+        // Masking at 0 sharpens everywhere, as in Photoshop; raising it keeps the sharpening to edges.
+        float *mask = NULL;
+        if (sharpenMasking > 0) {
+            mask = malloc(count * sizeof(float));
+            // The upper eight bits of alpha are the pixel's last byte, at either depth.
+            const uint8_t *alpha = rgba + 4 * sizeof(CR_PIXEL) - 1;
+            if (!mask || !sharpen_mask(luma, alpha, stride, 4 * sizeof(CR_PIXEL), mask, width, height, sharpenMasking, scale)) {
+                free(mask); free(luma); free(work); return;
+            }
+        }
         in_bands(height, ^(size_t first, size_t last) { for (size_t y = first; y < last; ++y) {
             CR_PIXEL *row = CR_ROW(rgba, y);
             for (size_t x = 0; x < width; ++x) {
@@ -733,17 +797,15 @@ void CR_NAME(adjust_camera_raw_detail)(uint8_t *rgba, size_t width, size_t heigh
                 double alpha = p[3];
                 if (!alpha) continue;
                 size_t index = y * width + x;
-                float edge = sharpen_edge_at(luma, width, height, x, y, radius);
-                // Masking at 0 sharpens everywhere, as in Photoshop; raising it keeps the sharpening to edges.
-                double mask = threshold > 0 ? camera_clamp((edge * (0.5 + detailMix) - threshold) / fmax(0.04, 0.35 - threshold * 0.5)) : 1;
                 double high = luma[index] - work[index];
                 // 1.9 × (0.5 + Detail) is Photoshop's strength: 1.4 at its default Detail of 25, measured on photos.
-                double sharpened = camera_clamp(luma[index] + high * amount * mask * 1.9 * (0.5 + detailMix));
+                double sharpened = camera_clamp(luma[index] + high * amount * (mask ? mask[index] : 1) * 1.9 * (0.5 + detailMix));
                 double r = fmin(1.0, p[0] / alpha), g = fmin(1.0, p[1] / alpha), b = fmin(1.0, p[2] / alpha);
                 scale_luminance(&r, &g, &b, sharpened);
                 CR_NAME(write_pixel)(p, r, g, b, alpha);
             }
         } });
+        free(mask);
     }
     free(luma);
     free(work);
