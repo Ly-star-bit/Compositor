@@ -83,14 +83,14 @@ struct CameraRawControls: View {
                 .controlSize(.small)
                 .disabled(session.lastCameraRaw == nil)
                 .help(session.lastCameraRaw == nil
-                      ? "Nothing to put on yet: Camera Raw hasn’t been applied in this document since Compositor was opened."
+                      ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied in this document since Compositor was opened."
                       : "Put on what was last applied in this document. If the picture already has it, it goes on again on top.")
             Button("Previous Settings") { session.applyPreviousCameraRaw() }
                 .controlSize(.small)
                 .disabled(session.previousCameraRaw == nil)
                 .help(session.previousCameraRaw == nil
-                      ? "Nothing to put on yet: Camera Raw hasn’t been applied to another photo since Compositor was opened."
-                      : "Put on what was last applied to another photo, except its crop and geometry")
+                      ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied to another photo since Compositor was opened."
+                      : "Put on what was last applied to another photo, except its crop, geometry and Skin Tone")
             Menu {
                 Button("Histogram") { session.filterEdit?.cameraRawScopeMode = .histogram }
                 Button("Vectorscope") { session.filterEdit?.cameraRawScopeMode = .vectorscope }
@@ -285,6 +285,7 @@ struct CameraRawControls: View {
                    track: .chroma, help: "Strengthens quiet colors more than colors that are already strong, and protects skin tones.")
             slider("Saturation", \.saturation, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,
                    track: .chroma, help: "Strengthens or weakens every color by the same amount.")
+            CameraRawSkinToneRow(session: session)
         }
     }
 

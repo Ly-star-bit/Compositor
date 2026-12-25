@@ -270,6 +270,8 @@ final class EditorSession {
     var adjustmentOriginal: LayerAdjustment?
     /// The panel the Filter menu asked a liquify layer to open (`beginAdjustmentEditing`).
     @ObservationIgnored var liquifyEditKind: FilterKind?
+    /// The layer made for Camera Raw's Skin Tone that its panel is to start on (`startSkinTone`).
+    @ObservationIgnored var skinToneStart: SkinToneStart?
     var adjustmentEditingID: UUID? { didSet { resumeFileRequests() } }
     /// The layer whose effects panel is open.
     var effectsEditing: LayerEffectSelection?

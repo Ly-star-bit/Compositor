@@ -162,6 +162,7 @@ struct CameraRawMaskSection: View {
                 .accessibilityLabel("Color")
                 Button {
                     masks.samplesColor.toggle()
+                    if masks.samplesColor { session.filterEdit?.samplesSkinTone = false }
                     session.brushRevision += 1
                 } label: { Image(systemName: "eyedropper") }
                     .buttonStyle(.borderless)

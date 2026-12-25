@@ -200,7 +200,7 @@ extension EditorSession {
     /// of the panel's has the canvas.
     var cameraRawMaskHandles: CameraRawMaskSource? {
         guard let edit = filterEdit, let masks = edit.cameraRawMask, !masks.isFolded, !masks.samplesColor, colorPicker == nil,
-              !edit.samplesWhiteBalance, !edit.samplesPointColor, !edit.samplesDefringe, !edit.targetsCameraRawCurve, !edit.targetsCameraRawMixer,
+              !edit.samplesWhiteBalance, !edit.samplesPointColor, !edit.samplesDefringe, !edit.picksSkinTone, !edit.targetsCameraRawCurve, !edit.targetsCameraRawMixer,
               !edit.drawingCameraRawGeometryGuide, let shape = masks.recipe.shape, shape.kind.isGradient else { return nil }
         return shape
     }

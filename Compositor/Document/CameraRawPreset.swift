@@ -12,13 +12,14 @@ nonisolated struct CameraRawPreset: Codable, Equatable, Sendable {
     let settings: CameraRawSettings
 
     /// Only what `sections` name is taken of `settings`. A white balance worked out from the picture is kept as the
-    /// numbers it came to, as Previous Settings keeps it.
+    /// numbers it came to, as Previous Settings keeps it, and Skin Tone, which is one person's, not at all.
     init(name: String, sections: some Sequence<CameraRawGroup>, settings: CameraRawSettings) {
         self.name = name
         let held = Set(sections)
         self.sections = CameraRawGroup.allCases.filter(held.contains)
         var kept = self.sections.reduce(CameraRawSettings()) { $0.taking($1, from: settings.normalized) }
         kept.whiteBalance = .custom
+        kept.skinTone = nil
         for index in kept.mixer.points.indices { kept.mixer.points[index].visualize = false }
         self.settings = kept
     }
@@ -48,9 +49,11 @@ nonisolated struct CameraRawPreset: Codable, Equatable, Sendable {
     /// `settings` with this preset on at `amount` percent. A layer has no Geometry to put on.
     func applied(to settings: CameraRawSettings, amount: Double = 100, onLayer: Bool = false) -> CameraRawSettings {
         let look = amount == 100 || !scales ? self.settings : self.settings.scaled(by: amount / 100)
-        return sections.reduce(settings) { result, group in
+        var result = sections.reduce(settings) { result, group in
             onLayer && group == .geometry ? result : result.taking(group, from: look)
         }
+        result.skinTone = settings.skinTone
+        return result
     }
 }
 
@@ -152,7 +155,9 @@ extension EditorSession {
     /// What Save Preset keeps: the panel's settings as they show, a section with its eye closed being left out.
     var cameraRawForPreset: CameraRawSettings? {
         guard let edit = filterEdit, edit.kind == .cameraRaw else { return nil }
-        return edit.renderSettings().cameraRaw
+        var raw = edit.renderSettings().cameraRaw
+        raw.skinTone = nil
+        return raw
     }
 
     /// The sections Save Preset starts with: those something is set in, but Geometry, which is for one photo.

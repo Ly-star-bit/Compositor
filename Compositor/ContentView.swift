@@ -249,7 +249,7 @@ struct ContentView: View {
                 effectsPanel.show(title: selection.kind.rawValue.localized, content: EffectsSheet(session: session, kind: selection.kind))
             } else { effectsPanel.close() }
         }
-        .background { EffectsEditingWatcher(session: session) }
+        .background { EffectsEditingWatcher(session: session); AdjustmentOpener(session: session) }
         .modifier(PanelEditPanels(session: session))
         .onChange(of: session.selectionAmountOperation) { _, operation in
             if let operation {
@@ -323,6 +323,20 @@ private struct EffectsEditingWatcher: View {
                         session.closeEffectsPanel()
                     }
                 }
+        }
+    }
+}
+
+/// Opens the panel of the adjustment layer that is to be edited. Not in the Layers panel, which Canvas Only takes away: a layer
+/// made there would wait for its panel, and everything else for the layer.
+private struct AdjustmentOpener: View {
+    let session: EditorSession
+    var body: some View {
+        Color.clear.task(id: session.adjustmentEditingID) {
+            if let id = session.adjustmentEditingID {
+                await session.beginAdjustmentEditing(id)
+                await session.startSkinTone()
+            }
         }
     }
 }

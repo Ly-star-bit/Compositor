@@ -192,7 +192,7 @@ kernel void cr_color(texture2d<float, access::read> in [[texture(0)]], texture2d
     if (p.uses & 8) c = looked(mixer, c);
     if (p.points > 0) {
         float3 hsl = hsl_of(c);
-        for (int i = 0; i < min(p.points, 8); ++i) {
+        for (int i = 0; i < min(p.points, 9); ++i) {
             constant Point &point = points[i];
             if (point.current > 0 || point.uniformity > 0) hsl.x = turned(hsl.x);
             if (point.uniformity > 0) hsl = gathered(hsl, point);

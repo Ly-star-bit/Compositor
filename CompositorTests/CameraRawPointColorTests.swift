@@ -256,6 +256,55 @@ import Testing
         session.cancelFilter()
     }
 
+    /// The eyedropper picks the chosen color anew; Add picks one more, up to eight, and Remove takes the chosen one out.
+    @Test func upToEightColorsAreKept() throws {
+        let stripes = (0..<10).map { Self.color(hue: Double($0) * 30, saturation: 0.5, luminance: 0.6) }
+        let session = try Self.session(Self.picture(200, 40) { x, _ in stripes[x / 20] }), edit = try #require(session.filterEdit)
+        func pick(_ stripe: Int) { session.sampleCameraRawPointColor(at: CGPoint(x: Double(stripe) * 20 + 10, y: 20)) }
+        func hues() -> [Int] { edit.settings.cameraRaw.mixer.points.map { Int(($0.hue / 30).rounded()) } }
+        pick(0); pick(1)
+        #expect(hues() == [1])
+        for stripe in 2...8 {
+            session.addCameraRawPointColor()
+            #expect(edit.addsPointColor && edit.samplesPointColor)
+            pick(stripe)
+            #expect(!edit.addsPointColor && edit.cameraRawPointIndex == stripe - 1)
+        }
+        #expect(hues() == Array(1...8))
+        // Eight are all there is room for.
+        session.addCameraRawPointColor()
+        #expect(!edit.addsPointColor)
+        pick(9)
+        #expect(hues() == [1, 2, 3, 4, 5, 6, 7, 9])
+        session.undoFilterChange()
+        edit.cameraRawPointIndex = 2
+        session.removeCameraRawPointColor()
+        #expect(hues() == [1, 2, 4, 5, 6, 7, 8] && edit.cameraRawPointIndex == 2)
+        edit.cameraRawPointIndex = 6
+        session.removeCameraRawPointColor()
+        #expect(hues() == [1, 2, 4, 5, 6, 7] && edit.cameraRawPointIndex == 5)
+        session.undoFilterChange()
+        #expect(hues() == [1, 2, 4, 5, 6, 7, 8])
+        // Asked for and thought better of.
+        session.addCameraRawPointColor()
+        session.addCameraRawPointColor()
+        #expect(!edit.addsPointColor && !edit.samplesPointColor)
+        session.addCameraRawPointColor()
+        session.removeCameraRawPointColor()
+        #expect(!edit.addsPointColor && !edit.samplesPointColor)
+        session.addCameraRawPointColor()
+        session.chooseCameraRawPointColor(1)
+        #expect(!edit.addsPointColor && !edit.samplesPointColor && edit.cameraRawPointIndex == 1)
+        // Undone with it chosen, one that was added leaves the one before it chosen.
+        while edit.settings.cameraRaw.mixer.points.count > 1 { session.removeCameraRawPointColor() }
+        session.addCameraRawPointColor()
+        pick(9)
+        #expect(edit.cameraRawPointIndex == 1)
+        session.undoFilterChange()
+        #expect(edit.settings.cameraRaw.mixer.points.count == 1 && edit.cameraRawPointIndex == 0)
+        session.cancelFilter()
+    }
+
     // MARK: Visualize Range
 
     /// What an adjustment changes stays light and the rest is dimmed: for Uniformity as well, which leaves gray alone.

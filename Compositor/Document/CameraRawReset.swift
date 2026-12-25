@@ -55,6 +55,7 @@ nonisolated extension CameraRawSettings {
             target.tint = source.tint
             target.vibrance = source.vibrance
             target.saturation = source.saturation
+            target.skinTone = source.skinTone
         case .effects:
             target.texture = source.texture
             target.clarity = source.clarity

@@ -170,9 +170,11 @@ void CR_NAME(adjust_camera_raw)(uint8_t *rgba, size_t width, size_t height, size
 // stages before this one. Which pixels are textured is told from it, as it was for the fit and is for the preview: told
 // from 16 bits, or rounded any other way, smooth walls fall on the other side, the reference moves, and the layer comes
 // out lighter or darker than its preview.
+//
+// `reference`, a log2 luminance, is gone by instead of the picture's own; above 0, as none can be, it is measured.
 void CR_NAME(adjust_camera_raw_shadows)(uint8_t *rgba, size_t width, size_t height, size_t stride, const float *coefficients,
                                int xCount, float xLow, float xStep, int kCount, float kLow, float kStep,
-                               const uint8_t *shown, size_t shownStride) {
+                               const uint8_t *shown, size_t shownStride, double reference) {
     if (!width || !height || xCount < 2 || kCount < 1) return;
     const double floorY = 1.0 / 8192;
     const double *decode = CR_NAME(decoded)();
@@ -207,7 +209,7 @@ void CR_NAME(adjust_camera_raw_shadows)(uint8_t *rgba, size_t width, size_t heig
     });
     double total = 0, count = 0, all = 0, allCount = 0;
     for (int band = 0; band < bands; ++band) { total += sums[band][0]; count += sums[band][1]; all += sums[band][2]; allCount += sums[band][3]; }
-    double key = log2(fmax(floorY, count > 0 ? total / count : allCount > 0 ? all / allCount : 0.18));
+    double key = reference <= 0 ? fmax(log2(floorY), reference) : log2(fmax(floorY, count > 0 ? total / count : allCount > 0 ? all / allCount : 0.18));
 
     // The smoothing's coefficients, on the small copy.
     size_t shortSide = width < height ? width : height;

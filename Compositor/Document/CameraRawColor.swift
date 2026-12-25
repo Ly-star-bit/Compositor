@@ -192,10 +192,16 @@ nonisolated struct CameraRawMixerSettings: Codable, Equatable, Sendable {
     var saturation = Array(repeating: 0.0, count: 8)
     var luminance = Array(repeating: 0.0, count: 8)
     var points: [CameraRawPointColor] = []
+    /// Skin Tone as a point color ahead of those (`CameraRawSettings.withSkinTone`), only while a picture is made: never kept.
+    var skin: CameraRawPointColor?
+    /// Those there are to draw, in their order.
+    var drawnPoints: [CameraRawPointColor] { (skin.map { [$0] } ?? []) + points }
+
+    private enum CodingKeys: String, CodingKey { case hue, saturation, luminance, points }
 
     var adjusts: Bool {
         hue.contains { $0 != 0 } || saturation.contains { $0 != 0 } || luminance.contains { $0 != 0 }
-            || points.contains { $0.hueShift != 0 || $0.saturationShift != 0 || $0.luminanceShift != 0 || $0.uniformity != 0 }
+            || drawnPoints.contains { $0.hueShift != 0 || $0.saturationShift != 0 || $0.luminanceShift != 0 || $0.uniformity != 0 }
     }
 
     /// How much each family shares a hue, in degrees. Neighbors overlap.
@@ -213,7 +219,7 @@ nonisolated struct CameraRawMixerSettings: Codable, Equatable, Sendable {
 
     /// `CameraRawPointColor.numbers` to a point, as the C kernels and the shader read them.
     var pointFloats: [Float] {
-        points.flatMap { point in
+        drawnPoints.flatMap { point in
             let color = point.color
             return [point.hue / 360, point.saturation, point.luminance,
                     point.hueShift / 100, point.saturationShift / 100, point.luminanceShift / 100,
@@ -405,6 +411,8 @@ nonisolated extension CameraRawSettings {
         let mixerFloats = [Float](repeating: 0, count: 24)
         let mixerTable = CameraRawTables.compose(CameraRawTables.mixerStages(for: mixer))
         let pointFloats = mixer.pointFloats
+        // The panel counts the points without Skin Tone.
+        let visualized = Int32(visualize < 0 || mixer.skin == nil ? visualize : visualize + 1)
         // Color Grading comes whole from Photoshop's measured tables; the formula's wheels are left at zero.
         let gradeTable = CameraRawTables.compose(CameraRawTables.gradingStages(for: grading))
         let grade = [Float](repeating: 0, count: 12)
@@ -419,8 +427,8 @@ nonisolated extension CameraRawSettings {
                                                                   pixels, width, height, stride,
                                                                   toneP.baseAddress, redP.baseAddress, greenP.baseAddress, blueP.baseAddress,
                                                                   curve.refineSaturation / 100, mixerP.baseAddress,
-                                                                  Int32(mixer.points.count), pointP.baseAddress,
-                                                                  gradeP.baseAddress, grading.blending / 100, grading.balance / 100, Int32(visualize),
+                                                                  Int32(mixer.drawnPoints.count), pointP.baseAddress,
+                                                                  gradeP.baseAddress, grading.blending / 100, grading.balance / 100, visualized,
                                                                   composed, mixerTable, gradeTable, Int32(CameraRawTables.grid))
                                 }
                             }

@@ -66,6 +66,8 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
     var blacks: Double = 0
     var vibrance: Double = 0
     var saturation: Double = 0
+    /// Skin drawn together toward one color; nil until it's asked for. Belongs to the photo it was found in, as a mask does.
+    var skinTone: CameraRawSkinTone?
     /// Local contrast, −100…100. Texture is the finer band; Clarity is the broader one.
     var texture: Double = 0
     var clarity: Double = 0
@@ -101,7 +103,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         exposure != 0 || contrast != 0 || highlights != 0 || shadows != 0 || whites != 0 || blacks != 0
     }
     var adjustsColor: Bool {
-        temperature != 0 || tint != 0 || vibrance != 0 || saturation != 0
+        temperature != 0 || tint != 0 || vibrance != 0 || saturation != 0 || skinTone.map { $0.uniformity > 0 } == true
     }
     var adjustsEffects: Bool {
         texture != 0 || clarity != 0 || dehaze != 0 || glow != 0 || vignetteAmount != 0 || grainAmount != 0
@@ -139,6 +141,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         result.tint = ImageAdjustmentPixels.clamp(tint, Self.toneRange, 0)
         result.vibrance = ImageAdjustmentPixels.clamp(vibrance, Self.toneRange, 0)
         result.saturation = ImageAdjustmentPixels.clamp(saturation, Self.toneRange, 0)
+        result.skinTone = skinTone?.normalized
         result.texture = ImageAdjustmentPixels.clamp(texture, Self.toneRange, 0)
         result.clarity = ImageAdjustmentPixels.clamp(clarity, Self.toneRange, 0)
         result.dehaze = ImageAdjustmentPixels.clamp(dehaze, Self.toneRange, 0)
@@ -182,6 +185,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
             result.tint = 0
             result.vibrance = 0
             result.saturation = 0
+            result.skinTone = nil
         }
         if !showsEffects {
             result.texture = 0
@@ -225,7 +229,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
             var rest = self
             rest.optics = optics.withoutLens
             // Still read from the picture before any change, as a session's previews do.
-            let known = try known ?? (contrast != 0 || highlights != 0 ? CameraRawTables.brightness(of: DeepLayer.isHDR(image) ? DeepLayer.dithered(image) : image) : nil)
+            let known = try known ?? (contrast != 0 || highlights != 0 || skinTone != nil && shadows != 0 ? CameraRawTables.brightness(of: DeepLayer.isHDR(image) ? DeepLayer.dithered(image) : image) : nil)
             return try rest.apply(straight, clipping: clipping, scale: scale, seed: seed, visualizePointColor: visualizePointColor,
                                   sharpenMask: sharpenMask, brightness: known, usesGPU: usesGPU, sixteenBit: sixteenBit)
         }
@@ -234,7 +238,10 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
                 try apply($0, scale: scale, seed: seed, visualizePointColor: visualizePointColor, brightness: known, sixteenBit: true)
             }
         }
-        let settings = normalized
+        // Skin Tone's color goes through the sliders first, which takes the picture's brightness.
+        let known = known ?? (skinTone != nil && (contrast != 0 || highlights != 0 || shadows != 0) ? CameraRawTables.brightness(of: image) : nil)
+        let settings = normalized.withSkinTone(brightness: known ?? CameraRawTables.Brightness(),
+                                               longSide: Double(max(image.width, image.height)) / (scale > 0 ? scale : 1))
         if settings.isIdentity && clipping == nil && visualizePointColor < 0 && !sharpenMask { return image }
         guard settings.isValid else { throw ProjectError.invalid }
         let mode = clipping?.rawValue ?? 0
@@ -244,7 +251,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         // Curve, Color Mixer and Color Grading go into the one composed table with Light and Color, a single lookup a
         // pixel, unless point colors or Refine Saturation (which the curve pass draws) are in play, or the curve turns
         // too sharply for the table's grid.
-        let mayFold = visualizePointColor < 0 && settings.mixer.points.isEmpty && settings.curve.refineSaturation == 0
+        let mayFold = visualizePointColor < 0 && settings.mixer.drawnPoints.isEmpty && settings.curve.refineSaturation == 0
         let colorAdjusts = settings.adjustsCurve || settings.adjustsMixer || settings.adjustsGrading
         let paintColor = clipping == nil && (colorAdjusts || visualizePointColor >= 0)
         let paintEffects = clipping == nil && settings.adjustsEffects
@@ -281,7 +288,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
             if shadows {
                 if let before { applyTable(before, pixels: pixels, width: width, height: height, stride: stride, clipping: 0) }
                 CameraRawShadows.apply(settings.shadows, pixels: pixels, width: width, height: height, stride: stride, scale: pixelScale,
-                                       sixteenBit: sixteenBit, shown: shownPixels.map { UnsafePointer($0) })
+                                       sixteenBit: sixteenBit, shown: shownPixels.map { UnsafePointer($0) }, reference: known?.shadowsReference)
             }
             let stages = CameraRawTables.stages(for: settings, brightness: brightness, part: shadows ? .afterShadows : nil)
             let foldsColor = paintColor && mayFold && !settings.curveOutgrowsTable(after: stages)
@@ -430,6 +437,7 @@ nonisolated extension CameraRawSettings {
         var result = applying(showsLight: true, showsColor: true, showsEffects: false, showsCurve: channel != nil, showsMixer: false,
                               showsGrading: false, showsDetail: false, showsOptics: false, showsGeometry: false)
         if let channel { result.curve = result.curve.ahead(of: channel) }
+        result.skinTone = nil
         return result
     }
 
@@ -694,13 +702,41 @@ extension EditorSession {
     func sampleCameraRawPointColor(at point: CGPoint) {
         guard let edit = filterEdit, edit.samplesPointColor else { return }
         var settings = edit.settings
-        let count = settings.cameraRaw.mixer.points.count, index = min(edit.cameraRawPointIndex, count)
+        let count = settings.cameraRaw.mixer.points.count, index = edit.addsPointColor ? count : min(edit.cameraRawPointIndex, count)
         guard index < 8, let sample = cameraRawPointInput(at: point, index: index) else { return }
         // A color picked anew keeps what its sliders say.
         var color = index < count ? settings.cameraRaw.mixer.points[index] : CameraRawPointColor()
         color.pick(red: sample.red, green: sample.green, blue: sample.blue)
         if index < count { settings.cameraRaw.mixer.points[index] = color } else { settings.cameraRaw.mixer.points.append(color) }
         edit.cameraRawPointIndex = index
+        edit.addsPointColor = false
+        updateFilter(settings, preview: edit.preview)
+    }
+
+    /// Point Color's Add: the next click picks one more color, up to eight. Again: it doesn't.
+    func addCameraRawPointColor() {
+        guard let edit = filterEdit, edit.addsPointColor || edit.settings.cameraRaw.mixer.points.count < 8 else { return }
+        edit.addsPointColor.toggle()
+        edit.samplesPointColor = edit.addsPointColor
+        brushRevision += 1
+    }
+
+    /// The point color at `index` is the one to change; a color about to be added no longer is.
+    func chooseCameraRawPointColor(_ index: Int) {
+        guard let edit = filterEdit else { return }
+        edit.cameraRawPointIndex = index
+        guard edit.addsPointColor else { return }
+        edit.addsPointColor = false
+        edit.samplesPointColor = false
+        brushRevision += 1
+    }
+
+    /// Takes the point color chosen out, with what it does; the one before it is chosen then.
+    func removeCameraRawPointColor() {
+        guard let edit = filterEdit, !edit.committing, edit.settings.cameraRaw.mixer.points.indices.contains(edit.cameraRawPointIndex) else { return }
+        var settings = edit.settings
+        settings.cameraRaw.mixer.points.remove(at: edit.cameraRawPointIndex)
+        chooseCameraRawPointColor(max(0, min(edit.cameraRawPointIndex, settings.cameraRaw.mixer.points.count - 1)))
         updateFilter(settings, preview: edit.preview)
     }
 
@@ -740,7 +776,7 @@ extension EditorSession {
                 pixel = CGPoint(x: pixel.x * CGFloat(small.width) / whole.width, y: pixel.y * CGFloat(small.height) / whole.height)
                 input = small
             }
-            let reads = before.contrast != 0 || before.highlights != 0
+            let reads = before.contrast != 0 || before.highlights != 0 || before.skinTone != nil && before.shadows != 0
             let brightness = reads ? edit.previewBrightness ?? CameraRawTables.brightness(of: edit.previewSource) : nil
             var made = input
             if DeepLayer.isHDR(input) {
@@ -756,7 +792,7 @@ extension EditorSession {
 
     /// The color most of the pixels within `reach` of `pixel` have about in common with it, 0…1. Noise, pores and a lash
     /// or two don't change it, nor does what lies past an edge beside it. Nil past the image or where there's nothing.
-    private static func typicalColor(of image: CGImage, at pixel: CGPoint, reach: Int) -> (red: Double, green: Double, blue: Double)? {
+    static func typicalColor(of image: CGImage, at pixel: CGPoint, reach: Int) -> (red: Double, green: Double, blue: Double)? {
         let x = Int(floor(pixel.x)), y = Int(floor(pixel.y)), whole = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let part = CGRect(x: x - reach, y: y - reach, width: reach * 2 + 1, height: reach * 2 + 1).intersection(whole)
         guard whole.contains(pixel), let clicked = straightColor(of: image, at: pixel), let crop = image.cropping(to: part),
@@ -849,6 +885,7 @@ extension CameraRawSettings {
         try values.read(.blacks, into: &blacks)
         try values.read(.vibrance, into: &vibrance)
         try values.read(.saturation, into: &saturation)
+        skinTone = try values.decodeIfPresent(CameraRawSkinTone.self, forKey: .skinTone)
         try values.read(.texture, into: &texture)
         try values.read(.clarity, into: &clarity)
         try values.read(.dehaze, into: &dehaze)

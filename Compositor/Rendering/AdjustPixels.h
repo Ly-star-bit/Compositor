@@ -74,10 +74,11 @@ void camera_raw_repair_lookup(uint8_t *result, const uint8_t *source, const uint
 // the radii match a full-size render. Grain is applied separately. Alpha is kept.
 // Blue over clipped shadows and red over clipped highlights, on top of the grade. Preview only.
 // Camera Raw's Shadows, adapting to the picture region by region as Photoshop's does. `coefficients` are three planes
-// (lift, gain above, gain below) of `kCount` rows by `xCount` columns, and `shown` the picture at 8 bits (`rgba` itself, for 8-bit pixels); see CameraRawKernels.h.
+// (lift, gain above, gain below) of `kCount` rows by `xCount` columns, and `shown` the picture at 8 bits (`rgba` itself, for 8-bit pixels); `reference` is the
+// picture's log2 luminance to go by, or above 0 to measure it. See CameraRawKernels.h.
 void adjust_camera_raw_shadows(uint8_t *rgba, size_t width, size_t height, size_t stride, const float *coefficients,
                                int xCount, float xLow, float xStep, int kCount, float kLow, float kStep,
-                               const uint8_t *shown, size_t shownStride);
+                               const uint8_t *shown, size_t shownStride, double reference);
 void adjust_camera_raw_clip_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride, int shadows, int highlights);
 // Curve, Color Mixer, and Color Grading after the basic grade. `toneLut` and the channel LUTs are 256
 // entries. `mixer` is 24 floats: hue, saturation, luminance for eight families, −1…1. Each point color is
@@ -144,7 +145,7 @@ void adjust_camera_raw_16(uint8_t *rgba, size_t width, size_t height, size_t str
                           int clipping);
 void adjust_camera_raw_shadows_16(uint8_t *rgba, size_t width, size_t height, size_t stride, const float *coefficients,
                                   int xCount, float xLow, float xStep, int kCount, float kLow, float kStep,
-                               const uint8_t *shown, size_t shownStride);
+                               const uint8_t *shown, size_t shownStride, double reference);
 void adjust_camera_raw_effects_16(uint8_t *rgba, size_t width, size_t height, size_t stride,
                                   double texture, double clarity, double dehaze,
                                   double glow, int glowStyle, double glowRange, double glowSpread, double glowWarmth,

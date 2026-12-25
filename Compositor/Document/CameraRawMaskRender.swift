@@ -165,6 +165,18 @@ nonisolated final class CameraRawMaskPicture: @unchecked Sendable {
     /// Whether that has been found already, so it comes at once.
     func knows(_ kind: CameraRawMaskSource.Kind) -> Bool { lock.withLock { cutouts[kind] != nil } }
 
+    /// Takes over who and what was found in `other`, the picture under a layer right below: the same people in the same places.
+    func takeFindings(of other: CameraRawMaskPicture) {
+        guard other !== self, other.width == width, other.height == height else { return }
+        let (parts, cutouts) = other.lock.withLock { (other.parts, other.cutouts.filter { $0.key.part != nil }) }
+        let people = other.peopleLock.withLock { other.foundPeople }
+        lock.withLock {
+            self.parts = self.parts ?? parts
+            self.cutouts.merge(cutouts) { own, _ in own }
+        }
+        peopleLock.withLock { foundPeople = foundPeople ?? people }
+    }
+
     /// The people in it told apart, which takes a moment the first time.
     func people() throws -> PeopleInPicture {
         try peopleLock.withLock {

@@ -126,9 +126,11 @@ nonisolated enum CameraRawTables {
 
     /// What the adaptive sliders read from the picture before any of them: the mean of each pixel's brightest channel
     /// (Contrast) and the log-average of the brightest channel (Highlights), in linear light and given as sRGB levels,
-    /// 0…255. (The mean luminance is kept for the tables' sake; Shadows measures the picture itself.)
+    /// 0…255. The mean luminance is for `CameraRawCarried`; Shadows measures the picture itself.
     struct Brightness: Sendable {
         var brightest = 128.0, luminance = 128.0, logBrightest = 128.0
+        /// What Shadows goes by instead of measuring, as log2 of linear light, where the pixels are not the picture.
+        var shadowsReference: Double?
     }
 
     static func brightness(of image: CGImage) -> Brightness {

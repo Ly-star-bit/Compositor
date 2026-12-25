@@ -13,8 +13,9 @@ nonisolated struct GradeRecipe: Codable, Equatable, Sendable {
     var underLooks: Bool?
 
     init(settings: CameraRawSettings, opacity: Double? = nil, blend: String? = nil, underLooks: Bool? = nil) {
-        // As a preset keeps it: a white balance worked out from the picture as the numbers it came to.
+        // As a preset keeps it: a white balance worked out from the picture as the numbers it came to, no Skin Tone.
         var settings = settings.asLayer
+        settings.skinTone = nil
         settings.whiteBalance = .custom
         self.settings = settings; self.opacity = opacity; self.blend = blend; self.underLooks = underLooks
     }
@@ -43,6 +44,15 @@ nonisolated struct GradeRecipe: Codable, Equatable, Sendable {
     var blendMode: LayerBlendMode { blend.flatMap(LayerBlendMode.init) ?? .normal }
 }
 
+private extension CameraRawSettings {
+    /// There is more to them than Skin Tone, which no recipe takes.
+    var isGrade: Bool {
+        var others = self
+        others.skinTone = nil
+        return !others.isIdentity
+    }
+}
+
 private extension LayerMask {
     /// Hides nothing of what it lies over: one plain white, not a picture of what to show.
     var isPlain: Bool {
@@ -53,12 +63,12 @@ private extension LayerMask {
 }
 
 extension EditorSession {
-    /// The photo's Camera Raw grade: the topmost layer of it that shows and is for all of the photo. One behind a mask is for
-    /// a part of this photo alone, and no recipe's.
+    /// The photo's Camera Raw grade: the topmost layer of it that shows, does something and is for all of the photo. One behind
+    /// a mask is for a part of this photo alone, and no recipe's.
     var portraitGradeLayer: ImageLayer? {
         guard let layers = document?.layers, let photo = retouchPhotoLayer, let at = layers.firstIndex(where: { $0.id == photo.id }) else { return nil }
         return layers[(at + 1)...].last { layer in
-            layer.adjustment?.kind == .cameraRaw && layer.isVisible && layer.parentID == photo.parentID && layer.mask?.isPlain != false
+            layer.adjustment?.kind == .cameraRaw && layer.adjustment?.cameraRawSettings?.isGrade == true && layer.isVisible && layer.parentID == photo.parentID && layer.mask?.isPlain != false
                 && (layer.maskSourceID == nil || layer.maskSourceID == photo.id) && Self.retouch(layer, isOf: photo, in: layers)
         }
     }

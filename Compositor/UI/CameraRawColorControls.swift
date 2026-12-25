@@ -352,20 +352,35 @@ struct CameraRawMixerControls: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button {
-                    session.filterEdit?.samplesPointColor.toggle()
+                    let picks = edit?.samplesPointColor == true && edit?.addsPointColor != true
+                    session.filterEdit?.samplesPointColor = !picks
+                    session.filterEdit?.addsPointColor = false
                     session.brushRevision += 1
                 } label: { Image(systemName: "eyedropper") }
-                .help("Click the picture to save a color. Up to eight colors.")
-                .tint(edit?.samplesPointColor == true ? Color.accentColor : Color.secondary)
+                .help(mixer.points.isEmpty ? "Click the picture to pick a color." : "Click the picture to pick another color in place of the one chosen here. Its sliders stay as they are.")
+                .tint(edit?.samplesPointColor == true && edit?.addsPointColor != true ? Color.accentColor : Color.secondary)
+                .accessibilityLabel("Eyedropper")
                 ForEach(mixer.points.indices, id: \.self) { index in
                     let color = mixer.points[index].color
-                    Button { session.filterEdit?.cameraRawPointIndex = index } label: {
+                    Button { session.chooseCameraRawPointColor(index) } label: {
                         Circle().fill(Color(red: color.red, green: color.green, blue: color.blue))
                             .frame(width: 16, height: 16)
                             .overlay { Circle().stroke(edit?.cameraRawPointIndex == index ? Color.white : Color.clear, lineWidth: 2) }
                     }
                     .buttonStyle(.plain)
                     .help("Select this picked color.")
+                }
+                if !mixer.points.isEmpty {
+                    Button { session.addCameraRawPointColor() } label: { Image(systemName: "plus") }
+                        .tint(edit?.addsPointColor == true ? Color.accentColor : Color.secondary)
+                        .disabled(mixer.points.count >= 8)
+                        .help("Add a color: the next click on the picture picks it. Up to eight colors.")
+                        .accessibilityLabel("Add Color")
+                    Spacer(minLength: 0)
+                    Button { session.removeCameraRawPointColor() } label: { Image(systemName: "trash") }
+                        .disabled(!mixer.points.indices.contains(edit?.cameraRawPointIndex ?? 0))
+                        .help("Remove the chosen color and what it does.")
+                        .accessibilityLabel("Remove Color")
                 }
             }
             if mixer.points.indices.contains(edit?.cameraRawPointIndex ?? 0) {

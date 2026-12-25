@@ -884,9 +884,24 @@ final class FilterEdit {
     var cameraRawMixerSwatch = 0
     var cameraRawPointIndex = 0
     var cameraRawGradePage: CameraRawGradePage = .threeWay
-    var targetsCameraRawCurve = false
-    var targetsCameraRawMixer = false
-    var samplesPointColor = false
+    var targetsCameraRawCurve = false { didSet { if targetsCameraRawCurve { samplesSkinTone = false } } }
+    var targetsCameraRawMixer = false { didSet { if targetsCameraRawMixer { samplesSkinTone = false } } }
+    var samplesPointColor = false { didSet { if samplesPointColor { samplesSkinTone = false } } }
+    /// The next color picked is one more, rather than in place of the one chosen.
+    var addsPointColor = false
+    /// Skin Tone's eyedropper, which the others and it put away; its search is on; why that found nothing.
+    var samplesSkinTone = false {
+        didSet {
+            guard samplesSkinTone else { return }
+            samplesPointColor = false; addsPointColor = false; samplesWhiteBalance = false; samplesDefringe = false
+            targetsCameraRawCurve = false; targetsCameraRawMixer = false
+            cameraRawMask?.samplesColor = false
+        }
+    }
+    var findsSkinTone = false
+    var skinToneMessage: String?
+    /// The layer's own pixels, for what the filter looks for in them.
+    @ObservationIgnored lazy var photo = CameraRawMaskPicture(original.image)
     var cameraRawDrag: CameraRawDrag?
     var pointColorVisualizeIndex: Int {
         let points = settings.cameraRaw.mixer.points
@@ -894,11 +909,11 @@ final class FilterEdit {
         return cameraRawPointIndex
     }
     /// White-balance eyedropper, armed from the Color section.
-    var samplesWhiteBalance = false { didSet { whiteBalanceMissed = false } }
+    var samplesWhiteBalance = false { didSet { whiteBalanceMissed = false; if samplesWhiteBalance { samplesSkinTone = false } } }
     /// The white-balance eyedropper was last clicked where there's no color to go by.
     var whiteBalanceMissed = false
     /// Defringe eyedropper, armed from Optics. Sets purple or green hue range from the clicked fringe.
-    var samplesDefringe = false
+    var samplesDefringe = false { didSet { if samplesDefringe { samplesSkinTone = false } } }
     /// Guided Upright: drag lines on the preview.
     var drawingCameraRawGeometryGuide = false
     var cameraRawGuideDraft: (start: CGPoint, end: CGPoint)?
@@ -1904,6 +1919,9 @@ extension EditorSession {
         edit.restoringSettings = true
         updateFilter(settings, preview: edit.preview)
         edit.restoringSettings = false
+        // The point color chosen may have come with the step taken back.
+        edit.cameraRawPointIndex = max(0, min(edit.cameraRawPointIndex, settings.cameraRaw.mixer.points.count - 1))
+        if settings.cameraRaw.skinTone == nil { edit.samplesSkinTone = false }
         renderCameraRawMask()
     }
 

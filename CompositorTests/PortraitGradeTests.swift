@@ -72,6 +72,9 @@ import Testing
         let count = try #require(session.document).layers.count
         try Self.addGrade(session, Self.raw) { $0.mask = LayerMask(asset: try LayerMask.asset(from: part)) }
         try Self.addGrade(session, Self.raw) { $0.isVisible = false }
+        // Nor is one that only evens skin, or that was opened for it and left.
+        try Self.addGrade(session, CameraRawSettings())
+        try Self.addGrade(session, { var raw = CameraRawSettings(); raw.skinTone = CameraRawSkinTone(color: AdjustmentColor(red: 0.8, green: 0.6, blue: 0.5)); return raw }())
         #expect(session.portraitGradeLayer?.id == session.document?.layers[count - 1].id)
         session.document?.layers.remove(at: count - 1)
         #expect(session.portraitGradeLayer?.id == below)

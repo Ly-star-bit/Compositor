@@ -1,8 +1,8 @@
-# Compositor project format, versions 1–32
+# Compositor project format, versions 1–33
 
 A `.comp` file is a macOS document package containing `manifest.json` and an `images/` directory of `<layer UUID>.png` assets.
 
-The manifest identifies `com.compositor.project`, version `24` for new saves, `25` when the project holds a Color Lookup layer or a Bloom / Glow layer with a threshold, `26` when it holds a Liquify layer, `28` when it holds a Camera Raw layer or a curve with its black or white point moved in, `29` when it holds vertical text, `30` when it holds a Bloom / Glow layer in the Light Sources style, `31` when it holds a Camera Raw layer whose mask was made from a part of people or with a point color picked since then or with Uniformity, or `32` when it holds one whose mask was made from beards, glasses or clothes or is kept to one person (versions `1`–`23` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
+The manifest identifies `com.compositor.project`, version `24` for new saves, `25` when the project holds a Color Lookup layer or a Bloom / Glow layer with a threshold, `26` when it holds a Liquify layer, `28` when it holds a Camera Raw layer or a curve with its black or white point moved in, `29` when it holds vertical text, `30` when it holds a Bloom / Glow layer in the Light Sources style, `31` when it holds a Camera Raw layer whose mask was made from a part of people or with a point color picked since then or with Uniformity, `32` when it holds one whose mask was made from beards, glasses or clothes or is kept to one person, or `33` when it holds one with Skin Tone (versions `1`–`23` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
 
 Embedded PNGs preserve source pixels and transparency; transforms remain separate. Projects survive moving or deleting imported source photos. Saving uses a coordinated atomic package replacement. Unsupported versions, invalid metadata, missing assets, unsafe paths, and oversized data are rejected before replacing the live document.
 
@@ -123,3 +123,11 @@ Version 32 adds to what a `cameraRawMask` holds. Files declaring versions 1–31
 
 - `Beard`, `Glasses` and `Clothes` as its `kind`, made and drawn as `Skin` is (see Version 31).
 - `person`: an `[x, y]` in document pixels, on the one person the mask is kept to, for `Person` and the kinds of a part of people. A missing value means everyone, and the app doesn't write one then. A renderer needs only the layer's `maskFile`.
+
+Version 33 adds an optional `skinTone` to `cameraRawSettings`: the colors under the layer's mask, which is of someone's skin, drawn together toward one. Files declaring versions 1–32 cannot contain it, and older app builds reject v33. Projects without it go on saving at the versions above.
+
+- `color` (`red`, `green` and `blue`, 0–1): what they are drawn to, as it is in the picture under the layer, before any of the layer's sliders.
+- `uniformity` (0–100, 50): how far.
+- `isAutomatic` (`true`): whether the app found the color in a face, and may find it again when the mask is kept to someone else; `false` for one picked. It changes nothing in the picture.
+
+It is drawn as a point color would be (see Versions 28 and 31) that comes before those in `points` and doesn't count among the 8: its `uniformity` 0.8 times this one's, its ranges at their defaults, no shifts, and `reachesPick`. The color it goes toward is `color` after everything the layer does before its point colors, worked out as for a picture of nothing but that color, as large as the one under the layer and as bright (Shadows takes the mean luminance of all of that one, after what comes before Shadows, for its reference): Calibration, Light, Color, Curve and the families of the Color Mixer.

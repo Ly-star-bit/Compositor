@@ -140,7 +140,7 @@ final class CanvasView: NSView {
         palettePicking || (session.colorPicker != nil && !session.pickingForDialog) || session.hueSampleMode != nil || session.levels?.sampleMode != nil
             || session.colorRange != nil
             || session.filterEdit?.samplesWhiteBalance == true || session.filterEdit?.samplesPointColor == true
-            || session.filterEdit?.samplesDefringe == true || session.cameraRawMaskEdit?.samplesColor == true
+            || session.filterEdit?.samplesDefringe == true || session.cameraRawMaskEdit?.samplesColor == true || session.filterEdit?.picksSkinTone == true
             || session.filterEdit?.drawingCameraRawGeometryGuide == true
     }
     /// Whether a click on the canvas places something of the open filter's (Volumetric Light's light, RGB Split's
@@ -2476,6 +2476,11 @@ final class CanvasView: NSView {
         }
         if session.cameraRawMaskEdit?.samplesColor == true, !spaceHeld, let document = session.document {
             session.sampleCameraRawMaskColor(at: session.viewport.documentPoint(from: point, documentSize: document.size))
+            FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
+            return
+        }
+        if session.filterEdit?.picksSkinTone == true, !spaceHeld, let document = session.document {
+            session.sampleSkinTone(at: session.viewport.documentPoint(from: point, documentSize: document.size))
             FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
             return
         }

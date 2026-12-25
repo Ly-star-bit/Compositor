@@ -110,11 +110,12 @@ private nonisolated extension FilterSettings {
 
 nonisolated extension CameraRawSettings {
     /// This grade for another photo: its crop and geometry were for the picture it was made on, so `geometry` stands. A
-    /// white balance worked out from that picture goes on as the numbers it came to.
+    /// white balance worked out from that picture goes on as the numbers it came to, and Skin Tone, of someone in it, not.
     func onAnotherPhoto(keeping geometry: CameraRawGeometrySettings) -> Self {
         var result = self
         result.geometry = geometry
         result.whiteBalance = .custom
+        result.skinTone = nil
         return result
     }
 }
@@ -148,7 +149,10 @@ extension EditorSession {
         for group in CameraRawGroup.allCases where group != .geometry || grade.geometry != settings.cameraRaw.geometry {
             edit.setShows(group, true)
         }
+        // Skin Tone goes with the layer's mask, which stays.
+        let tone = settings.cameraRaw.skinTone
         settings.cameraRaw = grade
+        settings.cameraRaw.skinTone = tone
         edit.cameraRawPointIndex = 0
         updateFilter(settings, preview: edit.preview)
     }

@@ -188,8 +188,11 @@ extension EditorSession {
             cameraRawPictures.endEditing(id, cancelled: !commit, preview: shows ? edit.preparedPreview ?? edit.previewSource : nil, part: edit.livePart,
                                          isQuick: edit.showsQuick, at: edit.transform)
             edit.quick.close()
-            let grade = edit.renderSettings().cameraRaw.asLayer
-            if commit, grade != original.cameraRaw, !grade.isIdentity, let document { filterMemory.remember(grade, inLayerOf: document.id) }
+            // What another layer can be given of it: Skin Tone is of whoever this one's mask is on.
+            var grade = edit.renderSettings().cameraRaw.asLayer, was = original.cameraRaw
+            grade.skinTone = nil
+            was.skinTone = nil
+            if commit, grade != was, !grade.isIdentity, let document { filterMemory.remember(grade, inLayerOf: document.id) }
             if edit.previewJob.cameraRawUsesGPU { Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() } }
         }
         hueSaturationTask?.cancel()

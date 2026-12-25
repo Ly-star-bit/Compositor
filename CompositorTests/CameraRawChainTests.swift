@@ -58,6 +58,14 @@ nonisolated struct CameraRawChainTests {
             Case("Uniformity", "point_gather in adjust_camera_raw_curve_color", "cr_color's gathered") {
                 $0.mixer.points = [CameraRawPointColor(hue: 20, saturation: 0.4, luminance: 0.5, uniformity: 100)]
             },
+            Case("Skin Tone", "point_gather in adjust_camera_raw_curve_color", "cr_color's gathered") {
+                $0.skinTone = CameraRawSkinTone(color: AdjustmentColor(red: 0.8, green: 0.58, blue: 0.48), uniformity: 100)
+            },
+            Case("Skin Tone and eight point colors after other sliders", "CameraRawSettings.withSkinTone", "cr_color's points, nine of them") {
+                $0.skinTone = CameraRawSkinTone(color: AdjustmentColor(red: 0.8, green: 0.58, blue: 0.48), uniformity: 60)
+                $0.temperature = 25; $0.curve.lights = 10
+                $0.mixer.points = (0..<8).map { CameraRawPointColor(hue: Double($0) * 45, saturation: 0.4, luminance: 0.5, saturationShift: $0 == 7 ? 60 : 5, reachesPick: true) }
+            },
             Case("Uniformity for a gray", "point_gather in adjust_camera_raw_curve_color", "cr_color's gathered") {
                 // Of several lightnesses, as a float's last digit told the shader that some of these grays have a color.
                 $0.mixer.points = [0.57, 0.7, 0.71, 0.76, 0.82, 0.85, 0.96, 0.9932118397816442].map {

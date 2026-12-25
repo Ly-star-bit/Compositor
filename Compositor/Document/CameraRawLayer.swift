@@ -184,11 +184,11 @@ extension EditorSession {
     /// Camera Raw's Apply as Layer: closes the filter and leaves its settings in a new Camera Raw layer right above the one
     /// it was open on, whose pixels stay as they are. It is clipped to that layer unless everything under it is that layer
     /// alone, and a selection becomes its mask, as the filter would have kept to it.
-    func applyCameraRawAsLayer() {
+    func applyCameraRawAsLayer(named name: String? = nil) {
         guard applyAsLayerProblem == nil, let edit = filterEdit, let document,
               let index = document.layers.firstIndex(where: { $0.id == edit.layerID }) else { return }
         let photo = document.layers[index], image = edit.original.image, applied = edit.renderSettings()
-        var layer = ImageLayer(name: AdjustmentKind.cameraRaw.title, blankSize: document.size)
+        var layer = ImageLayer(name: name ?? AdjustmentKind.cameraRaw.title, blankSize: document.size)
         do {
             if let selection = edit.selection {
                 layer.mask = try LayerMask.selecting(selection, over: layer.transform, width: document.width, height: document.height)
@@ -208,7 +208,7 @@ extension EditorSession {
         if shown != nil { edit.preparedPreview = nil }
         cancelFilter()
         guard canEditLayers else { return }
-        filterMemory.remember(applied.cameraRaw, inLayerOf: document.id)
+        if !applied.cameraRaw.isIdentity { filterMemory.remember(applied.cameraRaw, inLayerOf: document.id) }
         finishOpacityEdit()
         beginEdit("Camera Raw as Layer")
         self.document?.layers.insert(layer, at: index + 1)
@@ -252,6 +252,8 @@ extension LayerAdjustment {
     nonisolated var needsVersion28: Bool {
         kind == .cameraRaw || cameraRawSettings != nil || cameraRawMask != nil || curves.movesEnds
     }
+    /// Something only format version 33 and later hold.
+    nonisolated var needsVersion33: Bool { cameraRawSettings?.skinTone != nil }
     /// Something only format version 32 and later hold.
     nonisolated var needsVersion32: Bool {
         cameraRawMask.map { $0.person != nil || [.beard, .glasses, .clothes].contains($0.kind) } ?? false

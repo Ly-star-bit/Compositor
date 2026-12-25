@@ -35,6 +35,13 @@ nonisolated struct PeopleInPicture: Sendable {
         let owner = Int(owners[y * width + x])
         return people.indices.contains(owner) ? owner : nil
     }
+    /// Whose `point` counts as, also where it's only the nearest's; nil past the picture.
+    func nearest(to point: CGPoint) -> Int? {
+        guard width > 0, point.x >= 0, point.y >= 0, point.x < size.width, point.y < size.height else { return nil }
+        let x = min(width - 1, Int(point.x / size.width * CGFloat(width))), y = min(height - 1, Int(point.y / size.height * CGFloat(height)))
+        let owner = Int(owners[y * width + x] & ~Self.unclaimed)
+        return people.indices.contains(owner) ? owner : nil
+    }
 
     /// White wherever a place is `person`'s, softened by a pixel at its edges, where it and the others' add up to white.
     func share(of person: Int) -> MaskPlane {

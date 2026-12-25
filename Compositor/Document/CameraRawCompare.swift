@@ -92,7 +92,7 @@ extension EditorSession {
     /// a line being drawn, the curve worked on the picture — keeps it.
     var takesCameraRawDivider: Bool {
         guard let edit = filterEdit, cameraRawCompare?.hasDivider == true, colorPicker == nil,
-              !edit.samplesWhiteBalance, !edit.samplesPointColor, !edit.samplesDefringe, !edit.drawingCameraRawGeometryGuide,
+              !edit.samplesWhiteBalance, !edit.samplesPointColor, !edit.samplesDefringe, !edit.picksSkinTone, !edit.drawingCameraRawGeometryGuide,
               !edit.targetsCameraRawCurve, !edit.targetsCameraRawMixer, edit.cameraRawMask?.samplesColor != true else { return false }
         return true
     }

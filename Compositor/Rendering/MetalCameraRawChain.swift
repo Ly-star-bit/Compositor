@@ -146,6 +146,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         var rest = settings.normalized
         if rest.optics.usesLens { rest.optics = rest.optics.withoutLens.normalized }
         rest.geometry = CameraRawGeometrySettings()
+        rest = rest.withSkinTone(brightness: brightness, longSide: Double(max(source.width, source.height)) / (scale > 0 ? scale : 1))
         let job = Job(rest, source: source, brightness: brightness, scale: scale > 0 ? scale : 1, seed: seed)
         return try working {
             do {
@@ -436,7 +437,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
             blue = curve.channelTable(curve.blue)
         let curves = (0..<256).map { SIMD4<Float>(tone[$0], red[$0], green[$0], blue[$0]) }
         let mixing = CameraRawTables.mixerStages(for: s.mixer), grading = CameraRawTables.gradingStages(for: s.grading)
-        let folds = s.mixer.points.isEmpty && s.curve.refineSaturation == 0 && !s.curveOutgrowsTable(after: job.after)
+        let folds = s.mixer.drawnPoints.isEmpty && s.curve.refineSaturation == 0 && !s.curveOutgrowsTable(after: job.after)
         guard job.paintsColor, !folds else {
             let folded = job.paintsColor && s.curve.adjusts
             let table = try composed(job.after, curves: folded ? curves : nil, later: job.paintsColor ? mixing + grading : [],
