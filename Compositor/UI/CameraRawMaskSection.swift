@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Where the open Camera Raw layer applies: a mask made from a gradient, a subject or a range, changed again by the same
-/// controls or by its handles on the canvas. Drawn as the panel's other sections are, and first among them.
+/// Where the open Camera Raw layer applies: a mask made from a gradient, a subject, a part of people or a range, changed
+/// again by the same controls or by its handles on the canvas. Drawn as the panel's other sections are, and first among
+/// them.
 struct CameraRawMaskSection: View {
     @Bindable var session: EditorSession
 
@@ -53,7 +54,8 @@ struct CameraRawMaskSection: View {
         if let finding = masks.finding {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(finding == .person ? "Looking for the person…" : "Looking for the subject…").font(.caption).foregroundStyle(.secondary)
+                Text(finding.part != nil ? "Looking for faces…" : finding == .person ? "Looking for the person…" : "Looking for the subject…")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         if let message = masks.message {
@@ -126,7 +128,7 @@ struct CameraRawMaskSection: View {
         case .radial:
             note("Drag the handles on the canvas, or drag anywhere else to draw the ellipse again. Shift keeps its proportions, or turns it in steps of 15°.")
             slider("Feather", \.feather, shape, reset: 50, help: "How far in from the rim the edge takes to come to full strength.")
-        case .subject, .person, .background: EmptyView()
+        case .subject, .person, .background, .skin, .hair, .lips, .eyes: EmptyView()
         case .luminance:
             slider("Low", \.low, shape, reset: 0, range: 0...shape.high, track: .opposing(.black, .white), help: "The darkest tone the layer applies to in full.")
             slider("Low Smoothness", \.lowSmoothness, shape, reset: 0, help: "How gently it fades out in tones darker than that.")
@@ -203,6 +205,10 @@ private extension CameraRawMaskSource.Kind {
         case .subject: return "person.and.background.dotted"
         case .person: return "person.fill"
         case .background: return "mountain.2"
+        case .skin: return "face.smiling"
+        case .hair: return "comb"
+        case .lips: return "mouth"
+        case .eyes: return "eye"
         case .luminance: return "circle.lefthalf.filled"
         case .color: return "eyedropper"
         }
@@ -214,6 +220,10 @@ private extension CameraRawMaskSource.Kind {
         case .subject: return "What stands out in the picture underneath, found on this Mac"
         case .person: return "The people in the picture underneath, found on this Mac"
         case .background: return "Everything but the subject"
+        case .skin: return "The skin of everyone in the picture underneath, face and body, without eyes, brows, lips, hair, beard and glasses; in black and white, face and neck only"
+        case .hair: return "The hair of everyone in the picture underneath, without beards"
+        case .lips: return "The lips of everyone in the picture underneath, without the teeth"
+        case .eyes: return "The whites and irises of everyone’s eyes in the picture underneath"
         case .luminance: return "Tones of the picture underneath, from one brightness to another"
         case .color: return "One color of the picture underneath, picked from the canvas"
         }

@@ -358,9 +358,9 @@ struct CameraRawMixerControls: View {
                 .help("Click the picture to save a color. Up to eight colors.")
                 .tint(edit?.samplesPointColor == true ? Color.accentColor : Color.secondary)
                 ForEach(mixer.points.indices, id: \.self) { index in
-                    let point = mixer.points[index]
+                    let color = mixer.points[index].color
                     Button { session.filterEdit?.cameraRawPointIndex = index } label: {
-                        Circle().fill(Color(hue: point.hue / 360, saturation: point.saturation, brightness: point.luminance))
+                        Circle().fill(Color(red: color.red, green: color.green, blue: color.blue))
                             .frame(width: 16, height: 16)
                             .overlay { Circle().stroke(edit?.cameraRawPointIndex == index ? Color.white : Color.clear, lineWidth: 2) }
                     }
@@ -375,6 +375,8 @@ struct CameraRawMixerControls: View {
                            track: .saturation(mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
                 pointSlider("Luminance Shift", \.luminanceShift, help: "Makes the picked color lighter or darker.",
                            track: .luminance(mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
+                pointSlider("Uniformity", \.uniformity, help: "Brings the colors around the picked one together, as red cheeks and a pale neck. Light and shade stay. Pick evenly lit skin, not a shiny spot; on a layer, a mask keeps hair, lips and background out.",
+                           range: 0...100)
                 pointSlider("Hue Range", \.hueRange, help: "How far in hue the adjustment reaches.", range: 5...180, reset: 30)
                 pointSlider("Saturation Range", \.saturationRange, help: "How far in saturation the adjustment reaches.", range: 0.05...1, reset: 0.4)
                 pointSlider("Luminance Range", \.luminanceRange, help: "How far in brightness the adjustment reaches.", range: 0.05...1, reset: 0.4)

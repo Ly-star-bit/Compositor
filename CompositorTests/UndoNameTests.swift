@@ -27,6 +27,8 @@ struct UndoNameTests {
         "warp.mode == .liquify && warp.liquify != .push ? warp.liquify.rawValue : warp.mode.rawValue":
             LiquifyMode.allCases.map(\.rawValue) + BlurToolMode.allCases.map(\.rawValue),
         "plan.action": ["Merge Layers", "Merge Group", "Merge Down"],
+        // The parts of people the Select menu has.
+        #""Select \(part.rawValue)""#: ["Select Skin", "Select Hair", "Select Lips"],
         // Made in the person's language already.
         "title": [],
         // Handed on: the caller's name, looked up where it is given.

@@ -84,6 +84,7 @@ nonisolated extension CameraRawSettings {
             result.mixer.points[index].hueShift *= share
             result.mixer.points[index].saturationShift *= share
             result.mixer.points[index].luminanceShift *= share
+            result.mixer.points[index].uniformity *= share
         }
         for channel in [\Self.curve.rgb, \.curve.red, \.curve.green, \.curve.blue] as [WritableKeyPath<Self, [CurvePoint]>] {
             result[keyPath: channel] = Self.scaled(result[keyPath: channel], by: share)

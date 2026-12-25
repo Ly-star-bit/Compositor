@@ -81,8 +81,9 @@ void adjust_camera_raw_shadows(uint8_t *rgba, size_t width, size_t height, size_
 void adjust_camera_raw_clip_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride, int shadows, int highlights);
 // Curve, Color Mixer, and Color Grading after the basic grade. `toneLut` and the channel LUTs are 256
 // entries. `mixer` is 24 floats: hue, saturation, luminance for eight families, −1…1. Each point color is
-// 9 floats (hue, saturation, luminance, three shifts −1…1, three range half-widths). `grade` is four wheels
-// of hue turns, saturation 0…1, and luminance −1…1. `visualize` darkens pixels outside that point color.
+// 14 floats (hue, saturation, luminance, three shifts −1…1, three range half-widths, Uniformity 0…1, its red, green and
+// blue, and 1 for one that reaches what was picked, 0 for one from an older file). `grade` is four wheels of hue turns,
+// saturation 0…1, and luminance −1…1. `visualize` darkens pixels outside that point color.
 // `before`, `mixerTable` and `gradeTable` (null for none) are composed tables of `grid`³ colors: the basic grade's, run
 // before the curve, so nothing is rounded between them, and the Color Mixer's and Color Grading's, after it.
 void adjust_camera_raw_curve_color(uint8_t *rgba, size_t width, size_t height, size_t stride,

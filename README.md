@@ -54,7 +54,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 
 ### Selections
 - Rectangle and Ellipse Marquee, Freehand and Polygonal Lasso, and the Magic tool — Wand selects by color, Object traces whatever you click (Tab switches)
-- Select Subject, and Expand, Contract and Feather on any selection
+- Select Subject, or the Skin, Hair or Lips of everyone in the picture, and Expand, Contract and Feather on any selection
 - Select and Mask (Select menu, ⌥⌘R) refines the edge of any mask or selection down to strands of hair, over black, white, a checkerboard, red or the layers beneath, and Decontaminate Colors takes the old background's color out of it, onto a new layer
 - Add to and subtract from selections, move the outline, or move and duplicate the pixels inside
 - Load a layer's pixels or a mask as a selection
@@ -95,8 +95,9 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 
 ### Adjustments and filters
 - Camera Raw filter: light, color, curves, color mixer, color grading, detail, optics and geometry, in a panel beside the canvas; each section resets to its defaults from its header
+- Point Color, in Camera Raw's color mixer: click a color in the photo to change it and the colors near it. Uniformity brings those together, evening out ruddy cheeks, ears and necks while their light and shade stay
 - Camera Raw layers: the whole Camera Raw panel except Geometry as an adjustment layer. Double-click to change it at any time; it works with masks, clipping, opacity, 16-bit and HDR. Apply as Layer, in the Camera Raw filter, puts the settings in a layer above the photo instead of changing its pixels
-- Camera Raw layer masks: linear and radial gradients with handles on the canvas, Subject, Person, Background, Luminance Range and Color Range, added to, subtracted from or intersected with one another, and changed again later from the panel. Show Mask lays red over the canvas where the layer applies; Update makes a mask again when the picture underneath has changed
+- Camera Raw layer masks: linear and radial gradients with handles on the canvas, Subject, Person, Background, the Skin, Hair, Lips or Eyes of everyone in the picture, Luminance Range and Color Range, added to, subtracted from or intersected with one another, and changed again later from the panel. Show Mask lays red over the canvas where the layer applies; Update makes a mask again when the picture underneath has changed
 - Camera Raw presets: seven built in, and your own, saved with the sections you choose, turned up or down with Amount, and imported and exported as JSON files; on the filter and on Camera Raw layers
 - Auto in Camera Raw sets exposure, contrast, highlights, shadows, whites, blacks, vibrance and saturation from the picture, or from the selection
 - Camera Raw before and after: a split with a divider to drag on the canvas, or hold `\`

@@ -121,7 +121,7 @@ nonisolated enum BodySkin {
     }
 
     /// `pixels` averaged `factor` by `factor`.
-    private static func shrunk(_ pixels: [UInt8], width: Int, height: Int, by factor: Int) -> (pixels: [UInt8], width: Int, height: Int) {
+    static func shrunk(_ pixels: [UInt8], width: Int, height: Int, by factor: Int) -> (pixels: [UInt8], width: Int, height: Int) {
         guard factor > 1 else { return (pixels, width, height) }
         let w = max(1, width / factor), h = max(1, height / factor), count = UInt32(factor * factor)
         var result = [UInt8](repeating: 255, count: w * h * 4)

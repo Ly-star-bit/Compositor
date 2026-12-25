@@ -43,7 +43,7 @@ import Testing
             raw.curve.rgb = points(); raw.curve.red = points(); raw.curve.blue = points()
             raw.mixer.hue = numbers(); raw.mixer.saturation = numbers(); raw.mixer.luminance = numbers()
             raw.mixer.points = (0..<[0, 1, 8, 9, 500].randomElement(using: &generator)!).map { _ in
-                CameraRawPointColor(hue: number(), saturation: number(), luminance: number(), hueShift: number(), hueRange: number(), visualize: true)
+                CameraRawPointColor(hue: number(), saturation: number(), luminance: number(), hueShift: number(), uniformity: number(), hueRange: number(), reachesPick: Bool.random(using: &generator), visualize: true)
             }
             raw.optics.enableLensProfile = Bool.random(using: &generator)
             return raw

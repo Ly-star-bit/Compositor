@@ -252,6 +252,11 @@ extension LayerAdjustment {
     nonisolated var needsVersion28: Bool {
         kind == .cameraRaw || cameraRawSettings != nil || cameraRawMask != nil || curves.movesEnds
     }
+    /// Something only format version 31 and later hold.
+    nonisolated var needsVersion31: Bool {
+        cameraRawMask?.kind.part != nil
+            || cameraRawSettings?.mixer.points.contains { $0.uniformity > 0 || $0.reachesPick } == true
+    }
 
     /// A Camera Raw layer's settings for part of what it works on, which can't tell how bright the whole is.
     nonisolated var onPartOfAPicture: Self {

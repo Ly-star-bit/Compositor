@@ -45,7 +45,7 @@ final class CameraRawMaskEdit {
     /// the canvas following.
     @ObservationIgnored var rendering: Task<Void, Never>?
     @ObservationIgnored var wanted: CameraRawMaskRecipe?
-    /// Looking for a subject or person, up to its mask being drawn.
+    /// Looking for a subject, a person or a part of people, up to its mask being drawn.
     @ObservationIgnored var search: Task<Void, Never>?
     /// Masks drawn lately, so stepping back to one shows it at once, the very same.
     @ObservationIgnored private var drawn: [Drawn] = []
@@ -216,7 +216,7 @@ extension EditorSession {
         masks.putEyedropperAway()
     }
 
-    /// Makes a Subject, Person, Background or range mask again from the picture as it is now underneath.
+    /// Makes a mask that was found in the picture, or a range of it, again from the picture as it is now underneath.
     func updateCameraRawMask() async {
         guard let masks = cameraRawMaskEdit, let shape = masks.recipe.shape, shape.kind.readsPicture, masks.finding == nil else { return }
         masks.message = nil

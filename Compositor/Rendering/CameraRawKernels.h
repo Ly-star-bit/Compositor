@@ -587,7 +587,6 @@ void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t 
             }
             double h, s, l;
             rgb_to_hsl(r, g, b, &h, &s, &l);
-            double sourceHue = h, sourceSat = s, sourceLum = l;
             double hueDelta = 0, satDelta = 0, lumDelta = 0, weightSum = 0;
             for (int i = 0; i < 8; ++i) {
                 double dist = circular_distance(h, mixer_centers[i]);
@@ -602,13 +601,22 @@ void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t 
             h += hueDelta; if (h < 0) h += 1; if (h >= 1) h -= 1;
             s = camera_clamp(s * (1 + satDelta));
             l = camera_clamp(l + lumDelta);
+            // How far the point color being looked at reaches this color: with the parts of it in use, or its shifts' reach
+            // before any is.
+            double seen = 0;
             for (int i = 0; i < pointCount; ++i) {
-                const float *point = points + i * 9;
+                const float *point = points + i * POINT_NUMBERS;
+                // A hue the points before it moved past red starts over, but for one from an older file, which took it for far away.
+                if (point[13] > 0 || point[9] > 0) { if (h < 0) h += 1; if (h >= 1) h -= 1; }
+                // Before the shifts, so they move what it brought together as one.
+                double gathered = point[9] > 0 ? point_gather(&h, &s, &l, point) : 0;
                 double w = point_weight(h, s, l, point);
+                if (i == visualize) seen = point[9] <= 0 || point[3] != 0 || point[4] != 0 || point[5] != 0 ? fmax(gathered, w) : gathered;
                 if (w <= 0) continue;
                 h += point[3] * w * (30.0 / 360);
                 s = camera_clamp(s * (1 + point[4] * w));
-                l = camera_clamp(l + point[5] * w * 0.25);
+                if (point[13] > 0) point_light(&s, &l, point[5] * w * 0.25);
+                else l = camera_clamp(l + point[5] * w * 0.25);
             }
             if (h < 0) h += 1; if (h >= 1) h -= 1;
             hsl_to_rgb(h, s, l, &r, &g, &b);
@@ -635,7 +643,7 @@ void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t 
                 b = camera_clamp(b + (cb - 0.5) * ws * w * 0.85);
                 if (wl != 0) scale_luminance(&r, &g, &b, camera_clamp(rec709(r, g, b) + wl * 0.25 * w));
             }
-            if (visualize >= 0 && visualize < pointCount && point_weight(sourceHue, sourceSat, sourceLum, points + visualize * 9) <= 0.05) {
+            if (visualize >= 0 && visualize < pointCount && seen <= 0.05) {
                 r *= 0.35; g *= 0.35; b *= 0.35;
             }
             CR_NAME(write_pixel)(p, r, g, b, alpha);

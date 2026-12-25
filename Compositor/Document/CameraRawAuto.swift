@@ -64,7 +64,7 @@ nonisolated struct CameraRawAuto {
     }
 
     /// Averaged down, not sampled, so noise and fine texture don't widen the range of tones.
-    static func small(_ image: CGImage) throws -> CGImage {
+    static func small(_ image: CGImage, side: Int = Self.side) throws -> CGImage {
         let factor = min(1, CGFloat(side) / CGFloat(max(image.width, image.height)))
         let width = max(1, Int((CGFloat(image.width) * factor).rounded())), height = max(1, Int((CGFloat(image.height) * factor).rounded()))
         let context = try BrushRaster.context(width: width, height: height, mask: false)

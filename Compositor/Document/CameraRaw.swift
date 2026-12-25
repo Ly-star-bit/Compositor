@@ -322,42 +322,12 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         CameraRawTables.neutralize(red: red, green: green, blue: blue)
     }
 
-    /// Gray-world balance of the opaque pixels. Nil when the image has no coverage or no solution.
-    static func autoBalance(of image: CGImage) -> (temperature: Double, tint: Double)? {
-        guard let average = averageLinear(image) else { return nil }
-        return neutralize(straightRed: encode(average.red), green: encode(average.green), blue: encode(average.blue))
-    }
-
-    private static func encode(_ linear: Double) -> Double {
+    static func encode(_ linear: Double) -> Double {
         linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1 / 2.4) - 0.055
     }
 
-    private static func decode(_ encoded: Double) -> Double {
+    static func decode(_ encoded: Double) -> Double {
         encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4)
-    }
-
-    private static func averageLinear(_ image: CGImage) -> (red: Double, green: Double, blue: Double)? {
-        guard image.width > 0, image.height > 0 else { return nil }
-        let context = try? BrushRaster.context(width: image.width, height: image.height, mask: false)
-        guard let context else { return nil }
-        BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height), mask: false, context: context)
-        guard let data = context.data else { return nil }
-        let bytes = data.assumingMemoryBound(to: UInt8.self)
-        var red = 0.0, green = 0.0, blue = 0.0, count = 0.0
-        for y in 0..<image.height {
-            let row = y * context.bytesPerRow
-            for x in 0..<image.width {
-                let pixel = row + x * 4
-                let alpha = Double(bytes[pixel + 3])
-                if alpha == 0 { continue }
-                red += decode(min(1, Double(bytes[pixel]) / alpha))
-                green += decode(min(1, Double(bytes[pixel + 1]) / alpha))
-                blue += decode(min(1, Double(bytes[pixel + 2]) / alpha))
-                count += 1
-            }
-        }
-        guard count > 0 else { return nil }
-        return (red / count, green / count, blue / count)
     }
 }
 
@@ -462,6 +432,20 @@ nonisolated extension CameraRawSettings {
         if let channel { result.curve = result.curve.ahead(of: channel) }
         return result
     }
+
+    /// These with only what comes before the point color at `index`, those ahead of it in the list included, and what moves
+    /// the picture's pixels: the picture they make has the colors that point color is given, each where it's seen.
+    func ahead(ofPoint index: Int) -> Self {
+        var result = applying(showsLight: true, showsColor: true, showsEffects: false, showsGrading: false, showsDetail: false)
+        result.mixer.points = Array(mixer.points.prefix(index))
+        // Of Optics, what comes first (a picked lens's corrections) or bends the picture.
+        result.optics.removeChromaticAberration = false
+        result.optics.purpleAmount = 0
+        result.optics.greenAmount = 0
+        result.optics.vignetteAmount = 0
+        if optics.lensCorrection == nil { result.optics.profileVignetting = 0 }
+        return result
+    }
 }
 
 /// What the tones behind a curve's graph are counted from: they change when this does, and not as the curve itself is drawn.
@@ -500,22 +484,19 @@ extension FilterEdit {
 }
 
 extension EditorSession {
-    /// The white-balance eyedropper: the clicked pixel of the original layer becomes neutral.
+    /// The white-balance eyedropper: what's round the clicked pixel of the original layer becomes neutral. Blown out, or as good
+    /// as black, there's no color to go by: nothing changes, and the panel says why.
     func sampleCameraRawWhiteBalance(at point: CGPoint) {
         guard let edit = filterEdit, edit.kind == .cameraRaw, edit.samplesWhiteBalance, !edit.committing,
               let document, CGRect(origin: .zero, size: document.size).contains(point) else { return }
         let pixel = point.applying(edit.mapping.inverted())
-        let rect = CGRect(x: floor(pixel.x), y: floor(pixel.y), width: 1, height: 1)
-        guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(edit.original.image.width),
-              pixel.y < CGFloat(edit.original.image.height), let sample = edit.original.image.cropping(to: rect) else { return }
         do {
-            let context = try BrushRaster.context(width: 1, height: 1, mask: false)
-            BrushRaster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1), mask: false, context: context)
-            guard let data = context.data else { return }
-            let bytes = data.assumingMemoryBound(to: UInt8.self)
-            guard bytes[3] > 0 else { return }
-            let rgb = (0..<3).map { min(1, Double(bytes[$0]) / Double(bytes[3])) }
-            guard let solved = CameraRawSettings.neutralize(straightRed: rgb[0], green: rgb[1], blue: rgb[2]) else { return }
+            guard let rgb = try CameraRawSettings.patch(of: edit.original.image, round: pixel),
+                  let solved = CameraRawSettings.neutralize(straightRed: rgb.red, green: rgb.green, blue: rgb.blue) else {
+                edit.whiteBalanceMissed = true
+                return
+            }
+            edit.whiteBalanceMissed = false
             var settings = edit.settings
             settings.cameraRaw.temperature = solved.temperature
             settings.cameraRaw.tint = solved.tint
@@ -525,7 +506,7 @@ extension EditorSession {
     }
 
     /// White Balance > Auto. The mode is stored before the scan, so the picker moves on the click.
-    /// The average of the original layer is taken off the main thread, then applied only if Auto is still selected.
+    /// The original layer's light is worked out off the main thread, then made up for only if Auto is still selected.
     func applyCameraRawAutoWhiteBalance() async {
         guard let edit = filterEdit, edit.kind == .cameraRaw, !edit.committing else { return }
         var settings = edit.settings
@@ -711,19 +692,94 @@ extension EditorSession {
     }
 
     func sampleCameraRawPointColor(at point: CGPoint) {
-        guard let edit = filterEdit, edit.samplesPointColor, let sample = cameraRawSample(at: point) else { return }
+        guard let edit = filterEdit, edit.samplesPointColor else { return }
         var settings = edit.settings
-        var color = CameraRawPointColor(hue: sample.hue, saturation: sample.saturation, luminance: sample.luminance)
-        if settings.cameraRaw.mixer.points.indices.contains(edit.cameraRawPointIndex) {
-            color.hueShift = settings.cameraRaw.mixer.points[edit.cameraRawPointIndex].hueShift
-            color.saturationShift = settings.cameraRaw.mixer.points[edit.cameraRawPointIndex].saturationShift
-            color.luminanceShift = settings.cameraRaw.mixer.points[edit.cameraRawPointIndex].luminanceShift
-            settings.cameraRaw.mixer.points[edit.cameraRawPointIndex] = color
-        } else if settings.cameraRaw.mixer.points.count < 8 {
-            settings.cameraRaw.mixer.points.append(color)
-            edit.cameraRawPointIndex = settings.cameraRaw.mixer.points.count - 1
-        }
+        let count = settings.cameraRaw.mixer.points.count, index = min(edit.cameraRawPointIndex, count)
+        guard index < 8, let sample = cameraRawPointInput(at: point, index: index) else { return }
+        // A color picked anew keeps what its sliders say.
+        var color = index < count ? settings.cameraRaw.mixer.points[index] : CameraRawPointColor()
+        color.pick(red: sample.red, green: sample.green, blue: sample.blue)
+        if index < count { settings.cameraRaw.mixer.points[index] = color } else { settings.cameraRaw.mixer.points.append(color) }
+        edit.cameraRawPointIndex = index
         updateFilter(settings, preview: edit.preview)
+    }
+
+    /// The color the point color at `index` is given at `point`: the picture there with everything before it and nothing
+    /// after it, by the newest settings whatever the preview shows, so a pick stays right with grading on or a grade still on
+    /// its way. Taken together over what lies under the pointer's tip, not from one pixel, which noise makes any color.
+    private func cameraRawPointInput(at point: CGPoint, index: Int) -> (red: Double, green: Double, blue: Double)? {
+        guard let edit = filterEdit else { return nil }
+        var before = edit.renderSettings().cameraRaw
+        // The Color Mixer as set, also with its eye closed: the point color shows only once that is open.
+        before.mixer = edit.settings.cameraRaw.mixer
+        before = before.ahead(ofPoint: index)
+        var pixel = point.applying(edit.previewMapping.inverted())
+        let source = edit.hdrPreviewSource ?? edit.previewSource, whole = CGRect(x: 0, y: 0, width: source.width, height: source.height)
+        guard whole.contains(pixel) else { return nil }
+        let across = hypot(edit.previewMapping.a, edit.previewMapping.b) * viewport.pointsPerPixel
+        var reach = min(24, max(2, 5 / max(across, 0.001))), scale = edit.previewScale, input = source
+        do {
+            if before.keepsPixelsInPlace {
+                before.optics = CameraRawOpticsSettings()
+                // Some of the picture around it, which Shadows reads, by the size of the whole layer (see `cameraRawCurveInput`).
+                let part = CGRect(x: floor(pixel.x) - 64, y: floor(pixel.y) - 64, width: 129, height: 129).intersection(whole)
+                guard let crop = source.cropping(to: part) else { return nil }
+                scale *= max(part.width, part.height) / max(whole.width, whole.height)
+                pixel = CGPoint(x: pixel.x - part.minX, y: pixel.y - part.minY)
+                input = crop
+            } else if max(whole.width, whole.height) > FilterEdit.previewLimit {
+                // With pixels moved from where they were all of it is worked, small enough not to be waited for.
+                let factor = FilterEdit.previewLimit / max(whole.width, whole.height)
+                let width = max(1, Int(whole.width * factor)), height = max(1, Int(whole.height * factor))
+                let context = try DeepLayer.isHDR(source) ? DeepLayer.context(width: width, height: height, hdr: true)
+                    : BrushRaster.context(width: width, height: height, mask: false)
+                BrushRaster.draw(source, in: CGRect(x: 0, y: 0, width: context.width, height: context.height), mask: false, context: context)
+                guard let small = context.makeImage() else { return nil }
+                scale *= factor
+                reach = max(2, reach * factor)
+                pixel = CGPoint(x: pixel.x * CGFloat(small.width) / whole.width, y: pixel.y * CGFloat(small.height) / whole.height)
+                input = small
+            }
+            let reads = before.contrast != 0 || before.highlights != 0
+            let brightness = reads ? edit.previewBrightness ?? CameraRawTables.brightness(of: edit.previewSource) : nil
+            var made = input
+            if DeepLayer.isHDR(input) {
+                // A highlight's color is taken as Point Color gets it, brought down to within white.
+                _ = try DeepLayer.normalizing(input) {
+                    made = try before.apply($0, scale: scale, brightness: brightness, sixteenBit: before.runsAtSixteenBits)
+                    return made
+                }
+            } else { made = try before.apply(input, scale: scale, brightness: brightness) }
+            return Self.typicalColor(of: made, at: pixel, reach: Int(reach.rounded()))
+        } catch { return nil }
+    }
+
+    /// The color most of the pixels within `reach` of `pixel` have about in common with it, 0…1. Noise, pores and a lash
+    /// or two don't change it, nor does what lies past an edge beside it. Nil past the image or where there's nothing.
+    private static func typicalColor(of image: CGImage, at pixel: CGPoint, reach: Int) -> (red: Double, green: Double, blue: Double)? {
+        let x = Int(floor(pixel.x)), y = Int(floor(pixel.y)), whole = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let part = CGRect(x: x - reach, y: y - reach, width: reach * 2 + 1, height: reach * 2 + 1).intersection(whole)
+        guard whole.contains(pixel), let clicked = straightColor(of: image, at: pixel), let crop = image.cropping(to: part),
+              let context = try? BrushRaster.context(width: crop.width, height: crop.height, mask: false) else { return nil }
+        BrushRaster.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height), mask: false, context: context)
+        guard let data = context.data else { return nil }
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        var colors: [SIMD3<Double>] = []
+        for row in 0..<crop.height {
+            for column in 0..<crop.width {
+                let at = bytes + row * context.bytesPerRow + column * 4, alpha = Double(at[3])
+                guard alpha > 0 else { continue }
+                colors.append(pointwiseMin(SIMD3(Double(at[0]), Double(at[1]), Double(at[2])) / alpha, SIMD3(repeating: 1)))
+            }
+        }
+        // From the pixel clicked on to the middle of the colors like it, step by step.
+        var color = SIMD3(clicked.red, clicked.green, clicked.blue)
+        for alike in [0.2, 0.15, 0.15] {
+            var sum = SIMD4<Double>.zero
+            for other in colors where ((other - color) * (other - color)).sum() < alike * alike { sum += SIMD4(other, 1) }
+            if sum.w > 0 { color = SIMD3(sum.x, sum.y, sum.z) / sum.w }
+        }
+        return (color.x, color.y, color.z)
     }
 
     func beginCameraRawGeometryGuide(at point: CGPoint) {

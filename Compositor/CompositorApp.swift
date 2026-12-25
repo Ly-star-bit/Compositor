@@ -388,6 +388,15 @@ struct CompositorApp: App {
                     Button("Subject") { Task { await session.selectSubject() } }
                         .configuredKeyboardShortcut("a", modifiers: [.command, .option])
                         .disabled(!session.canSelectSubject)
+                    Button("Skin") { Task { await session.selectPeople(.skin) } }
+                        .assignableShortcut("Select Skin")
+                        .disabled(!session.canSelectSubject)
+                    Button("Hair") { Task { await session.selectPeople(.hair) } }
+                        .assignableShortcut("Select Hair")
+                        .disabled(!session.canSelectSubject)
+                    Button("Lips") { Task { await session.selectPeople(.lips) } }
+                        .assignableShortcut("Select Lips")
+                        .disabled(!session.canSelectSubject)
                     Button("Color Range…") { Task { await session.beginColorRange() } }
                         .assignableShortcut("Color Range")
                         .disabled(!session.canSelectColorRange)

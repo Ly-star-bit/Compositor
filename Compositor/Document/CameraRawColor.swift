@@ -195,7 +195,7 @@ nonisolated struct CameraRawMixerSettings: Codable, Equatable, Sendable {
 
     var adjusts: Bool {
         hue.contains { $0 != 0 } || saturation.contains { $0 != 0 } || luminance.contains { $0 != 0 }
-            || points.contains { $0.hueShift != 0 || $0.saturationShift != 0 || $0.luminanceShift != 0 }
+            || points.contains { $0.hueShift != 0 || $0.saturationShift != 0 || $0.luminanceShift != 0 || $0.uniformity != 0 }
     }
 
     /// How much each family shares a hue, in degrees. Neighbors overlap.
@@ -211,11 +211,14 @@ nonisolated struct CameraRawMixerSettings: Codable, Equatable, Sendable {
         (hue + saturation + luminance).map { Float($0 / 100) }
     }
 
+    /// `CameraRawPointColor.numbers` to a point, as the C kernels and the shader read them.
     var pointFloats: [Float] {
         points.flatMap { point in
-            [point.hue / 360, point.saturation, point.luminance,
-             point.hueShift / 100, point.saturationShift / 100, point.luminanceShift / 100,
-             point.hueRange / 360, point.saturationRange, point.luminanceRange].map { Float($0) }
+            let color = point.color
+            return [point.hue / 360, point.saturation, point.luminance,
+                    point.hueShift / 100, point.saturationShift / 100, point.luminanceShift / 100,
+                    point.hueRange / 360, point.saturationRange, point.luminanceRange,
+                    point.uniformity / 100, color.red, color.green, color.blue, point.reachesPick ? 1 : 0].map { Float($0) }
         }
     }
 
@@ -235,15 +238,26 @@ nonisolated struct CameraRawMixerSettings: Codable, Equatable, Sendable {
 
 /// One picked color and how far its adjustment reaches.
 nonisolated struct CameraRawPointColor: Codable, Equatable, Sendable {
+    /// POINT_NUMBERS in AdjustPixels.c.
+    static let numbers = 14
+    /// Degrees around the color wheel.
     var hue: Double = 0
+    /// The share of the brightest channel that is color, as HSB's.
     var saturation: Double = 0
+    /// The middle between the brightest and the darkest channel, as HSL's lightness.
     var luminance: Double = 0
     var hueShift: Double = 0
     var saturationShift: Double = 0
     var luminanceShift: Double = 0
+    /// 0…100: how far the colors within reach are pulled toward the picked one.
+    var uniformity: Double = 0
     var hueRange: Double = 30
     var saturationRange: Double = 0.4
     var luminanceRange: Double = 0.4
+    /// Whether its shifts reach what was picked in full, and move light without making color: so for every color picked since
+    /// format version 31. One from an older file holds HSB's saturation against the picture's HSL's, which hardly changes bright
+    /// skin, and goes on doing so until it's picked anew: what was made with it stays as it was.
+    var reachesPick = false
     var visualize = false
 
     var normalized: Self {
@@ -254,10 +268,34 @@ nonisolated struct CameraRawPointColor: Codable, Equatable, Sendable {
         result.hueShift = ImageAdjustmentPixels.clamp(hueShift, -100...100, 0)
         result.saturationShift = ImageAdjustmentPixels.clamp(saturationShift, -100...100, 0)
         result.luminanceShift = ImageAdjustmentPixels.clamp(luminanceShift, -100...100, 0)
+        result.uniformity = ImageAdjustmentPixels.clamp(uniformity, 0...100, 0)
         result.hueRange = ImageAdjustmentPixels.clamp(hueRange, 5...180, 30)
         result.saturationRange = ImageAdjustmentPixels.clamp(saturationRange, 0.05...1, 0.4)
         result.luminanceRange = ImageAdjustmentPixels.clamp(luminanceRange, 0.05...1, 0.4)
         return result
+    }
+
+    /// The picked color, sRGB, 0…1. Its brightest channel follows from the two ways its strength and lightness are kept.
+    var color: (red: Double, green: Double, blue: Double) {
+        let top = min(1, 2 * luminance / (2 - min(1, saturation))), chroma = top * saturation, turn = hue / 60
+        func channel(_ from: Double) -> Double {
+            let k = (from + turn).truncatingRemainder(dividingBy: 6)
+            return top - chroma * max(0, min(k, 4 - k, 1))
+        }
+        return (channel(5), channel(3), channel(1))
+    }
+
+    /// Takes on `red`, `green` and `blue`, 0…1, as the picked color.
+    mutating func pick(red: Double, green: Double, blue: Double) {
+        let top = max(red, green, blue), low = min(red, green, blue), chroma = top - low
+        var turn = 0.0
+        if chroma > 1e-6 {
+            turn = top == red ? (green - blue) / chroma : top == green ? 2 + (blue - red) / chroma : 4 + (red - green) / chroma
+        }
+        hue = (turn < 0 ? turn + 6 : turn) * 60
+        saturation = top == 0 ? 0 : chroma / top
+        luminance = (top + low) / 2
+        reachesPick = true
     }
 }
 
@@ -427,6 +465,11 @@ extension CameraRawMixerSettings {
 }
 
 extension CameraRawPointColor {
+    private enum CodingKeys: String, CodingKey {
+        case hue, saturation, luminance, hueShift, saturationShift, luminanceShift, uniformity
+        case hueRange, saturationRange, luminanceRange, reachesPick, visualize
+    }
+
     /// What isn't named keeps its default, so settings written before a slider existed still read.
     nonisolated init(from decoder: any Decoder) throws {
         self.init()
@@ -437,10 +480,29 @@ extension CameraRawPointColor {
         try values.read(.hueShift, into: &hueShift)
         try values.read(.saturationShift, into: &saturationShift)
         try values.read(.luminanceShift, into: &luminanceShift)
+        try values.read(.uniformity, into: &uniformity)
         try values.read(.hueRange, into: &hueRange)
         try values.read(.saturationRange, into: &saturationRange)
         try values.read(.luminanceRange, into: &luminanceRange)
+        try values.read(.reachesPick, into: &reachesPick)
         // `visualize` is the open panel's own, never kept.
+    }
+
+    /// Uniformity and `reachesPick` are named only when they do something, so files without them are as they were before there were any.
+    nonisolated func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(hue, forKey: .hue)
+        try values.encode(saturation, forKey: .saturation)
+        try values.encode(luminance, forKey: .luminance)
+        try values.encode(hueShift, forKey: .hueShift)
+        try values.encode(saturationShift, forKey: .saturationShift)
+        try values.encode(luminanceShift, forKey: .luminanceShift)
+        if uniformity != 0 { try values.encode(uniformity, forKey: .uniformity) }
+        try values.encode(hueRange, forKey: .hueRange)
+        try values.encode(saturationRange, forKey: .saturationRange)
+        try values.encode(luminanceRange, forKey: .luminanceRange)
+        if reachesPick { try values.encode(true, forKey: .reachesPick) }
+        try values.encode(visualize, forKey: .visualize)
     }
 }
 

@@ -46,6 +46,10 @@ nonisolated final class CameraRawMaskPicture: @unchecked Sendable {
     private let lock = NSLock()
     private var pixels: CGContext?
     private var cutouts: [CameraRawMaskSource.Kind: CGImage] = [:]
+    /// The parts of the people in it, found once for all four kinds made from them.
+    private var parts: PeopleParts?
+    /// What finds them.
+    var findParts: @Sendable (CGImage) throws -> PeopleParts? = { try PeopleParts.find(in: $0) }
 
     init(_ image: CGImage) { self.image = image }
     /// `image` where it lies on a canvas of `size`: a layer clipped to another works on that one's box alone, and a mask
@@ -119,11 +123,18 @@ nonisolated final class CameraRawMaskPicture: @unchecked Sendable {
     }
 
     /// The subject or the person in the picture, white, at its size, their edge worked out from the picture's own colors so
-    /// hair comes with them. Found once for as long as the panel is open.
+    /// hair comes with them; or a part of the people in it. Found once for as long as the panel is open.
     func cutout(_ kind: CameraRawMaskSource.Kind) throws -> CGImage {
         // The background is what the subject isn't.
-        let kind = kind == .person ? kind : .subject
+        let kind = kind == .person || kind.part != nil ? kind : .subject
         if let known = lock.withLock({ cutouts[kind] }) { return known }
+        if let part = kind.part {
+            guard let found = try lock.withLock({ parts }) ?? findParts(image) else { throw PeopleParts.Failure.noFace }
+            lock.withLock { parts = found }
+            let mask = try found.mask(part, width: width, height: height)
+            lock.withLock { cutouts[kind] = mask }
+            return mask
+        }
         let found = kind == .person ? try CameraRawMaskCutout.people(in: image) : try CameraRawMaskCutout.subject(in: image)
         let refined = try CameraRawMaskCutout.refined(found, in: image)
         lock.withLock { cutouts[kind] = refined }
@@ -199,7 +210,7 @@ nonisolated enum CameraRawMaskRender {
                     }
                 }
             }
-        case .subject, .person, .background:
+        case .subject, .person, .background, .skin, .hair, .lips, .eyes:
             guard let picture, picture.width == width, picture.height == height else { throw ExportError.render }
             let found = try picture.cutout(shape.kind)
             BrushRaster.draw(found, in: CGRect(x: 0, y: 0, width: width, height: height), mask: true, context: context)

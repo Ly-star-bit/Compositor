@@ -866,15 +866,81 @@ static double circular_distance(double a, double b) {
 
 static const double mixer_centers[8] = {0, 30.0 / 360, 60.0 / 360, 120.0 / 360, 180.0 / 360, 240.0 / 360, 270.0 / 360, 300.0 / 360};
 
+// How many numbers there are to a point color (`CameraRawMixerSettings.pointFloats`): its hue, saturation and lightness,
+// the three shifts, the three reaches, Uniformity, its red, green and blue, and 1 for a point that reaches what was picked
+// (`CameraRawPointColor.reachesPick`).
+enum { POINT_NUMBERS = 14 };
+
+// How much a point color's shifts are for a color, 0 to 1. Its saturation is HSB's, the share of the brightest channel
+// that is color, as the eyedropper reads it: HSL's is near 1 for any tint of white, and told the pixel picked on bright
+// skin from itself. In colors darker than a tenth, where a level or two of noise is much of that share, it counts for less.
+// A point from an older file goes on by HSL's, so what was made with it stays as it was.
 static double point_weight(double h, double s, double l, const float *point) {
     double hueHalf = point[6] > 0.01f ? point[6] : 0.01f;
     double satHalf = point[7] > 0.01f ? point[7] : 0.01f;
     double lumHalf = point[8] > 0.01f ? point[8] : 0.01f;
+    double chroma = s * (1 - fabs(2 * l - 1)), top = l + chroma / 2;
     double hueW = 1 - circular_distance(h, point[0]) / hueHalf;
-    double satW = 1 - fabs(s - point[1]) / satHalf;
+    double satW = 1 - (point[13] > 0 ? fabs(chroma - point[1] * top) / fmax(0.1, top) : fabs(s - point[1])) / satHalf;
     double lumW = 1 - fabs(l - point[2]) / lumHalf;
     if (hueW < 0 || satW < 0 || lumW < 0) return 0;
     return hueW * satW * lumW;
+}
+
+// Luminance Shift: moves a color's lightness by up to `by`, less the nearer it is to white or black already, so bright skin
+// doesn't end as chalk. The levels its channels lie apart go with the light below the middle, as in a photo taken darker,
+// and are most there, as in `point_gather`: HSL's saturation kept as it is made bright skin orange when it got darker.
+static void point_light(double *s, double *l, double by) {
+    double past = fmax(0, by > 0 ? 2 * *l - 1 : 1 - 2 * *l), to = *l + by * (1 - past) * (1 + 0.6 * past);
+    double was = *l < 0.5 ? *l : sqrt(*l * (1 - *l)), now = to < 0.5 ? to : sqrt(fmax(0, to * (1 - to)));
+    double chroma = *s * (1 - fabs(2 * *l - 1)) * now / fmax(1e-6, was);
+    *s = fmin(1, chroma / fmax(1e-6, 1 - fabs(2 * to - 1)));
+    *l = to;
+}
+
+// 1 at the picked color and 0 from the end of the reach on, level at both, so nothing shows where the reach ends.
+static double point_nearness(double away) {
+    if (away >= 1) return 0;
+    double left = 1 - away * away * away;
+    return left * left;
+}
+
+// Uniformity: pulls a color toward the picked one and returns how much it is for this color, 0 to 1. Color is taken as
+// levels away from gray at the same luminance: that has no seam at red, is steady toward gray and black, and leaves light
+// and shade alone, but for a hundredth of the range at most. Skin, like any surface, has most color in middling light and
+// less toward white and black, so what it is pulled to, and how far its strength is from it, go by the picked color as
+// it would be in this pixel's light; the same strength everywhere turned shaded skin gray.
+static double point_gather(double *h, double *s, double *l, const float *point) {
+    double hueHalf = point[6] > 0.01f ? point[6] : 0.01f;
+    double satHalf = point[7] > 0.01f ? point[7] : 0.01f;
+    // The shaded side of a nose is as much skin as the lit one, and red left in it stands out once that is even.
+    double lumHalf = 1.75 * (point[8] > 0.01f ? point[8] : 0.01f);
+    double r, g, b, pr = point[10], pg = point[11], pb = point[12];
+    hsl_to_rgb(*h, *s, *l, &r, &g, &b);
+    double y = rec709(r, g, b), py = rec709(pr, pg, pb);
+    double light = fmin(1.5, sqrt(fmax(0, y * (1 - y)) / fmax(1e-4, py * (1 - py))));
+    double wr = (pr - py) * light, wg = (pg - py) * light, wb = (pb - py) * light;
+    double top = fmax(r, fmax(g, b)), chroma = top - fmin(r, fmin(g, b));
+    double wanted = fmax(1e-6, (fmax(pr, fmax(pg, pb)) - fmin(pr, fmin(pg, pb))) * light);
+    // Near gray a hue says little.
+    double weight = point_nearness(circular_distance(*h, point[0]) / hueHalf * fmin(1, chroma / wanted))
+        * point_nearness(fabs(chroma - wanted) / (fmax(0.1, top) * satHalf)) * point_nearness(fabs(*l - point[2]) / lumHalf);
+    if (weight <= 0) return 0;
+    r -= y; g -= y; b -= y;
+    // Teeth, the whites of eyes and gray hair keep their color: the less of the picked one there is in a color, the less it is
+    // pulled, and slowly, as stubble on a cheek is grayish too and would stand out as patches.
+    weight *= tonal_smooth(-0.25, 1, (r * wr + g * wg + b * wb) / fmax(1e-5, wr * wr + wg * wg + wb * wb));
+    // A pale color, as of a shiny spot on a cheek, says little about the skin around it, and drew all of it to gray.
+    weight *= 0.2 + 0.8 * tonal_smooth(0.08, 0.2, point[1]);
+    double pull = weight * point[9];
+    r += (wr - r) * pull; g += (wg - g) * pull; b += (wb - b) * pull;
+    y += fmax(-0.1, fmin(0.1, py - y)) * pull * 0.1;
+    // What would leave the range has less color rather than another hue.
+    double high = fmax(r, fmax(g, b)), low = fmin(r, fmin(g, b)), keep = 1;
+    if (y + high > 1) keep = (1 - y) / high;
+    if (y + low < 0) keep = fmin(keep, y / -low);
+    rgb_to_hsl(camera_clamp(y + r * keep), camera_clamp(y + g * keep), camera_clamp(y + b * keep), h, s, l);
+    return weight;
 }
 
 void camera_raw_table_curves(float *table, int grid, const float *toneLut, const float *redLut, const float *greenLut,

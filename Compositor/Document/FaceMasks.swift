@@ -490,7 +490,7 @@ nonisolated enum FaceMasks {
     }
 
     /// `points` moved away from their middle by `amount`.
-    private static func grown(_ points: [CGPoint], by amount: CGFloat) -> [CGPoint] {
+    static func grown(_ points: [CGPoint], by amount: CGFloat) -> [CGPoint] {
         guard !points.isEmpty else { return [] }
         let cx = points.map(\.x).reduce(0, +) / CGFloat(points.count), cy = points.map(\.y).reduce(0, +) / CGFloat(points.count)
         return points.map { p in
@@ -1535,8 +1535,10 @@ nonisolated enum FaceMasks {
     /// How far each pixel about a head looks like strands of hair rather than skin: the fine detail round it (its lightness
     /// against a light blur of itself, averaged over a patch) as a multiple of what the cheeks' own skin holds. 0 where it is
     /// as smooth as that skin, 255 from about three times it; 0 beyond the head. `reach` is how far from the eyes it looks,
-    /// in eye distances across and up or down: the head by default, further for hair that falls over the shoulders.
-    static func strandTexture(pixels: [UInt8], frame: FaceFrame, width: Int, height: Int, reach: (across: CGFloat, up: CGFloat) = (2.6, 3.4)) -> MaskPlane {
+    /// in eye distances across and up or down: the head by default, further for hair that falls over the shoulders. `roughest`
+    /// is the most the cheeks' own detail counts for, as freckles hold as much as light hair does.
+    static func strandTexture(pixels: [UInt8], frame: FaceFrame, width: Int, height: Int, reach: (across: CGFloat, up: CGFloat) = (2.6, 3.4),
+                              roughest: Float = .infinity) -> MaskPlane {
         var plane = MaskPlane(width: width, height: height)
         let unit = frame.eyeDistance
         let rows = span(frame.eyesMiddle.y - unit * reach.up, frame.eyesMiddle.y + unit * reach.up, limit: height)
@@ -1565,7 +1567,7 @@ nonisolated enum FaceMasks {
         }
         guard samples.count >= 8 else { return plane }
         // Skin smoothed already holds almost none: a floor, or its faintest grain would read as strands.
-        let skinEnergy = max(1.2, median(of: samples))
+        let skinEnergy = max(1.2, min(roughest, median(of: samples)))
         for y in 0..<h {
             for x in 0..<w {
                 plane.data[(rows.lowerBound + y) * width + columns.lowerBound + x] = UInt8(min(255, smooth(energy[y * w + x] / skinEnergy, 1.8, 3.2) * 255))

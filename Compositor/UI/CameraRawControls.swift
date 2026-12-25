@@ -254,12 +254,12 @@ struct CameraRawControls: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Text("White Balance").foregroundStyle(.secondary).frame(minWidth: Self.labelWidth, alignment: .leading)
-                    .help("Auto balances the average color. Custom follows Temperature and Tint.")
+                    .help("Auto goes by what is likely gray or white in the picture, and keeps faces a natural color. Where it can’t tell, it changes little. Custom follows Temperature and Tint.")
                 Picker("White Balance", selection: Binding(get: { raw.whiteBalance }, set: setWhiteBalance)) {
                     ForEach(CameraRawWhiteBalance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .labelsHidden()
-                .help("Auto balances the average color. Custom follows Temperature and Tint.")
+                .help("Auto goes by what is likely gray or white in the picture, and keeps faces a natural color. Where it can’t tell, it changes little. Custom follows Temperature and Tint.")
                 Button {
                     session.filterEdit?.samplesWhiteBalance.toggle()
                     session.brushRevision += 1
@@ -268,11 +268,13 @@ struct CameraRawControls: View {
                 }
                 .buttonStyle(.borderless)
                 .tint(session.filterEdit?.samplesWhiteBalance == true ? Color.accentColor : Color.secondary)
-                .help("Click a pixel that should be neutral.")
+                .help("Click something that should be gray or white, and isn’t blown out. The color is averaged over a small patch.")
                 .accessibilityLabel("White Balance Selector")
             }
             if session.filterEdit?.samplesWhiteBalance == true {
-                Text("Click the original layer. Click the eyedropper again to stop.")
+                Text(session.filterEdit?.whiteBalanceMissed == true
+                     ? "That spot is clear, blown out or nearly black, so there’s no color to go by. Click another one."
+                     : "Click the original layer. Click the eyedropper again to stop.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             slider("Temperature", \.temperature, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,

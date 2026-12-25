@@ -130,7 +130,7 @@ The benchmark writes `/tmp/compositor-camera-raw-gpu.json`. Ordinary unit runs d
 
 ## Quick pictures while a slider moves
 
-A full-size preview of a large photo comes too late to follow a slider. Since December 2026 the panel shows quick pictures meanwhile, for the filter and for a Camera Raw layer (`CameraRawQuickPreviews`): the whole chain worked on the GPU (`MetalCameraRawChain`), every stage in the C code's order and with its numbers, the picture staying in textures from the first stage to the canvas. They come close to the filter's own picture but aren't its bytes. So they are only ever shown: once the slider is let go, or rests for a quarter of a second, the full-size preview described above takes their place, and OK, Apply as Layer, saving, export, the readout and the eyedroppers go by that one.
+A full-size preview of a large photo comes too late to follow a slider. Since December 2026 the panel shows quick pictures meanwhile, for the filter and for a Camera Raw layer (`CameraRawQuickPreviews`): the whole chain worked on the GPU (`MetalCameraRawChain`), every stage in the C code's order and with its numbers, the picture staying in textures from the first stage to the canvas. They come close to the filter's own picture but aren't its bytes. So they are only ever shown: once the slider is let go, or rests for a quarter of a second, the full-size preview described above takes their place, and OK, Apply as Layer, saving, export, the readout and the eyedroppers go by that one. Point Color's eyedropper alone works out the color its adjustment is given, from the newest settings and a small part of the photo.
 
 How much of the photo a quick picture covers goes by the view:
 

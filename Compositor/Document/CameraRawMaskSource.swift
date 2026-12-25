@@ -7,6 +7,7 @@ import Foundation
 nonisolated struct CameraRawMaskSource: Equatable, Sendable {
     enum Kind: String, Codable, CaseIterable, Sendable {
         case linear = "Linear Gradient", radial = "Radial Gradient", subject = "Subject", person = "Person", background = "Background"
+        case skin = "Skin", hair = "Hair", lips = "Lips", eyes = "Eyes"
         case luminance = "Luminance Range", color = "Color Range"
         var title: String { rawValue.localized }
         /// Drawn on the canvas, with handles to change it by.
@@ -14,7 +15,9 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
         /// Made from the picture underneath the layer, as it was at that moment.
         var readsPicture: Bool { !isGradient }
         /// Found by looking for something in the picture, which takes a moment, rather than by its tones or colors.
-        var findsSubject: Bool { self == .subject || self == .person || self == .background }
+        var findsSubject: Bool { self == .subject || self == .person || self == .background || part != nil }
+        /// The part of people it is of, found by their faces.
+        var part: PeoplePart? { PeoplePart(rawValue: rawValue) }
     }
     static let percent: ClosedRange<Double> = 0...100
     /// How far from the canvas's corner a gradient may reach, in document pixels, as a layer's own place may.
@@ -83,7 +86,7 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
             // The brighter half, which shows at once what the sliders do.
             source.low = 50
             source.lowSmoothness = 20
-        case .subject, .person, .background, .color: break
+        case .subject, .person, .background, .skin, .hair, .lips, .eyes, .color: break
         }
         return source
     }
@@ -177,7 +180,7 @@ extension CameraRawMaskSource: Codable {
             try values.encode(color, forKey: .color)
             try values.encode(tolerance, forKey: .tolerance)
             try values.encode(smoothness, forKey: .smoothness)
-        case .subject, .person, .background: break
+        case .subject, .person, .background, .skin, .hair, .lips, .eyes: break
         }
         if kind.readsPicture { try values.encodeIfPresent(picture, forKey: .picture) }
     }

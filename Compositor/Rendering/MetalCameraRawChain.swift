@@ -416,7 +416,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         /// The bits of `uses`.
         static let tint: Int32 = 1, before: Int32 = 2, curve: Int32 = 4, mixer: Int32 = 8, grade: Int32 = 16
     }
-    fileprivate struct Point { var at = SIMD3<Float>(), shift = SIMD3<Float>(), reach = SIMD3<Float>() }
+    fileprivate struct Point { var at = SIMD3<Float>(), shift = SIMD3<Float>(), reach = SIMD3<Float>(), color = SIMD3<Float>(), uniformity: Float = 0, current: Float = 0 }
     fileprivate struct ComposedStage {
         var table = (Int32(-1), Int32(-1), Int32(-1), Int32(-1), Int32(-1), Int32(-1), Int32(-1), Int32(-1))
         var weight = (Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0))
@@ -446,9 +446,9 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         let before = try composed(job.after, name: "after"), mixer = try composed(mixing, name: "mixer"),
             grade = try composed(grading, name: "grade")
         let given = s.mixer.pointFloats
-        let points = (0..<s.mixer.points.count).map { i -> Point in
-            func three(_ at: Int) -> SIMD3<Float> { SIMD3(given[i * 9 + at], given[i * 9 + at + 1], given[i * 9 + at + 2]) }
-            return Point(at: three(0), shift: three(3), reach: three(6))
+        let points = stride(from: 0, to: given.count, by: CameraRawPointColor.numbers).map { i -> Point in
+            func three(_ at: Int) -> SIMD3<Float> { SIMD3(given[i + at], given[i + at + 1], given[i + at + 2]) }
+            return Point(at: three(0), shift: three(3), reach: three(6), color: three(10), uniformity: given[i + 9], current: given[i + 13])
         }
         let uses = Color.curve | (before == nil ? 0 : Color.before) | (mixer == nil ? 0 : Color.mixer) | (grade == nil ? 0 : Color.grade)
         try color(from, to: to, job, most: most,

@@ -110,8 +110,13 @@ import Testing
             defer { edit.cameraRawDrag = nil; edit.targetsCameraRawCurve = false }
             return try #require(edit.cameraRawDrag).tone
         }
-        let tone = try pressed()
-        // Without the point that added.
+        func picked() throws -> Double {
+            edit.samplesPointColor = true
+            session.sampleCameraRawPointColor(at: point)
+            return try #require(edit.settings.cameraRaw.mixer.points.last).luminance
+        }
+        let tone = try pressed(), before = try picked()
+        // Without the points those added.
         try change(session) { $0 = raw }
         try await rest(edit)
         let whole = try #require(edit.wholePreview)
@@ -130,13 +135,15 @@ import Testing
         #expect(edit.cameraRawReadout.map { [$0.red, $0.green, $0.blue] } == [read.red, read.green, read.blue])
         let again = try pressed()
         #expect(abs(again - tone) < 0.01, "\(again) for \(tone)")
-        edit.samplesPointColor = true
-        session.sampleCameraRawPointColor(at: point)
-        let picked = try #require(edit.settings.cameraRaw.mixer.points.last), light = Double(max(read.red, read.green, read.blue) + min(read.red, read.green, read.blue)) / 510
-        #expect(abs(picked.luminance - light) < 0.005, "\(picked.luminance) for \(light)")
+        let pick = try picked()
+        // A point color is given what the newest settings make there, not what they made before the slider moved.
+        letGo(edit)
+        try change(session) { $0 = raw }
+        try await rest(edit)
+        let rested = try picked()
+        #expect(abs(pick - rested) < 0.002 && abs(pick - before) > 0.01, "\(pick) for \(rested), \(before) before")
 
         // With Preview off the photo shows, and is read.
-        letGo(edit)
         session.updateFilter(edit.settings, preview: false)
         session.updateCameraRawReadout(at: point)
         #expect(edit.lastWholePreview == nil && edit.cameraRawReadoutSample?.image === edit.previewSource)

@@ -116,8 +116,50 @@ struct Color {
     int points;
     int uses;       // Which of the steps below: see `MetalCameraRawChain.Color`.
 };
-// A point color: its hue, saturation and lightness, the three shifts, the three reaches.
-struct Point { float3 at, shift, reach; };
+// A point color: its hue, saturation and lightness, the three shifts, the three reaches, its color, Uniformity, and 1 for one
+// that reaches what was picked, 0 for one from an older file.
+struct Point { float3 at, shift, reach, color; float uniformity, current; };
+
+// `circular_distance`.
+static inline float apart(float a, float b) { float d = abs(a - b); return d > 0.5f ? 1 - d : d; }
+// `point_weight`.
+static inline float weighed(float3 hsl, constant Point &point) {
+    float chroma = hsl.y * (1 - abs(2 * hsl.z - 1)), top = hsl.z + chroma / 2;
+    float strength = point.current > 0 ? abs(chroma - point.at.y * top) / max(0.1f, top) : abs(hsl.y - point.at.y);
+    float3 near = 1 - float3(apart(hsl.x, point.at.x), strength, abs(hsl.z - point.at.z)) / max(point.reach, 0.01f);
+    return any(near < 0) ? 0 : near.x * near.y * near.z;
+}
+// `point_light`.
+static float3 lighter(float3 hsl, float by) {
+    float l = hsl.z, past = max(0.0f, by > 0 ? 2 * l - 1 : 1 - 2 * l), to = l + by * (1 - past) * (1 + 0.6f * past);
+    float was = l < 0.5f ? l : sqrt(l * (1 - l)), now = to < 0.5f ? to : sqrt(max(0.0f, to * (1 - to)));
+    float chroma = hsl.y * (1 - abs(2 * l - 1)) * now / max(1e-6f, was);
+    return float3(hsl.x, min(1.0f, chroma / max(1e-6f, 1 - abs(2 * to - 1))), to);
+}
+// `point_gather`, with `point_nearness` and `tonal_smooth`.
+static float3 gathered(float3 hsl, constant Point &point) {
+    float3 c = rgb_of(hsl), reach = max(point.reach, 0.01f) * float3(1, 1, 1.75f);
+    float y = luminance(c), py = luminance(point.color);
+    float light = min(1.5f, sqrt(max(0.0f, y * (1 - y)) / max(1e-4f, py * (1 - py))));
+    float3 wanted = (point.color - py) * light;
+    float top = max(c.r, max(c.g, c.b)), chroma = top - min(c.r, min(c.g, c.b));
+    float most = max(1e-6f, max(wanted.r, max(wanted.g, wanted.b)) - min(wanted.r, min(wanted.g, wanted.b)));
+    float3 away = min(1.0f, float3(apart(hsl.x, point.at.x) * min(1.0f, chroma / most), abs(chroma - most) / max(0.1f, top),
+                                   abs(hsl.z - point.at.z)) / reach);
+    float3 left = 1 - away * away * away;
+    left *= left;
+    c -= y;
+    float t = unit((dot(c, wanted) / max(1e-5f, dot(wanted, wanted)) + 0.25f) / 1.25f);
+    float sure = unit((point.at.y - 0.08f) / 0.12f);
+    float pull = left.x * left.y * left.z * t * t * (3 - 2 * t) * (0.2f + 0.8f * sure * sure * (3 - 2 * sure)) * point.uniformity;
+    if (pull <= 0) return hsl;
+    c += (wanted - c) * pull;
+    y += clamp(py - y, -0.1f, 0.1f) * pull * 0.1f;
+    float high = max(c.r, max(c.g, c.b)), low = min(c.r, min(c.g, c.b)), keep = 1;
+    if (y + high > 1) keep = (1 - y) / high;
+    if (y + low < 0) keep = min(keep, y / -low);
+    return hsl_of(unit3(y + c * keep));
+}
 
 // `adjust_camera_raw` and `adjust_camera_raw_curve_color`, and `adjust_camera_raw_calibration` as far as it is used, for
 // Shadows Tint: a turn of the hue of dark colors alone.
@@ -151,15 +193,15 @@ kernel void cr_color(texture2d<float, access::read> in [[texture(0)]], texture2d
     if (p.points > 0) {
         float3 hsl = hsl_of(c);
         for (int i = 0; i < min(p.points, 8); ++i) {
-            Point point = points[i];
-            float around = abs(hsl.x - point.at.x);
-            float3 away = float3(around > 0.5f ? 1 - around : around, abs(hsl.y - point.at.y), abs(hsl.z - point.at.z));
-            float3 near = 1 - away / max(point.reach, 0.01f);
-            if (any(near < 0)) continue;
-            float w = near.x * near.y * near.z;
+            constant Point &point = points[i];
+            if (point.current > 0 || point.uniformity > 0) hsl.x = turned(hsl.x);
+            if (point.uniformity > 0) hsl = gathered(hsl, point);
+            float w = weighed(hsl, point);
+            if (w <= 0) continue;
             hsl.x += point.shift.x * w * (30.0f / 360);
             hsl.y = unit(hsl.y * (1 + point.shift.y * w));
-            hsl.z = unit(hsl.z + point.shift.z * w * 0.25f);
+            if (point.current > 0) hsl = lighter(hsl, point.shift.z * w * 0.25f);
+            else hsl.z = unit(hsl.z + point.shift.z * w * 0.25f);
         }
         hsl.x = turned(hsl.x);
         c = rgb_of(hsl);

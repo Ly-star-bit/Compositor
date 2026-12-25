@@ -894,7 +894,9 @@ final class FilterEdit {
         return cameraRawPointIndex
     }
     /// White-balance eyedropper, armed from the Color section.
-    var samplesWhiteBalance = false
+    var samplesWhiteBalance = false { didSet { whiteBalanceMissed = false } }
+    /// The white-balance eyedropper was last clicked where there's no color to go by.
+    var whiteBalanceMissed = false
     /// Defringe eyedropper, armed from Optics. Sets purple or green hue range from the clicked fringe.
     var samplesDefringe = false
     /// Guided Upright: drag lines on the preview.

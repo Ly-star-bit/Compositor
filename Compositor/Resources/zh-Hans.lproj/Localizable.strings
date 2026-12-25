@@ -143,7 +143,7 @@
 "Atkinson (Classic Mac)" = "Atkinson（经典 Mac）";
 "Auto" = "自动";
 "Auto Select" = "自动选择";
-"Auto balances the average color. Custom follows Temperature and Tint." = "“自动”会平衡平均颜色。“自定”则依据色温和色调。";
+"Auto goes by what is likely gray or white in the picture, and keeps faces a natural color. Where it can’t tell, it changes little. Custom follows Temperature and Tint." = "“自动”以画面中本应是灰色或白色的部分为准，并让人脸保持自然的肤色；拿不准时只作少量调整。“自定”则依据色温和色调。";
 "Automatically download and install updates in the future" = "以后自动下载并安装更新";
 "Background" = "背景";
 "Background color" = "背景色";
@@ -195,6 +195,7 @@
 "Brightness" = "亮度";
 "Brightness added by this wheel." = "此色轮添加的亮度。";
 "Brings back detail in bright areas the camera partly clipped" = "找回相机部分裁切的明亮区域中的细节";
+"Brings the colors around the picked one together, as red cheeks and a pale neck. Light and shade stay. Pick evenly lit skin, not a shiny spot; on a layer, a mask keeps hair, lips and background out." = "把取色范围内的颜色向所选颜色靠拢，例如发红的脸颊和偏白的脖子；明暗保持不变。请点光线均匀的皮肤，不要点反光处；用图层时可加蒙版，让头发、嘴唇和背景不受影响。";
 "Brush" = "画笔";
 "Brush (B) · Eraser (E)" = "画笔 (B) · 橡皮擦 (E)";
 "Brush tool" = "画笔工具";
@@ -262,7 +263,6 @@
 "Clear the haze that leaves background showing through thin areas" = "清除薄雾，避免背景从较薄的区域透出";
 "Clears haze when raised, and adds haze when lowered." = "调高时去除薄雾，调低时添加薄雾。";
 "Click Install in Claude to finish." = "在 Claude 中点按“安装”以完成。";
-"Click a pixel that should be neutral." = "点按应为中性色的像素。";
 "Click a purple or green fringe to set its hue range." = "点按紫色或绿色边缘以设置其色相范围。";
 "Click a shortcut, then press its new key combination, or ⊗ to remove it. Changes apply when you save." = "点按一个快捷键，然后按下新的组合键，或点按 ⊗ 将其移除。更改将在你存储时生效。";
 "Click an object to select its outline · Tab for Wand · Shift add · Option subtract · Drag inside to move · ⌘-drag moves pixels · Delete clears · ⌘D deselect" = "点按对象以选择其轮廓 · Tab 切换到魔棒 · Shift 添加 · Option 减去 · 在内部拖移可移动 · ⌘ 拖移可移动像素 · Delete 清除 · ⌘D 取消选择";
@@ -271,6 +271,7 @@
 "Click or drag on the canvas to move the center" = "在画布上点按或拖移以移动中心";
 "Click or drag on the canvas to move the light" = "在画布上点按或拖移以移动光源";
 "Click or drag to move the view" = "点按或拖移以移动视图";
+"Click something that should be gray or white, and isn’t blown out. The color is averaged over a small patch." = "点按本应是灰色或白色、且没有过曝的地方。会取点按处一小块的平均颜色。";
 "Click the canvas to sample" = "点按画布以取样";
 "Click the fringe on the layer. Click the eyedropper again to stop." = "点按图层上的色边。再次点按吸管可停止。";
 "Click the image to add that color to the selection" = "点按图像以将该颜色添加到选区";
@@ -1493,6 +1494,9 @@
 "Select All" = "全选";
 "Select Movie Frame" = "选择影片帧";
 "Select Subject" = "选择主体";
+"Select Skin" = "选择皮肤";
+"Select Hair" = "选择头发";
+"Select Lips" = "选择嘴唇";
 "Select a tool" = "选择工具";
 "Select everything except those colors, such as all but a green screen" = "选择除这些颜色之外的所有内容，例如选出绿幕以外的部分";
 "Select image pixels" = "选择图像像素";
@@ -1685,6 +1689,7 @@
 "Texture" = "纹理";
 "That profile isn’t a CMYK output profile." = "该配置文件不是 CMYK 输出配置文件。";
 "That selection is too detailed to outline. Try a different Tolerance, or turn on Contiguous." = "该选区过于复杂，无法生成轮廓。请尝试其他容差，或开启“连续”。";
+"That spot is clear, blown out or nearly black, so there’s no color to go by. Click another one." = "那里是透明、过曝或接近全黑的，没有颜色可以参考。请点按别处。";
 "That shape is too large. A shape can cover up to %lld megapixels." = "该形状过大。形状最多可覆盖 %lld 百万像素。";
 "That text box exceeds the %@-pixel or %lld-megapixel limit." = "该文本框超出了 %@ 像素或 %lld 百万像素的上限。";
 "The 2012 response. Calibration reaches most of the strength used by Version 6." = "2012 年的响应方式。校准可达到版本 6 所用强度的大部分。";
@@ -1804,6 +1809,7 @@
 "Undo Last" = "还原上一步";
 "Ungroup Layers" = "取消编组图层";
 "Uniform" = "均匀";
+"Uniformity" = "均匀度";
 "Units" = "单位";
 "Units: pixels, inches, centimeters or millimeters. Click to switch." = "单位：像素、英寸、厘米或毫米。点按可切换。";
 "Unlink Mask" = "取消链接蒙版";
@@ -2127,6 +2133,7 @@
 "Legs" = "腿部";
 "Leg Length" = "腿长";
 "Head Size" = "头部大小";
+"Hair" = "头发";
 "Hair Color" = "染发";
 "Hair Lightness" = "发色亮度";
 "Body Liquify reshapes a layer’s pixels, not its mask." = "人体液化修改的是图层的像素，不是它的蒙版。";
@@ -2886,6 +2893,10 @@
 "What stands out in the picture underneath, found on this Mac" = "下方图像中突出的主体，在本机识别";
 "The people in the picture underneath, found on this Mac" = "下方图像中的人像，在本机识别";
 "Everything but the subject" = "主体以外的所有部分";
+"The skin of everyone in the picture underneath, face and body, without eyes, brows, lips, hair, beard and glasses; in black and white, face and neck only" = "下方图像中所有人的皮肤，包括脸和身体，不含眼睛、眉毛、嘴唇、头发、胡子和眼镜；黑白照片里只包括脸和脖子";
+"The hair of everyone in the picture underneath, without beards" = "下方图像中所有人的头发，不含胡子";
+"The lips of everyone in the picture underneath, without the teeth" = "下方图像中所有人的嘴唇，不含牙齿";
+"The whites and irises of everyone’s eyes in the picture underneath" = "下方图像中所有人的眼白和虹膜";
 "Tones of the picture underneath, from one brightness to another" = "下方图像中某一段明亮度的色调";
 "One color of the picture underneath, picked from the canvas" = "下方图像中的一种颜色，在画布上吸取";
 "Paint the mask by hand: closes this panel, keeping what you set, and picks the Brush on the layer’s mask. White applies the layer, black hides it. Double-click the layer to come back here." = "手动绘制蒙版：保留当前设置并关闭此面板，然后在图层蒙版上选中画笔。白色应用图层，黑色隐藏图层。双击图层可回到这里。";
@@ -2893,8 +2904,14 @@
 "This mask was painted or put together, so it has no one shape to change. Paint on it with the Brush, or add, subtract or intersect another shape." = "此蒙版是绘制或组合而成的，没有可单独调整的形状。可以用画笔继续绘制，或添加、减去、交叉另一个形状。";
 "Looking for the subject…" = "正在查找主体…";
 "Looking for the person…" = "正在查找人像…";
+"Looking for faces…" = "正在查找人脸…";
 "No subject that stands out was found in the picture underneath." = "在下方图像中没有找到突出的主体。";
 "No person was found in the picture underneath." = "在下方图像中没有找到人像。";
+"No face was found in the picture. Skin, hair, lips and eyes are found by the face." = "图像中没有找到人脸。皮肤、头发、嘴唇和眼睛都要靠人脸来定位。";
+"No skin was found in the picture." = "图像中没有找到皮肤。";
+"No hair was found in the picture." = "图像中没有找到头发。";
+"No lips were found in the picture." = "图像中没有找到嘴唇。";
+"No open eyes were found in the picture." = "图像中没有找到睁开的眼睛。";
 "Show Mask" = "显示蒙版";
 "Red over the canvas where the layer applies" = "在画布上用红色标出图层作用的区域";
 "Apply where the mask hides, and hide where it applies" = "对调蒙版中应用与隐藏的区域";

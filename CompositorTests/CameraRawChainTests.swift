@@ -55,6 +55,24 @@ nonisolated struct CameraRawChainTests {
                 $0.mixer.points[0].luminance = 0.5; $0.mixer.points[0].hueShift = 20
                 $0.mixer.points[0].saturationShift = 30; $0.mixer.points[0].luminanceShift = 40
             },
+            Case("Uniformity", "point_gather in adjust_camera_raw_curve_color", "cr_color's gathered") {
+                $0.mixer.points = [CameraRawPointColor(hue: 20, saturation: 0.4, luminance: 0.5, uniformity: 100)]
+            },
+            Case("Uniformity for a gray", "point_gather in adjust_camera_raw_curve_color", "cr_color's gathered") {
+                // Of several lightnesses, as a float's last digit told the shader that some of these grays have a color.
+                $0.mixer.points = [0.57, 0.7, 0.71, 0.76, 0.82, 0.85, 0.96, 0.9932118397816442].map {
+                    CameraRawPointColor(luminance: $0, uniformity: 100, hueRange: 180, saturationRange: 1, luminanceRange: 1)
+                }
+            },
+            Case("Point color, as picked now", "point_weight and point_light in adjust_camera_raw_curve_color", "cr_color's weighed and lighter") {
+                $0.mixer.points = [CameraRawPointColor(hue: 20, saturation: 0.35, luminance: 0.8, saturationShift: 20, luminanceShift: -70, reachesPick: true),
+                                   CameraRawPointColor(hue: 210, saturation: 0.5, luminance: 0.3, hueShift: -30, luminanceShift: 80, reachesPick: true)]
+            },
+            Case("Point colors either side of red", "adjust_camera_raw_curve_color", "cr_color's points") {
+                $0.mixer.points = [CameraRawPointColor(hue: 350, saturation: 0.3, luminance: 0.7, hueShift: 60, uniformity: 70, saturationRange: 0.9, reachesPick: true),
+                                   CameraRawPointColor(hue: 8, saturation: 0.5, luminance: 0.4, hueShift: -80, luminanceShift: 40, hueRange: 60, reachesPick: true),
+                                   CameraRawPointColor(hue: 210, saturation: 0.02, luminance: 0.9, uniformity: 50, hueRange: 180, luminanceRange: 1)]
+            },
             Case("Texture up", "guided_filter_plane in \(effects)", "cr_box and cr_effects") { $0.texture = 30 },
             Case("Texture down", "color_follow in \(effects)", "cr_follow_sums, cr_follow_fit and cr_effects") { $0.texture = -100 },
             Case("Clarity up", "guided_filter_plane in \(effects)", "cr_box and cr_effects") { $0.clarity = 30 },
