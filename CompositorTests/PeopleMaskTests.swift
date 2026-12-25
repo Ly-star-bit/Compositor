@@ -2,7 +2,7 @@ import AppKit
 import Testing
 @testable import Compositor
 
-/// The masks and the selections of a part of the people in a picture: skin, hair, lips and eyes. No face is found in a
+/// The masks and the selections of a part of the people in a picture: skin, hair, lips, eyes and clothes. No face is found in a
 /// drawing, so what finds them is put in by hand, and what tells skin from hair is given a head drawn by hand.
 @MainActor struct PeopleMaskTests {
     /// 40 × 30: skin on the left half, hair in the top rows of the right one, lips in the middle; the eyes are shut.
@@ -100,27 +100,205 @@ import Testing
         #expect(PeopleParts.Failure.noFace.localizedDescription.hasPrefix("No face was found"))
     }
 
+    @Test func aSystemWithoutAFinderSaysSoRatherThanThatThereIsNone() throws {
+        var parts = Self.parts()
+        for part in [PeoplePart.beard, .glasses] {
+            #expect(throws: PeopleParts.Failure.noFinder(part)) { try parts.mask(part, width: 40, height: 30) }
+            #expect(PeopleParts.Failure.noFinder(part).localizedDescription.hasPrefix("This version of macOS can’t find"))
+        }
+        parts.beard = MaskPlane(width: 40, height: 30)
+        parts.glasses = parts.beard
+        for part in [PeoplePart.beard, .glasses] { #expect(throws: PeopleParts.Failure.none(part)) { try parts.mask(part, width: 40, height: 30) } }
+        #expect(PeopleParts.Failure.noFinder(.clothes).localizedDescription.contains("Settings › AI"))
+        // Nor would a face help there: these say so in a picture without one too.
+        let picture = CameraRawMaskPicture(try CameraRawMaskPanelTests.picture(40, 30))
+        picture.findParts = { _ in throw PeopleParts.Failure.noFaceToGoBy }
+        for (kind, failure) in [(CameraRawMaskSource.Kind.beard, PeopleParts.Failure.noFinder(.beard)), (.glasses, .noFinder(.glasses)), (.skin, .noFaceToGoBy), (.lips, .noFaceToGoBy)] {
+            #expect(throws: failure) { try picture.cutout(kind) }
+        }
+    }
+
+    // MARK: Clothes
+
+    /// The lower right quarter of the picture, once the model is there.
+    private nonisolated static func clothes() -> MaskPlane {
+        var plane = MaskPlane(width: 40, height: 30)
+        for y in 15..<30 { for x in 20..<40 { plane.data[y * 40 + x] = 255 } }
+        return plane
+    }
+    /// `panel()` with clothes found by a model that isn't there until `arrives` is raised, and how often they were looked for.
+    private func clothesPanel() async throws -> (session: EditorSession, parts: Counter, clothes: Counter, arrives: Counter) {
+        let (session, parts) = try await panel(), clothes = Counter(), arrives = Counter()
+        lookForClothes(session, clothes, arrives)
+        return (session, parts, clothes, arrives)
+    }
+    private func lookForClothes(_ session: EditorSession, _ asked: Counter, _ arrives: Counter) {
+        session.cameraRawMaskEdit?.picture.findClothes = { _ in
+            asked.add()
+            guard arrives.value > 0 else { throw PeopleParts.Failure.noFinder(.clothes) }
+            return Self.clothes()
+        }
+    }
+
+    @Test func clothesAreLookedForByThemselvesAndOnlyWhenAskedFor() async throws {
+        let (session, parts, clothes, arrives) = try await clothesPanel()
+        arrives.add()
+        await session.makeCameraRawMask(.skin)
+        await session.settleCameraRawMask()
+        #expect(parts.value == 1 && clothes.value == 0)
+        await session.makeCameraRawMask(.clothes, .add)
+        await session.settleCameraRawMask()
+        #expect(try grays(session, [(20, 60), (100, 60), (100, 10)]) == [255, 255, 0])
+        await session.makeCameraRawMask(.clothes)
+        await session.settleCameraRawMask()
+        #expect(try grays(session, [(20, 60), (100, 60), (100, 10)]) == [0, 255, 0])
+        #expect(try layer(session).adjustment?.cameraRawMask?.kind == .clothes && parts.value == 1 && clothes.value == 1)
+        session.cancelFilter()
+        // Nor do they wait for a face to be found.
+        let (other, faces, _, there) = try await clothesPanel()
+        there.add()
+        await other.makeCameraRawMask(.clothes)
+        #expect(faces.value == 0 && other.cameraRawMaskEdit?.message == nil && other.cameraRawMaskEdit?.hasMask == true)
+        other.cancelFilter()
+    }
+
+    @Test func clothesAskedForBeforeTheirModelIsThereAreMaskedOnceItIs() async throws {
+        let (session, _, clothes, arrives) = try await clothesPanel(), masks = try #require(session.cameraRawMaskEdit)
+        await session.makeCameraRawMask(.skin)
+        await session.settleCameraRawMask()
+        let kept = try layer(session), steps = masks.past.count
+        await session.makeCameraRawMask(.clothes, .add)
+        #expect(try masks.message == PeopleParts.Failure.noFinder(.clothes).localizedDescription && layer(session) == kept && masks.past.count == steps)
+        #expect(masks.waiting?.shape.kind == .clothes && masks.waiting?.how == .add && masks.finding == nil)
+        // The sliders may be moved meanwhile, and it goes on waiting.
+        var settings = try #require(session.filterEdit?.settings)
+        settings.cameraRaw.exposure = 1
+        session.updateFilter(settings, preview: true)
+        #expect(masks.waiting != nil && masks.message != nil)
+        arrives.add()
+        await session.makeWaitingCameraRawMask()
+        await session.settleCameraRawMask()
+        #expect(try grays(session, [(20, 60), (100, 60), (100, 10)]) == [255, 255, 0])
+        #expect(masks.waiting == nil && masks.message == nil && clothes.value == 2)
+        // Nothing waits any more: nothing more is made.
+        let made = try layer(session)
+        await session.makeWaitingCameraRawMask()
+        #expect(try layer(session) == made && clothes.value == 2)
+        await session.commitFilter()
+        #expect(try layer(session).adjustment?.cameraRaw.exposure == 1)
+    }
+
+    @Test func clothesNoLongerAskedForAreNotMadeWhenTheirModelComes() async throws {
+        for other in 0..<7 {
+            let (session, _, clothes, arrives) = try await clothesPanel(), masks = try #require(session.cameraRawMaskEdit)
+            await session.makeCameraRawMask(.linear)
+            await session.settleCameraRawMask()
+            if other == 6 { session.undoFilterChange() }
+            await session.makeCameraRawMask(.clothes)
+            #expect(masks.waiting != nil)
+            switch other {
+            case 0: await session.makeCameraRawMask(.radial)
+            case 1: session.invertCameraRawMask()
+            case 2: session.removeCameraRawMask()
+            case 3: await session.makeCameraRawMask(.color)
+            case 4: session.cancelFilter()
+            case 5: session.undoFilterChange()
+            default: session.redoFilterChange()
+            }
+            await session.settleCameraRawMask()
+            #expect(other == 4 || masks.waiting == nil && masks.message == nil, "\(other)")
+            let kept = try layer(session)
+            arrives.add()
+            await session.makeWaitingCameraRawMask()
+            #expect(try layer(session) == kept && clothes.value == 1, "\(other)")
+            if other != 4 { session.cancelFilter() }
+        }
+    }
+
+    @Test func aMessageGoesWithTheNextStepOfTheMaskAndNotWithTheSliders() async throws {
+        for (other, stays) in [(0, false), (1, false), (2, true), (3, true)] {
+            let (session, _) = try await panel(), masks = try #require(session.cameraRawMaskEdit)
+            await session.makeCameraRawMask(.linear)
+            await session.settleCameraRawMask()
+            var settings = try #require(session.filterEdit?.settings)
+            settings.cameraRaw.exposure = 1
+            if other == 3 { session.updateFilter(settings, preview: true) }
+            await session.makeCameraRawMask(.eyes)
+            #expect(masks.message != nil)
+            switch other {
+            case 0: session.invertCameraRawMask()
+            case 1: session.undoFilterChange()
+            case 2: session.updateFilter(settings, preview: true)
+            // The step taken back is the sliders'.
+            default: session.undoFilterChange()
+            }
+            await session.settleCameraRawMask()
+            #expect((masks.message != nil) == stays, "\(other)")
+            session.cancelFilter()
+        }
+    }
+
+    @Test func aSavedClothesMaskLooksAsItDidWithoutTheModel() async throws {
+        let (session, _, _, arrives) = try await clothesPanel()
+        arrives.add()
+        await session.makeCameraRawMask(.clothes)
+        session.changeCameraRawMask { $0.isInverted = true }
+        await session.commitFilter()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Clothes-\(UUID()).comp")
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try await ProjectStore.shared.save(try #require(session.projectSnapshot()), to: url)
+        // Opened on a Mac without it.
+        let opened = EditorSession()
+        opened.installProject(try await ProjectStore.shared.load(from: url), from: nil)
+        let places = [(20, 60), (100, 60), (100, 10)]
+        #expect(try grays(opened, places) == [255, 0, 255])
+        try await CameraRawMaskPanelTests.open(opened)
+        let clothes = Counter(), none = Counter(), masks = try #require(opened.cameraRawMaskEdit)
+        lookForClothes(opened, clothes, none)
+        #expect(try grays(opened, places) == [255, 0, 255] && masks.recipe.shape?.kind == .clothes && clothes.value == 0 && masks.message == nil)
+        // Update can't make it again: it says why, and what is there stays.
+        let kept = try layer(opened)
+        await opened.updateCameraRawMask()
+        await opened.settleCameraRawMask()
+        #expect(try layer(opened) == kept && masks.message == PeopleParts.Failure.noFinder(.clothes).localizedDescription && masks.waiting != nil)
+        // It can still be turned round, being there.
+        opened.invertCameraRawMask()
+        await opened.settleCameraRawMask()
+        #expect(try grays(opened, places) == [0, 255, 0] && masks.message == nil && masks.waiting == nil)
+        opened.undoFilterChange()
+        await opened.settleCameraRawMask()
+        #expect(try grays(opened, places) == [255, 0, 255])
+        // With the model there, it goes on as ever.
+        none.add()
+        await opened.updateCameraRawMask()
+        await opened.settleCameraRawMask()
+        #expect(try grays(opened, places) == [255, 0, 255] && masks.message == nil)
+        opened.cancelFilter()
+        #expect(try layer(opened) == kept)
+    }
+
     // MARK: Files
 
-    @Test func aPartsMaskTakesVersion31AndTheKindsBeforeStayWhereTheyWere() async throws {
+    @Test func aPartsMaskTakesItsVersionAndTheKindsBeforeStayWhereTheyWere() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("PeopleMask-\(UUID()).comp")
         defer { try? FileManager.default.removeItem(at: url) }
         let session = try CameraRawMaskPanelTests.document()
         let index = try #require(session.document?.layers.firstIndex { $0.adjustment?.kind == .cameraRaw })
         for kind in CameraRawMaskSource.Kind.allCases {
-            let isPart = [CameraRawMaskSource.Kind.skin, .hair, .lips, .eyes].contains(kind)
+            let isLater = [CameraRawMaskSource.Kind.beard, .glasses, .clothes].contains(kind)
+            let isPart = [CameraRawMaskSource.Kind.skin, .hair, .lips, .eyes].contains(kind) || isLater, version = isLater ? 32 : isPart ? 31 : 28
             #expect((kind.part != nil) == isPart && kind.part.map { $0.rawValue == kind.rawValue } != false)
             session.document?.layers[index].adjustment?.cameraRawMask = .starting(kind, on: CGSize(width: 120, height: 90))
             let snapshot = try #require(session.projectSnapshot())
             _ = try await ProjectStore.shared.save(snapshot, to: url)
             let loaded = try await ProjectStore.shared.load(from: url).manifest
-            #expect(loaded.version == (isPart ? 31 : 28), "\(kind)")
+            #expect(loaded.version == version, "\(kind)")
             #expect(loaded.layers[index].adjustment == snapshot.manifest.layers[index].adjustment)
             guard isPart else { continue }
             // Said to be from before there were any, it is refused as a whole.
             let file = url.appendingPathComponent("manifest.json")
             var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-            for version in [28, 29, 30] {
+            for version in 28..<version {
                 saved["version"] = version
                 try JSONSerialization.data(withJSONObject: saved).write(to: file)
                 await #expect(throws: (any Error).self, "\(kind) at \(version)") { _ = try await ProjectStore.shared.load(from: url) }
@@ -145,7 +323,7 @@ import Testing
         // Nobody there, or none of it: said, and the selection stays.
         let kept = session.document?.selection
         await session.selectPeople(.lips) { _ in nil }
-        #expect(session.brushError == PeopleParts.Failure.noFace.localizedDescription && session.document?.selection == kept)
+        #expect(session.brushError == PeopleParts.Failure.nobody.localizedDescription && session.document?.selection == kept)
         await session.selectPeople(.eyes) { _ in Self.parts() }
         #expect(session.brushError == PeopleParts.Failure.none(.eyes).localizedDescription && session.document?.selection == kept && !session.isProjectBusy)
         session.undo(); session.undo(); session.undo()

@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings › AI: the services the AI panel can send work to, and the one it uses. A key goes to the keychain as it's
-/// saved and is never shown again, only its last few characters, so the person can tell which one is there.
+/// Settings › AI: the model that finds clothes, downloaded and deleted here, and the services the AI panel can send work to,
+/// and the one it uses. A key goes to the keychain as it's saved and is never shown again, only its last few characters, so
+/// the person can tell which one is there.
 struct AIProvidersSettings: View {
     @State private var store = AIProviderStore.shared
     @State private var keyDraft = ""
@@ -19,6 +20,7 @@ struct AIProvidersSettings: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("AI").font(.title2.weight(.semibold))
+                SelfieModelCard()
                 services
                 if let config = store.selected {
                     details(config)
@@ -339,6 +341,44 @@ private struct WorkflowEditor: NSViewRepresentable {
             guard let view = notification.object as? NSTextView else { return }
             text.wrappedValue = view.string
         }
+    }
+}
+
+/// The model Camera Raw's Clothes mask is made with: what it is for, whether it is on this Mac, and the only button that
+/// fetches it.
+struct SelfieModelCard: View {
+    var download = SelfieModelDownload.shared
+
+    var body: some View {
+        AISettingsCard {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Clothes Mask").font(AISettingsText.title)
+                Text("Camera Raw’s Clothes mask is made with a model from Google (MediaPipe Selfie Multiclass, 16 MB) that tells clothes from skin, hair and what is behind them. On a Mac whose macOS can’t find skin and hair by itself, it finds those too. It is downloaded only when you click Download, and then works on this Mac, without the internet.")
+                    .font(AISettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                switch download.state {
+                case .absent:
+                    Text("Not downloaded").font(AISettingsText.name).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Download") { download.start() }
+                case .downloading(let share):
+                    ProgressView(value: share) { Text("Downloading…").font(AISettingsText.note).foregroundStyle(.secondary) }
+                    Button("Cancel") { download.cancel() }
+                case .ready:
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("Downloaded, ready to use").font(AISettingsText.name)
+                    Spacer()
+                    Button("Delete") { download.delete() }
+                        .help("Take the model off this Mac. It can be downloaded again")
+                }
+            }
+            .controlSize(.small)
+            if let problem = download.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").font(AISettingsText.note).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear { download.refresh() }
     }
 }
 

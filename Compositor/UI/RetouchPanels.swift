@@ -215,7 +215,7 @@ struct PortraitRetouchPanel: View {
                 VStack(alignment: .leading, spacing: 6) {
                     bodyRow(session, .bodySmoothing, "Skin Smoothing", autoEdits.bodySmoothing)
                     bodyRow(session, .bodyTone, "Even Tone", autoEdits.bodyTone)
-                    Text("The neck, chest, arms and hands, more gently than the face. Clothes in the skin’s own color can come with it: paint them out of the mask on the Pro page.")
+                    Text("Ears, neck, chest, arms and hands, more gently than the face. If something else comes with them, such as a cup of the skin’s own color, paint it out of the mask on the Pro page.")
                         .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }

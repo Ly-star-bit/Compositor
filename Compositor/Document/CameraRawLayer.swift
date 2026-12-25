@@ -252,6 +252,10 @@ extension LayerAdjustment {
     nonisolated var needsVersion28: Bool {
         kind == .cameraRaw || cameraRawSettings != nil || cameraRawMask != nil || curves.movesEnds
     }
+    /// Something only format version 32 and later hold.
+    nonisolated var needsVersion32: Bool {
+        cameraRawMask.map { $0.person != nil || [.beard, .glasses, .clothes].contains($0.kind) } ?? false
+    }
     /// Something only format version 31 and later hold.
     nonisolated var needsVersion31: Bool {
         cameraRawMask?.kind.part != nil

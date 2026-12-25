@@ -1764,6 +1764,7 @@ final class CanvasView: NSView {
         drawLiquifyOverlays(document: document, context: context)
         drawFaceOverlay(document: document, context: context)
         session.drawCameraRawMaskOverlay(in: context)
+        session.drawPointedPerson(in: context)
         if let compare = session.cameraRawCompare, let area = session.cameraRawCompareArea { compare.draw(in: area, context: context) }
         drawTextBoxDraft()
     }
@@ -1808,36 +1809,43 @@ final class CanvasView: NSView {
             }
             return path
         }
-        func stroke(_ path: CGPath, width: CGFloat, alpha: CGFloat) {
-            context.addPath(path)
-            context.setStrokeColor(CGColor(gray: 0, alpha: 0.45 * alpha))
-            context.setLineWidth(width + 2)
-            context.strokePath()
-            context.addPath(path)
-            context.setStrokeColor(CGColor(gray: 1, alpha: alpha))
-            context.setLineWidth(width)
-            context.strokePath()
-        }
         for (index, face) in outlines.enumerated() {
             let chosen = index == selected
             for outline in face {
-                stroke(smooth(outline.points.map { $0.applying(toView) }, closed: outline.closed),
-                       width: chosen ? 1.5 : 1, alpha: chosen ? 0.95 : 0.5)
+                strokeOutline(smooth(outline.points.map { $0.applying(toView) }, closed: outline.closed),
+                              width: chosen ? 1.5 : 1, alpha: chosen ? 0.95 : 0.5, in: context)
             }
             guard chosen, faces.indices.contains(index) else { continue }
-            // Corner marks around the chosen face.
-            let box = faces[index].bounds.insetBy(dx: -faces[index].bounds.width * 0.12, dy: -faces[index].bounds.height * 0.12)
-                .applying(toView)
-            let arm = min(18, min(box.width, box.height) / 4)
-            let marks = CGMutablePath()
-            for (corner, dx, dy) in [(CGPoint(x: box.minX, y: box.minY), arm, arm), (CGPoint(x: box.maxX, y: box.minY), -arm, arm),
-                                     (CGPoint(x: box.minX, y: box.maxY), arm, -arm), (CGPoint(x: box.maxX, y: box.maxY), -arm, -arm)] {
-                marks.move(to: CGPoint(x: corner.x + dx, y: corner.y))
-                marks.addLine(to: corner)
-                marks.addLine(to: CGPoint(x: corner.x, y: corner.y + dy))
-            }
-            stroke(marks, width: 2, alpha: 0.95)
+            drawCornerMarks(around: faces[index].bounds.insetBy(dx: -faces[index].bounds.width * 0.12, dy: -faces[index].bounds.height * 0.12)
+                .applying(toView), in: context)
         }
+    }
+    /// Corner marks around the face that is meant, `box` in this view.
+    static func drawCornerMarks(around box: CGRect, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        let arm = min(18, min(box.width, box.height) / 4)
+        let marks = CGMutablePath()
+        for (corner, dx, dy) in [(CGPoint(x: box.minX, y: box.minY), arm, arm), (CGPoint(x: box.maxX, y: box.minY), -arm, arm),
+                                 (CGPoint(x: box.minX, y: box.maxY), arm, -arm), (CGPoint(x: box.maxX, y: box.maxY), -arm, -arm)] {
+            marks.move(to: CGPoint(x: corner.x + dx, y: corner.y))
+            marks.addLine(to: corner)
+            marks.addLine(to: CGPoint(x: corner.x, y: corner.y + dy))
+        }
+        strokeOutline(marks, width: 2, alpha: 0.95, in: context)
+    }
+    /// A light line over a dark one.
+    private static func strokeOutline(_ path: CGPath, width: CGFloat, alpha: CGFloat, in context: CGContext) {
+        context.addPath(path)
+        context.setStrokeColor(CGColor(gray: 0, alpha: 0.45 * alpha))
+        context.setLineWidth(width + 2)
+        context.strokePath()
+        context.addPath(path)
+        context.setStrokeColor(CGColor(gray: 1, alpha: alpha))
+        context.setLineWidth(width)
+        context.strokePath()
     }
 
     /// While Liquify is the tool: its freeze mask in red, and with Show Mesh, its mesh, bent as the session has moved the

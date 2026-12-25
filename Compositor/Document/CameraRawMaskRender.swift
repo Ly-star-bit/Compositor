@@ -29,10 +29,14 @@ nonisolated struct CameraRawMaskRecipe: Equatable, Sendable {
 nonisolated final class CameraRawMaskPicture: @unchecked Sendable {
     enum Failure: LocalizedError {
         case noSubject, noPerson
+        /// Of a mask kept to one person: nobody is there any more, or they have none of what it is of.
+        case personGone, noneOnPerson(CameraRawMaskSource.Kind)
         var errorDescription: String? {
             switch self {
             case .noSubject: return String(localized: "No subject that stands out was found in the picture underneath.")
             case .noPerson: return String(localized: "No person was found in the picture underneath.")
+            case .personGone: return String(localized: "The person this mask was kept to is no longer there.")
+            case .noneOnPerson(let kind): return String(localized: "Nothing for “\(kind.title)” was found on this person.")
             }
         }
     }
@@ -46,10 +50,18 @@ nonisolated final class CameraRawMaskPicture: @unchecked Sendable {
     private let lock = NSLock()
     private var pixels: CGContext?
     private var cutouts: [CameraRawMaskSource.Kind: CGImage] = [:]
-    /// The parts of the people in it, found once for all four kinds made from them.
+    /// Who is in it, found once, by one who asks while the others wait; and the last cutout kept to one of them.
+    private let peopleLock = NSLock()
+    private var foundPeople: PeopleInPicture?
+    private var kept: (kind: CameraRawMaskSource.Kind, person: Int, mask: CGImage)?
+    /// What finds them.
+    var findPeople: @Sendable (CGImage) throws -> PeopleInPicture = { try PeopleInPicture.find(in: $0) }
+    /// The parts of the people in it, found once for all the kinds made from them.
     private var parts: PeopleParts?
     /// What finds them.
     var findParts: @Sendable (CGImage) throws -> PeopleParts? = { try PeopleParts.find(in: $0) }
+    /// What finds their clothes, by itself: it is slower than some of the others, and goes without a face.
+    var findClothes: @Sendable (CGImage) throws -> MaskPlane = { try PeopleClothes.find(in: $0) }
 
     init(_ image: CGImage) { self.image = image }
     /// `image` where it lies on a canvas of `size`: a layer clipped to another works on that one's box alone, and a mask
@@ -128,9 +140,19 @@ nonisolated final class CameraRawMaskPicture: @unchecked Sendable {
         // The background is what the subject isn't.
         let kind = kind == .person || kind.part != nil ? kind : .subject
         if let known = lock.withLock({ cutouts[kind] }) { return known }
+        if kind == .clothes {
+            let mask = try findClothes(image).image(width: width, height: height)
+            lock.withLock { cutouts[kind] = mask }
+            return mask
+        }
         if let part = kind.part {
-            guard let found = try lock.withLock({ parts }) ?? findParts(image) else { throw PeopleParts.Failure.noFace }
-            lock.withLock { parts = found }
+            let parts: PeopleParts?
+            do { parts = try lock.withLock({ self.parts }) ?? findParts(image) } catch PeopleParts.Failure.noFaceToGoBy where part == .beard || part == .glasses {
+                // No face would help: where all goes by the face, nothing can tell these.
+                throw PeopleParts.Failure.noFinder(part)
+            }
+            guard let found = parts else { throw PeopleParts.Failure.nobody }
+            lock.withLock { self.parts = found }
             let mask = try found.mask(part, width: width, height: height)
             lock.withLock { cutouts[kind] = mask }
             return mask
@@ -139,6 +161,44 @@ nonisolated final class CameraRawMaskPicture: @unchecked Sendable {
         let refined = try CameraRawMaskCutout.refined(found, in: image)
         lock.withLock { cutouts[kind] = refined }
         return refined
+    }
+    /// Whether that has been found already, so it comes at once.
+    func knows(_ kind: CameraRawMaskSource.Kind) -> Bool { lock.withLock { cutouts[kind] != nil } }
+
+    /// The people in it told apart, which takes a moment the first time.
+    func people() throws -> PeopleInPicture {
+        try peopleLock.withLock {
+            if let foundPeople { return foundPeople }
+            let found = try findPeople(image)
+            foundPeople = found
+            return found
+        }
+    }
+
+    /// The cutout of `shape`'s kind, kept to its one person if it has one. Every place of it is somebody's, so all of
+    /// them together leave nothing out and take nothing twice. Someone small whom the outline of everyone passes over is there
+    /// all the same.
+    func cutout(_ shape: CameraRawMaskSource) throws -> CGImage {
+        let everyone = try cutout(shape.kind)
+        guard let point = shape.person, shape.kind.isOfPeople else { return everyone }
+        let people = try people()
+        guard let person = people.person(at: point) else { throw Failure.personGone }
+        if let kept = lock.withLock({ kept }), kept.kind == shape.kind, kept.person == person { return kept.mask }
+        let all = shape.kind == .person ? try people.outline(of: person, in: everyone, image) : everyone
+        let share = people.share(of: person), page = CGRect(x: 0, y: 0, width: width, height: height)
+        let context = try BrushRaster.context(width: width, height: height, mask: true), shares = try BrushRaster.context(width: width, height: height, mask: true)
+        BrushRaster.draw(all, in: page, mask: true, context: context)
+        shares.interpolationQuality = .high
+        LayerMask.drawSmooth(try share.image(width: share.width, height: share.height), in: page, context: shares)
+        guard let from = shares.data, let to = context.data, shares.bytesPerRow == width, context.bytesPerRow == width else { throw ExportError.render }
+        nonisolated(unsafe) let weights = from.assumingMemoryBound(to: UInt8.self), pixels = to.assumingMemoryBound(to: UInt8.self)
+        BrushRaster.inBands(count: width * height) { start, length in mask_combine(weights + start, pixels + start, length, Int32(MASK_INTERSECT), 0) }
+        // The rim of a neighbor's isn't theirs; the eyes, the least there is to find, take several times as much of a head.
+        let head = people.people[person].head, least = Int(head.width * head.height * 0.0015)
+        guard (0..<width * height).reduce(0, { $0 + (pixels[$1] >= 128 ? 1 : 0) }) > least else { throw Failure.noneOnPerson(shape.kind) }
+        guard let mask = context.makeImage() else { throw ExportError.render }
+        lock.withLock { kept = (shape.kind, person, mask) }
+        return mask
     }
 }
 
@@ -210,9 +270,9 @@ nonisolated enum CameraRawMaskRender {
                     }
                 }
             }
-        case .subject, .person, .background, .skin, .hair, .lips, .eyes:
+        case .subject, .person, .background, .skin, .hair, .lips, .eyes, .beard, .glasses, .clothes:
             guard let picture, picture.width == width, picture.height == height else { throw ExportError.render }
-            let found = try picture.cutout(shape.kind)
+            let found = try picture.cutout(shape)
             BrushRaster.draw(found, in: CGRect(x: 0, y: 0, width: width, height: height), mask: true, context: context)
             if (shape.kind == .background) != shape.isInverted { try invert(context, count: width * height) }
         }

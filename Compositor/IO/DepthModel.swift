@@ -1,7 +1,6 @@
 import CoreGraphics
 import CoreImage
 import CoreML
-import CryptoKit
 import Foundation
 import Vision
 
@@ -12,11 +11,11 @@ import Vision
 nonisolated enum DepthModel {
     /// Where the files are published, and what each must be. A new model gets a new release.
     static var source = URL(string: "https://github.com/robbietilton/Compositor/releases/download/depth-model-1/")!
-    private static let files: [(name: String, path: String, sha256: String)] = [
-        ("Manifest.json", "Manifest.json", "cfaa07eae081a343ff0e011c2875206d832335e55073252c29c79f73fd938929"),
-        ("model.mlmodel", "Data/com.apple.CoreML/model.mlmodel", "c9e2f4f1e44409a2b9f5fb0b072ba41fb42d03a555c333f635f5162676feb744"),
-        ("weight.bin", "Data/com.apple.CoreML/weights/weight.bin", "63d066f1aefc362f2cc0805a624e08df13b6cff3be45dc4307b20a531a2a9f86"),
-    ]
+    private static let package = ModelPackage(files: [
+        .init(name: "Manifest.json", path: "Manifest.json", sha256: "cfaa07eae081a343ff0e011c2875206d832335e55073252c29c79f73fd938929"),
+        .init(name: "model.mlmodel", path: "Data/com.apple.CoreML/model.mlmodel", sha256: "c9e2f4f1e44409a2b9f5fb0b072ba41fb42d03a555c333f635f5162676feb744"),
+        .init(name: "weight.bin", path: "Data/com.apple.CoreML/weights/weight.bin", sha256: "63d066f1aefc362f2cc0805a624e08df13b6cff3be45dc4307b20a531a2a9f86"),
+    ])
     /// The sizes the model takes, width × height: square, 4:3 and 16:9 either way up.
     static let shapes = [(512, 512), (512, 384), (512, 288), (384, 512), (288, 512)]
 
@@ -31,7 +30,7 @@ nonisolated enum DepthModel {
     static var folder: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("Compositor/Depth Model \(files[2].sha256.prefix(12))", isDirectory: true)
+        return base.appendingPathComponent("Compositor/Depth Model \(package.files[2].sha256.prefix(12))", isDirectory: true)
     }
     private static var compiled: URL { folder.appendingPathComponent("DepthMini.mlmodelc", isDirectory: true) }
 
@@ -64,7 +63,7 @@ nonisolated enum DepthModel {
 
     private static func load() async -> Bool {
         do {
-            if !FileManager.default.fileExists(atPath: compiled.path) { try await download() }
+            if !FileManager.default.fileExists(atPath: compiled.path) { try ModelPackage.keep(try await package.compiled(from: source), at: compiled) }
             let configuration = MLModelConfiguration()
             configuration.computeUnits = .all
             let model = try MLModel(contentsOf: compiled, configuration: configuration)
@@ -75,31 +74,6 @@ nonisolated enum DepthModel {
             try? FileManager.default.removeItem(at: compiled)
             return false
         }
-    }
-
-    /// The three files into a package, fetched together and each checked, then compiled into place.
-    private static func download() async throws {
-        let package = FileManager.default.temporaryDirectory.appendingPathComponent("DepthMini-\(UUID().uuidString).mlpackage")
-        defer { try? FileManager.default.removeItem(at: package) }
-        let source = source
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for file in files {
-                group.addTask {
-                    let (data, response) = try await URLSession.shared.data(from: source.appendingPathComponent(file.name))
-                    if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw URLError(.badServerResponse) }
-                    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                    guard digest == file.sha256 else { throw URLError(.cannotDecodeContentData) }
-                    let destination = package.appendingPathComponent(file.path)
-                    try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try data.write(to: destination)
-                }
-            }
-            try await group.waitForAll()
-        }
-        let built = try await MLModel.compileModel(at: package)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: compiled)
-        try FileManager.default.moveItem(at: built, to: compiled)
     }
 
     /// The longer side of the depth as it's kept, after it's been pulled onto the photo's edges.

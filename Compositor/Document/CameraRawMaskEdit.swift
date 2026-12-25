@@ -26,6 +26,14 @@ final class CameraRawMaskEdit {
     var finding: CameraRawMaskSource.Kind?
     /// Why the last thing asked for couldn't be done.
     var message: String?
+    /// Clothes, asked for while the model that finds them isn't on this Mac (`SelfieModel`): made as soon as it is, unless
+    /// something else has been asked of the mask by then. Without a `how` they are the shape that is there, changed.
+    var waiting: (shape: CameraRawMaskSource, how: CameraRawMaskCombination?)?
+    /// The people in the picture, once they have been looked for, for a mask of people to be kept to one of them.
+    var people: PeopleInPicture?
+    @ObservationIgnored var peopleSearch: Task<Void, Never>?
+    /// The one the pointer is on in the section, marked on the canvas.
+    @ObservationIgnored var pointedPerson: Int?
     /// Color Range's eyedropper: a click on the canvas picks its color. A new range waits for that click to be made.
     var samplesColor = false
     var startsColorRange = false
@@ -89,23 +97,52 @@ final class CameraRawMaskEdit {
         return !CameraRawMaskPicture.matches(was, sample)
     }
 
+    /// Those a mask of people can be kept to, from left to right; none where there's no choice.
+    var peopleToChoose: [PeopleInPicture.Person] {
+        guard recipe.shape?.kind.isOfPeople == true, let found = people?.people, found.count > 1 else { return [] }
+        return found
+    }
+    /// Which of them it's kept to; nil for everyone, and for someone who is no longer there.
+    var chosenPerson: Int? { recipe.shape?.person.flatMap { people?.person(at: $0) } }
+
     /// Before a change to the mask, or to the settings (`ofSettings`), which the mask is part of the same step as. With
-    /// something to see on the picture, the red that came on by itself goes.
+    /// something to see on the picture, the red that came on by itself goes. Any step of the mask leaves behind what was said
+    /// about the one before it; the sliders' don't.
     func recordStep(ofSettings: Bool = false) {
         past.append(recipe)
         future.removeAll()
         if ofSettings, showsMaskMeanwhile { showsMask = false; showsMaskMeanwhile = false }
+        if !ofSettings { forgetMessage() }
+    }
+    /// The message goes, with what waited under it.
+    func forgetMessage() {
+        message = nil
+        waiting = nil
+    }
+    /// Says why `shape` couldn't be made, if it couldn't. Clothes wait for their model.
+    func tell(_ failure: (any Error)?, of shape: CameraRawMaskSource, _ how: CameraRawMaskCombination?) {
+        forgetMessage()
+        guard let failure else { return }
+        message = failure.localizedDescription
+        guard case .noFinder(.clothes)? = failure as? PeopleParts.Failure else { return }
+        waiting = (shape, how)
+        // Settings may show a copy that has just turned out not to open.
+        SelfieModelDownload.shared.refresh()
     }
     func stepBack() {
         guard let before = past.popLast() else { return }
         future.append(recipe)
-        recipe = before
-        putEyedropperAway()
+        step(to: before)
     }
     func stepForward() {
         guard let after = future.popLast() else { return }
         past.append(recipe)
-        recipe = after
+        step(to: after)
+    }
+    /// A step of the sliders alone has the same mask on both sides, and what waits goes on waiting.
+    private func step(to other: CameraRawMaskRecipe) {
+        if other != recipe { forgetMessage() }
+        recipe = other
         putEyedropperAway()
     }
     /// The eyedropper goes with the color range it picks for.
@@ -133,6 +170,7 @@ extension EditorSession {
         Task { [weak masks] in
             masks?.sample = await Task.detached(priority: .userInitiated) { try? picture.sample() }.value
         }
+        findCameraRawMaskPeople()
     }
 
     // MARK: What the section's buttons do
@@ -140,7 +178,7 @@ extension EditorSession {
     /// A new mask of `kind`, or, with `how`, one put together with the mask that is there. Color Range waits for a color.
     func makeCameraRawMask(_ kind: CameraRawMaskSource.Kind, _ how: CameraRawMaskCombination = .new) async {
         guard let edit = filterEdit, let masks = edit.cameraRawMask, !edit.committing, masks.finding == nil else { return }
-        masks.message = nil
+        masks.forgetMessage()
         masks.samplesColor = kind == .color
         masks.startsColorRange = kind == .color
         brushRevision += 1
@@ -156,17 +194,70 @@ extension EditorSession {
             if shape.kind.findsSubject {
                 masks.finding = shape.kind
                 let picture = masks.picture
-                masks.message = await Task.detached(priority: .userInitiated) { () -> String? in
-                    do { _ = try picture.cutout(shape.kind); return nil } catch { return error.localizedDescription }
+                let failure = await Task.detached(priority: .userInitiated) { () -> (any Error)? in
+                    do { _ = try picture.cutout(shape); return nil } catch { return error }
                 }.value
                 masks.finding = nil
-                guard masks.message == nil else { return }
+                masks.tell(failure, of: shape, how)
+                guard failure == nil else { return }
             }
             await self.putCameraRawMask(shape, how, in: masks)
         }
         masks.search = search
         await search.value
         masks.search = nil
+    }
+
+    /// The model that finds clothes has come: the mask that waited for it is made.
+    func makeWaitingCameraRawMask() async {
+        guard let edit = filterEdit, let masks = edit.cameraRawMask, !edit.committing, masks.finding == nil, let (shape, how) = masks.waiting else { return }
+        masks.forgetMessage()
+        if let how { await addCameraRawMask(shape, how) } else { await changeCameraRawMask(to: shape) }
+    }
+
+    /// Keeps the mask, of people or a part of them, to one of the people found, by their number there; nil: it's everyone's
+    /// again. However it was turned round or put together, it stays so.
+    func keepCameraRawMask(to person: Int?) async {
+        guard let edit = filterEdit, let masks = edit.cameraRawMask, !edit.committing, masks.finding == nil,
+              var shape = masks.recipe.shape, shape.kind.isOfPeople, let people = masks.people?.people else { return }
+        shape.person = person.flatMap { people.indices.contains($0) ? people[$0].point : nil }
+        await changeCameraRawMask(to: shape)
+    }
+
+    /// The shape becomes `shape` once what that shows has been found in the picture; where there's none of it, the section
+    /// says so and the mask stays as it is. One asked for after another waits for it, so the last one stands.
+    private func changeCameraRawMask(to shape: CameraRawMaskSource) async {
+        guard let masks = cameraRawMaskEdit else { return }
+        let before = masks.search
+        let search = Task { @MainActor [weak self] in
+            await before?.value
+            guard let was = masks.recipe.shape, was.kind == shape.kind else { return }
+            let picture = masks.picture
+            if !picture.knows(shape.kind) { masks.finding = shape.kind }
+            let (failure, sample) = await Task.detached(priority: .userInitiated) { () -> ((any Error)?, Data?) in
+                do { _ = try picture.cutout(shape); return (nil, try picture.sample()) } catch { return (error, nil) }
+            }.value
+            masks.finding = nil
+            masks.tell(failure, of: shape, nil)
+            // Undone meanwhile, it's another shape's turn.
+            guard let self, failure == nil, self.cameraRawMaskEdit === masks, masks.recipe.shape == was else { return }
+            masks.sample = sample
+            self.changeCameraRawMask { $0.person = shape.person; $0.picture = sample }
+        }
+        masks.search = search
+        await search.value
+        if masks.search == search { masks.search = nil }
+    }
+
+    /// Looks for who is in the picture, once, as soon as there is a mask to keep to one of them. It goes on beside the
+    /// work, and the section offers them when they have been found.
+    private func findCameraRawMaskPeople() {
+        guard let masks = cameraRawMaskEdit, masks.peopleSearch == nil, masks.recipe.shape?.kind.isOfPeople == true else { return }
+        let picture = masks.picture
+        masks.peopleSearch = Task { [weak masks] in
+            let found = await Task.detached(priority: .utility) { try? picture.people() }.value
+            masks?.people = found ?? .nobody
+        }
     }
 
     private func putCameraRawMask(_ shape: CameraRawMaskSource, _ how: CameraRawMaskCombination, in masks: CameraRawMaskEdit) async {
@@ -211,7 +302,7 @@ extension EditorSession {
     /// Takes the mask away: the layer changes all of the picture again.
     func removeCameraRawMask() {
         guard let masks = cameraRawMaskEdit, masks.hasMask else { return }
-        masks.message = nil
+        masks.forgetMessage()
         changeCameraRawMaskRecipe(CameraRawMaskRecipe())
         masks.putEyedropperAway()
     }
@@ -219,9 +310,10 @@ extension EditorSession {
     /// Makes a mask that was found in the picture, or a range of it, again from the picture as it is now underneath.
     func updateCameraRawMask() async {
         guard let masks = cameraRawMaskEdit, let shape = masks.recipe.shape, shape.kind.readsPicture, masks.finding == nil else { return }
-        masks.message = nil
+        masks.forgetMessage()
         // Under it, whatever it was put together with stays.
         guard masks.recipe.base != nil else { await addCameraRawMask(shape, .new); return }
+        guard shape.person == nil else { await changeCameraRawMask(to: shape); return }
         changeCameraRawMask { $0.picture = masks.sample }
     }
 
@@ -359,6 +451,7 @@ extension EditorSession {
         if made.mask == nil, activeLayerID == masks.layerID { isMaskSelected = false }
         brushRevision += 1
         makeCameraRawMaskOverlay()
+        findCameraRawMaskPeople()
     }
 
     /// The red for the layer's mask, when Show Mask is on and it's still that of another.

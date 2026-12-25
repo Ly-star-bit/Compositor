@@ -7,7 +7,7 @@ import Foundation
 nonisolated struct CameraRawMaskSource: Equatable, Sendable {
     enum Kind: String, Codable, CaseIterable, Sendable {
         case linear = "Linear Gradient", radial = "Radial Gradient", subject = "Subject", person = "Person", background = "Background"
-        case skin = "Skin", hair = "Hair", lips = "Lips", eyes = "Eyes"
+        case skin = "Skin", hair = "Hair", lips = "Lips", eyes = "Eyes", beard = "Beard", glasses = "Glasses", clothes = "Clothes"
         case luminance = "Luminance Range", color = "Color Range"
         var title: String { rawValue.localized }
         /// Drawn on the canvas, with handles to change it by.
@@ -16,8 +16,10 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
         var readsPicture: Bool { !isGradient }
         /// Found by looking for something in the picture, which takes a moment, rather than by its tones or colors.
         var findsSubject: Bool { self == .subject || self == .person || self == .background || part != nil }
-        /// The part of people it is of, found by their faces.
+        /// The part of people it is of.
         var part: PeoplePart? { PeoplePart(rawValue: rawValue) }
+        /// Of people, all of them or a part, and so can be kept to one of them.
+        var isOfPeople: Bool { self == .person || part != nil }
     }
     static let percent: ClosedRange<Double> = 0...100
     /// How far from the canvas's corner a gradient may reach, in document pixels, as a layer's own place may.
@@ -53,6 +55,9 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
     var tolerance = 20.0
     var smoothness = 25.0
 
+    /// The one person a mask of people or a part of them is kept to, by a place on them in document pixels; nil for everyone.
+    var person: CGPoint?
+
     /// What the picture underneath looked like when the mask was made from it (`CameraRawMaskPicture.sample`), to tell
     /// whether it has changed since; nil when that can't be told, after the canvas was cropped, sized or turned.
     var picture: Data?
@@ -64,7 +69,7 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
         func holds(_ point: CGPoint) -> Bool {
             point.x.isFinite && point.y.isFinite && abs(point.x) <= Self.reach && abs(point.y) <= Self.reach
         }
-        return holds(start) && holds(end) && holds(center)
+        return holds(start) && holds(end) && holds(center) && person.map(holds) ?? true
             && Self.radiusRange.contains(radiusX) && Self.radiusRange.contains(radiusY) && (-360...360).contains(rotation)
             && [feather, low, high, lowSmoothness, highSmoothness, tolerance, smoothness].allSatisfy(Self.percent.contains)
             && low <= high && color.isValid && (picture.map { $0.count == CameraRawMaskPicture.sampleLength } ?? true)
@@ -86,7 +91,7 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
             // The brighter half, which shows at once what the sliders do.
             source.low = 50
             source.lowSmoothness = 20
-        case .subject, .person, .background, .skin, .hair, .lips, .eyes, .color: break
+        case .subject, .person, .background, .skin, .hair, .lips, .eyes, .beard, .glasses, .clothes, .color: break
         }
         return source
     }
@@ -98,7 +103,8 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
         guard move.rectangular != .identity else { return self }
         var result = self
         result.picture = nil
-        guard kind.isGradient else { return result }
+        result.person = person.map(move.point)
+        guard kind.isGradient else { return result.isValid ? result : nil }
         guard let map = turns ? move.affine : move.rectangular else { return nil }
         let across = hypot(map.a, map.b), down = hypot(map.c, map.d)
         // Whole pixels stretch a resized picture a hair more one way than the other.
@@ -131,7 +137,7 @@ nonisolated struct CameraRawMaskSource: Equatable, Sendable {
 extension CameraRawMaskSource: Codable {
     private enum CodingKeys: String, CodingKey {
         case kind, isInverted, start, end, center, radiusX, radiusY, rotation, feather
-        case low, high, lowSmoothness, highSmoothness, color, tolerance, smoothness, picture
+        case low, high, lowSmoothness, highSmoothness, color, tolerance, smoothness, person, picture
     }
 
     /// What isn't named keeps its default; only the kind has to be there.
@@ -153,6 +159,7 @@ extension CameraRawMaskSource: Codable {
         try values.read(.color, into: &color)
         try values.read(.tolerance, into: &tolerance)
         try values.read(.smoothness, into: &smoothness)
+        if kind.isOfPeople { person = try values.decodeIfPresent(CGPoint.self, forKey: .person) }
         picture = try values.decodeIfPresent(Data.self, forKey: .picture)
     }
 
@@ -180,8 +187,9 @@ extension CameraRawMaskSource: Codable {
             try values.encode(color, forKey: .color)
             try values.encode(tolerance, forKey: .tolerance)
             try values.encode(smoothness, forKey: .smoothness)
-        case .subject, .person, .background, .skin, .hair, .lips, .eyes: break
+        case .subject, .person, .background, .skin, .hair, .lips, .eyes, .beard, .glasses, .clothes: break
         }
+        if kind.isOfPeople { try values.encodeIfPresent(person, forKey: .person) }
         if kind.readsPicture { try values.encodeIfPresent(picture, forKey: .picture) }
     }
 }

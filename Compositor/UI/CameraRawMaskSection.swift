@@ -5,6 +5,7 @@ import SwiftUI
 /// them.
 struct CameraRawMaskSection: View {
     @Bindable var session: EditorSession
+    @Environment(\.openSettings) private var openSettings
 
     private var masks: CameraRawMaskEdit? { session.cameraRawMaskEdit }
 
@@ -16,6 +17,10 @@ struct CameraRawMaskSection: View {
                     VStack(alignment: .leading, spacing: 10) { content(masks) }
                         .padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 14)
                 }
+            }
+            // Clothes asked for before their model was downloaded are masked as soon as it is.
+            .onChange(of: SelfieModelDownload.shared.state) { _, state in
+                if state == .ready { Task { await session.makeWaitingCameraRawMask() } }
             }
         }
     }
@@ -54,12 +59,23 @@ struct CameraRawMaskSection: View {
         if let finding = masks.finding {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(finding.part != nil ? "Looking for faces…" : finding == .person ? "Looking for the person…" : "Looking for the subject…")
+                Text(finding.part != nil ? "Looking for people…" : finding == .person ? "Looking for the person…" : "Looking for the subject…")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        if let message = masks.message {
+        if masks.waiting != nil, case .downloading = SelfieModelDownload.shared.state {
+            Label("The model that finds clothes is downloading. The mask is made as soon as it’s here.", systemImage: "arrow.down.circle")
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+        } else if let message = masks.message {
             Label(message, systemImage: "exclamationmark.triangle").font(.caption).fixedSize(horizontal: false, vertical: true)
+            if masks.waiting != nil {
+                Button("Open Settings") {
+                    UserDefaults.standard.set(CompositorSettingsView.aiPage, forKey: CompositorSettingsView.pageKey)
+                    openSettings()
+                }
+                .controlSize(.small)
+                .help("Settings › AI has the model’s Download button")
+            }
         }
         if masks.startsColorRange { startingColor }
         else if let shape = masks.recipe.shape { controls(shape, masks) }
@@ -128,7 +144,8 @@ struct CameraRawMaskSection: View {
         case .radial:
             note("Drag the handles on the canvas, or drag anywhere else to draw the ellipse again. Shift keeps its proportions, or turns it in steps of 15°.")
             slider("Feather", \.feather, shape, reset: 50, help: "How far in from the rim the edge takes to come to full strength.")
-        case .subject, .person, .background, .skin, .hair, .lips, .eyes: EmptyView()
+        case .subject, .background: EmptyView()
+        case .person, .skin, .hair, .lips, .eyes, .beard, .glasses, .clothes: CameraRawMaskPeopleRow(session: session)
         case .luminance:
             slider("Low", \.low, shape, reset: 0, range: 0...shape.high, track: .opposing(.black, .white), help: "The darkest tone the layer applies to in full.")
             slider("Low Smoothness", \.lowSmoothness, shape, reset: 0, help: "How gently it fades out in tones darker than that.")
@@ -209,6 +226,9 @@ private extension CameraRawMaskSource.Kind {
         case .hair: return "comb"
         case .lips: return "mouth"
         case .eyes: return "eye"
+        case .beard: return "mustache"
+        case .glasses: return "eyeglasses"
+        case .clothes: return "tshirt"
         case .luminance: return "circle.lefthalf.filled"
         case .color: return "eyedropper"
         }
@@ -220,10 +240,13 @@ private extension CameraRawMaskSource.Kind {
         case .subject: return "What stands out in the picture underneath, found on this Mac"
         case .person: return "The people in the picture underneath, found on this Mac"
         case .background: return "Everything but the subject"
-        case .skin: return "The skin of everyone in the picture underneath, face and body, without eyes, brows, lips, hair, beard and glasses; in black and white, face and neck only"
+        case .skin: return "The skin of everyone in the picture underneath, face and body, without eyes, brows, lips, hair, beard and glasses"
         case .hair: return "The hair of everyone in the picture underneath, without beards"
         case .lips: return "The lips of everyone in the picture underneath, without the teeth"
         case .eyes: return "The whites and irises of everyone’s eyes in the picture underneath"
+        case .beard: return "The beards and moustaches of everyone in the picture underneath, without brows"
+        case .glasses: return "The glasses of everyone in the picture underneath, frames and lenses"
+        case .clothes: return "The clothes of everyone in the picture underneath, without bags and jewelry; found with a model downloaded once in Settings › AI"
         case .luminance: return "Tones of the picture underneath, from one brightness to another"
         case .color: return "One color of the picture underneath, picked from the canvas"
         }

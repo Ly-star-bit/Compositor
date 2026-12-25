@@ -2,8 +2,8 @@ import AppKit
 import Testing
 @testable import Compositor
 
-/// The body's own skin — found by its color where it belongs to a body, not in clothes and hair of the same color — and
-/// the parts Auto Portrait makes of it.
+/// The body's own skin — as a finder that knows skin by its look gives it, or by its color where it belongs to a body, not in
+/// clothes and hair of the same color — and the parts Auto Portrait makes of it.
 @MainActor struct BodySkinTests {
     nonisolated static let width = 600, height = 1400
     /// Where the hand is, as Vision's joints would be, 0…1.
@@ -81,6 +81,141 @@ import Testing
     @Test func aCoveredBodyHasNone() throws {
         #expect(try Self.found(bare: false).body == nil)
     }
+
+    // MARK: By what a finder sees
+
+    /// A picture with a small face in it and what a finder of skin and hair says of it, put in by hand.
+    private struct Scene {
+        static let width = 1400, height = 450
+        static let tone = (224.0, 172.0, 150.0), empty = MaskPlane(width: width, height: height)
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        var skin = empty, hair = empty
+        var faces = empty, boxes: [CGRect] = [], frames: [FaceFrame] = []
+
+        /// The wall is of the skin's color too, and the finder knows that it is none.
+        init() throws {
+            paint(0..<Self.width, 0..<Self.height, 1, skin: 0)
+            try addFace(at: 200, 1)
+        }
+        mutating func paint(_ x: Range<Int>, _ y: Range<Int>, _ light: Double, _ color: (Double, Double, Double) = tone, skin level: UInt8 = 255) {
+            for row in y { for column in x {
+                let i = row * Self.width + column
+                pixels[i * 4] = UInt8(color.0 * light); pixels[i * 4 + 1] = UInt8(color.1 * light); pixels[i * 4 + 2] = UInt8(color.2 * light)
+                skin.data[i] = level
+            } }
+        }
+        /// A face 95 pixels wide, its eyes 80 from the top, and the neck under it.
+        mutating func addFace(at x: Int, _ light: Double) throws {
+            paint(x - 47..<x + 48, 30..<150, light)
+            paint(x - 30..<x + 30, 150..<260, light)
+            faces = faces.union(try MaskPlane.ellipse(center: CGPoint(x: x, y: 100), radiusX: 46, radiusY: 68, angle: 0, width: Self.width, height: Self.height).blurred(sigma: 2))
+            boxes.append(CGRect(x: Double(x) - 47.5, y: 30, width: 95, height: 140))
+            frames.append(try #require(FaceFrame(AutoPortraitTests.face(center: CGPoint(x: x * 4, y: 320)).scaled(by: 0.25))))
+        }
+        var masks: FaceMaskSet {
+            let none = Self.empty
+            return FaceMaskSet(skin: faces, eyeWhites: none, irises: none, lips: none, teeth: nil, underEyes: none, brows: none, cheeks: none, face: faces,
+                               highlights: none, rim: none, blemishes: nil, lids: none, liner: none, lipGloss: none, hair: none, catchlights: none,
+                               shine: none, wrinkles: none, aegyo: none, aegyoShade: none, boxes: boxes)
+        }
+        var segments: PeopleSegments { PeopleSegments(planes: [.skin: skin, .hair: hair]) }
+        func found(_ bodies: [BodyPose] = []) throws -> BodySkin.Found? {
+            try BodySkin.find(segments: segments, pixels: pixels, masks: masks, frames: frames, bodies: bodies)
+        }
+    }
+
+    @Test func theFindersSkinIsTakenUpWhereTheFaceLeavesOff() throws {
+        var scene = try Scene()
+        scene.paint(100..<300, 260..<450, 0.6, skin: 30)              // a jacket of the skin's color, which the finder knows
+        scene.paint(230..<260, 160..<250, 1.05, skin: 80)             // a pale collar it isn't sure of
+        for y in 200..<260 { for x in 190..<198 { scene.hair.data[y * Scene.width + x] = 255 } }     // a lock of hair over the neck
+        let masks = scene.masks, body = try #require(try scene.found())
+        #expect(value(body.skin, 215, 230) == 255, "the neck")
+        #expect(value(body.skin, 200, 100) == 0, "the face has its own mask")
+        #expect(value(body.skin, 194, 230) == 0, "the hair over it")
+        #expect(value(body.skin, 200, 330) == 0 && value(body.skin, 233, 200) < 20, "the jacket and the collar")
+        #expect(value(body.skin, 700, 200) == 0, "the wall")
+        // The two add up to the whole down the jaw, and end where the collar begins.
+        let both = masks.skin.adding(body.skin)
+        for y in 100..<250 { #expect(value(both, 215, y) > 250, "\(y)") }
+        #expect(value(both, 215, 263) < 20)
+        // Without skin there is nothing, and without a finder's word on it either.
+        scene.skin.data = [UInt8](repeating: 0, count: scene.skin.data.count)
+        #expect(try scene.found() == nil)
+        #expect(try BodySkin.find(segments: PeopleSegments(planes: [:]), pixels: scene.pixels, masks: masks, frames: scene.frames, bodies: []) == nil)
+    }
+
+    /// A hand by itself may be a found face's, by where it is and by its color. A head no face was found for isn't.
+    @Test func aLooseHandCountsAHeadWithoutAFaceDoesNot() throws {
+        var scene = try Scene()
+        scene.paint(420..<480, 300..<360, 1)                                         // a hand
+        scene.paint(520..<580, 300..<360, 1, (150, 190, 205))                        // a gray mug taken for one
+        scene.paint(1330..<1390, 300..<360, 1)                                       // a hand farther off than arms reach
+        scene.paint(700..<790, 60..<170, 1); scene.paint(725..<765, 170..<260, 1)    // a head, turned away, and its neck
+        let bare = scene
+        for y in 40..<120 { for x in 690..<800 where y < 62 || x > 788 { scene.hair.data[y * Scene.width + x] = 255 } }
+        let body = try #require(try scene.found())
+        #expect(value(body.skin, 450, 330) == 255 && value(body.skin, 550, 330) == 0 && value(body.skin, 1360, 330) == 0)
+        #expect(value(body.skin, 745, 110) == 0 && value(body.skin, 745, 230) == 0)
+        // Gentler away from the face, as the forearm of the same person is.
+        #expect((175...182).contains(value(body.eased, 450, 330)) && value(body.eased, 200, 175) > 240)
+        // Its hair out of sight, the nose Vision gives a body tells it.
+        let nose = BodyPose(joints: [.nose: CGPoint(x: 745.0 / 1400, y: 110.0 / 450)]), told = try #require(try bare.found([nose]))
+        #expect(value(told.skin, 745, 110) == 0 && value(told.skin, 450, 330) == 255)
+        #expect(told.bodies.count == 1)
+    }
+
+    @Test func paintedNailsAndDeepShadeAreLeftOut() throws {
+        var scene = try Scene()
+        scene.paint(420..<520, 280..<400, 1)
+        scene.paint(440..<452, 300..<314, 1, (200, 25, 45), skin: 255)     // a painted nail
+        scene.paint(490..<520, 280..<400, 0.2)                             // the hand's side in the dark
+        let hand = try #require(try scene.found()).skin
+        #expect(value(hand, 446, 307) == 0 && value(hand, 432, 307) == 255 && value(hand, 446, 340) == 255)
+        #expect(value(hand, 508, 340) == 0)
+        // The hand of someone darker isn't in the dark, whoever stands nearest to it.
+        var pair = try Scene()
+        pair.paint(330..<390, 300..<360, 0.35)
+        #expect(value(try #require(try pair.found()).skin, 360, 330) < 128)
+        try pair.addFace(at: 900, 0.35)
+        #expect(value(try #require(try pair.found()).skin, 360, 330) == 255)
+    }
+
+    /// A finder that misses the face's own skin isn't asked about the body's.
+    @Test func aFinderThatMissesTheFaceIsNotBelieved() throws {
+        var scene = try Scene()
+        #expect(try BodySkin.seen(scene.masks, by: scene.segments) == [true])
+        scene.paint(150..<250, 30..<140, 1, skin: 60)
+        #expect(try BodySkin.seen(scene.masks, by: scene.segments) == [false])
+        #expect(try BodySkin.seen(scene.masks, by: PeopleSegments(planes: [.hair: scene.hair])) == [false])
+    }
+
+    /// Of two people the finder misses one: they get what goes by the color, and the other keeps what it says of them.
+    @Test func whoeverTheFinderMissesIsFoundByTheColor() throws {
+        var scene = try Scene()
+        try scene.addFace(at: 900, 1)
+        let whole = try #require(try scene.found())
+        // Nothing of the second is known, and the wall between them is taken for skin by its color.
+        for y in 0..<Scene.height { for x in 600..<Scene.width { scene.skin.data[y * Scene.width + x] = 0 } }
+        let person = try MaskPlane.ellipse(center: CGPoint(x: 900, y: 150), radiusX: 120, radiusY: 140, angle: 0, width: Scene.width, height: Scene.height)
+            .union(.ellipse(center: CGPoint(x: 200, y: 150), radiusX: 120, radiusY: 140, angle: 0, width: Scene.width, height: Scene.height))
+        let people = BodySkin.People(person: try person.image(width: Scene.width, height: Scene.height))
+        func found(isFace: Bool) throws -> BodySkin.Found? {
+            try BodySkin.find(segments: scene.segments, pixels: scene.pixels, masks: scene.masks, frames: scene.frames, bodies: { [] }, people: { people }) { index in
+                #expect(index == 1)
+                return isFace
+            }
+        }
+        #expect(try BodySkin.seen(scene.masks, by: scene.segments) == [true, false])
+        let both = try #require(try found(isFace: true)), one = try #require(try found(isFace: false))
+        #expect(value(both.skin, 900, 200) > 200 && value(both.eased, 900, 200) > 150, "the neck of the one it misses")
+        #expect(value(one.skin, 900, 200) == 0, "what isn't a face has no neck")
+        for (x, y) in [(200, 200), (215, 230), (200, 100), (260, 200), (420, 330)] {
+            #expect(value(both.skin, x, y) == value(whole.skin, x, y) && value(one.skin, x, y) == value(whole.skin, x, y), "\(x), \(y)")
+        }
+    }
+
+    // MARK: Its layers
 
     /// A photo with a bare body gets the two layers behind its mask; one without gets neither, nor an empty one.
     @Test func theBodysLayersComeWithItsSkinOnly() throws {

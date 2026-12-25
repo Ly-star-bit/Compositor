@@ -252,6 +252,11 @@ extension EditorSession {
         let toView = documentToView
         CameraRawMaskHandles.draw(shape, toView: toView, page: CGRect(origin: .zero, size: size).applying(toView), in: context)
     }
+    /// The head of the person the pointer is on in the Mask section, between the marks Face-Aware Liquify's chosen face has.
+    func drawPointedPerson(in context: CGContext) {
+        guard let masks = cameraRawMaskEdit, let person = masks.pointedPerson, masks.peopleToChoose.indices.contains(person) else { return }
+        CanvasView.drawCornerMarks(around: masks.peopleToChoose[person].head.applying(documentToView), in: context)
+    }
     /// Show Mask: the layer's mask in red where it lies, over the canvas's pixels, in a context whose rows run down.
     func drawCameraRawMaskOverlay(in context: CGContext) {
         guard let masks = cameraRawMaskEdit, masks.showsMask, let overlay = masks.overlay,

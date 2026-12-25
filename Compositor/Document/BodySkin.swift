@@ -2,9 +2,10 @@ import CoreGraphics
 import Foundation
 import Vision
 
-/// The body's own skin beyond the face — neck, chest, arms, hands, legs — told from clothes and hair of the same color. What
-/// has the color of a face's skin counts only where it also belongs to a body: joined to the neck under a face, or at a
-/// hand or a limb Vision finds, and as smooth as skin rather than strands or weave.
+/// The body's own skin beyond the face — ears, neck, chest, arms, hands, legs — told from clothes and hair of the same color:
+/// by `PeopleSegments`, which knows skin by how it looks. Where a system has none, what has the color of a face's skin counts
+/// only where it also belongs to a body: joined to the neck under a face, or at a hand or a limb Vision finds, and as smooth
+/// as skin rather than strands or weave.
 nonisolated enum BodySkin {
     /// What Vision finds of the people in a picture. The points are 0…1 across it and down it.
     struct People: @unchecked Sendable {
@@ -41,16 +42,23 @@ nonisolated enum BodySkin {
             let points = ((try? hand.recognizedPoints(.all)) ?? [:]).values.filter { $0.confidence > 0.3 }
             if points.count >= 6 { found.hands.append(points.map { CGPoint(x: $0.location.x, y: 1 - $0.location.y) }) }
         }
-        let size = CGSize(width: image.width, height: image.height)
-        for body in (try? BodyLiquify.detect(in: image)) ?? [] {
-            found.bodies.append(BodyPose(joints: body.joints.mapValues { CGPoint(x: $0.x / size.width, y: $0.y / size.height) }))
+        found.bodies = bodies(in: image)
+        for body in found.bodies {
             for (from, to, isArm) in [(BodyJoint.leftElbow, BodyJoint.leftWrist, true), (.rightElbow, .rightWrist, true),
                                       (.leftKnee, .leftAnkle, false), (.rightKnee, .rightAnkle, false)] {
                 guard let a = body.joints[from], let b = body.joints[to] else { continue }
-                found.limbs.append(Limb(from: CGPoint(x: a.x / size.width, y: a.y / size.height), to: CGPoint(x: b.x / size.width, y: b.y / size.height), isArm: isArm))
+                found.limbs.append(Limb(from: a, to: b, isArm: isArm))
             }
         }
         return found
+    }
+
+    /// The joints of every body in `image`, 0…1 across it and down it; none where they can't be found.
+    static func bodies(in image: CGImage) -> [BodyPose] {
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        return ((try? BodyLiquify.detect(in: image)) ?? []).map { body in
+            BodyPose(joints: body.joints.mapValues { CGPoint(x: $0.x / width, y: $0.y / height) })
+        }
     }
 
     /// `people` with the ones a look at the whole picture misses, as it does those standing small behind a large face: each of
@@ -120,6 +128,12 @@ nonisolated enum BodySkin {
         }
     }
 
+    /// How many times smaller the copy is that the pieces of skin are told apart on, for masks `side` pixels long. Small faces
+    /// have thin arms, which want a finer one.
+    private static func factor(for heads: [Head], side: Float) -> Int {
+        max(1, max(Int((side / 1920).rounded(.up)), min(Int((side / 1024).rounded(.up)), Int(heads.map(\.width).min()! / 100))))
+    }
+
     /// `pixels` averaged `factor` by `factor`.
     static func shrunk(_ pixels: [UInt8], width: Int, height: Int, by factor: Int) -> (pixels: [UInt8], width: Int, height: Int) {
         guard factor > 1 else { return (pixels, width, height) }
@@ -154,15 +168,189 @@ nonisolated enum BodySkin {
         var bodies: [BodyPose] = []
     }
 
-    /// The body's skin in `pixels` (the working pixels the faces' `masks` are in); nil when none shows.
+    /// What tells skin by its look in `image`, on a copy of `width` × `height`, the size the masks are worked out at; nil where
+    /// this system has nothing that does.
+    static func segments(in image: CGImage, width: Int, height: Int) throws -> PeopleSegments? {
+        guard width != image.width || height != image.height else { return PeopleSegments.find(in: image) }
+        let context = try BrushRaster.context(width: width, height: height, mask: false)
+        context.interpolationQuality = .high
+        BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
+        return context.makeImage().flatMap { PeopleSegments.find(in: $0) }
+    }
+
+    /// Which of the faces in `masks` `segments` see the skin of, a third of it at the least: where they miss one that was found,
+    /// as in a picture hardly lit, their word on the body under it counts for nothing.
+    static func seen(_ masks: FaceMaskSet, by segments: PeopleSegments) throws -> [Bool] {
+        guard let skin = try segments.plane(.skin, width: masks.width, height: masks.height) else { return masks.boxes.map { _ in false } }
+        return masks.boxes.map { box in
+            var all = 0, seen = 0
+            for y in FaceMasks.span(box.minY, box.maxY, limit: masks.height) { for x in FaceMasks.span(box.minX, box.maxX, limit: masks.width) where masks.skin.data[y * masks.width + x] > 200 {
+                all += 1
+                if skin.data[y * masks.width + x] > 128 { seen += 1 }
+            } }
+            return seen * 3 > all
+        }
+    }
+
+    /// The body's skin of everyone in `pixels`: as `segments` found it, or, of those whose own face these don't see, by its color,
+    /// with the `people` there. `isFace` tells whether such a one is a face, by its number, and not something that passed for one.
+    static func find(segments: PeopleSegments?, pixels: [UInt8], masks: FaceMaskSet, frames: [FaceFrame], bodies: () throws -> [BodyPose],
+                     people: () throws -> People?, isFace: (Int) -> Bool) throws -> Found? {
+        let seen = try segments.map { try Self.seen(masks, by: $0) } ?? []
+        guard let segments, seen.contains(true) else { return try people().flatMap { try find(pixels: pixels, masks: masks, frames: frames, people: $0) } }
+        let found = try find(segments: segments, pixels: pixels, masks: masks, frames: frames, bodies: bodies())
+        let missed = seen.indices.filter { !seen[$0] && $0 < frames.count && isFace($0) }
+        guard !missed.isEmpty, let people = try people() else { return found }
+        var own = masks
+        own.boxes = missed.map { masks.boxes[$0] }
+        guard var others = try find(pixels: pixels, masks: own, frames: missed.map { frames[$0] }, people: people) else { return found }
+        let places = zip(masks.boxes, frames).map { FacePlace(box: $0, frame: $1) }
+        for y in 0..<masks.height { for x in 0..<masks.width where others.skin.data[y * masks.width + x] > 0 && !missed.contains(FacePlace.owner(Float(x), Float(y), of: places)) {
+            others.skin.data[y * masks.width + x] = 0
+            others.eased.data[y * masks.width + x] = 0
+        } }
+        guard let found else { return others.skin.isEmpty ? nil : others }
+        return Found(skin: found.skin.union(others.skin), eased: found.eased.union(others.eased), bodies: found.bodies)
+    }
+
+    /// The body's skin in `pixels`, as `segments` found it; nil when none shows. They know skin from cloth of its color, and an arm
+    /// in the shade for one, but not whose it is, which is told here. A head no face was found for, turned away or cut off,
+    /// is left alone with the neck and shoulders that go on from it: nothing would keep the retouch off its eyes. A hand or
+    /// an arm by itself could be anyone's, and counts where one of the faces' own could reach and has its color.
+    static func find(segments: PeopleSegments, pixels: [UInt8], masks: FaceMaskSet, frames: [FaceFrame], bodies: [BodyPose]) throws -> Found? {
+        let width = masks.width, height = masks.height
+        let heads = heads(pixels: pixels, masks: masks, frames: frames)
+        guard !heads.isEmpty, var body = try segments.plane(.skin, width: width, height: height) else { return nil }
+        // Half sure of a place, as they are of a laptop or a pale shirt beside a hand, they are more often wrong.
+        body = body.steepened(from: 70, to: 170)
+        // What only a head has. Skin and hair are both given in part where one shows through the other, and a frame is in the
+        // skin; a beard isn't, while the stubble that counts as one goes on being skin.
+        let over = try [PeopleSegments.Part.hair, .glasses].compactMap { try segments.plane($0, width: width, height: height) }
+            .reduce(MaskPlane(width: width, height: height)) { $0.union($1) }
+        let ofHead = try segments.plane(.beard, width: width, height: height).map(over.union) ?? over
+        // The forehead's skin fades out past the face's outline: what is left of the whole there is the body's.
+        let face = masks.face.union(masks.skin)
+
+        // On a small copy: whose each place is, how far off the color round it, and the pieces that aren't joined.
+        let factor = factor(for: heads, side: Float(max(width, height)))
+        let small = shrunk(pixels, width: width, height: height, by: factor), w = small.width, h = small.height
+        let step = Float(factor), places = heads.map(\.standing)
+        var isSkin = [Bool](repeating: false, count: w * h), isFace = isSkin, isOfHead = isSkin, near = MaskPlane(width: w, height: h)
+        for y in 0..<h { for x in 0..<w {
+            let i = y * w + x, at = min(height - 1, y * factor + factor / 2) * width + min(width - 1, x * factor + factor / 2)
+            isFace[i] = face.data[at] > 128
+            isOfHead[i] = ofHead.data[at] > 100
+            isSkin[i] = body.data[at] > 128 && over.data[at] < 128
+            if body.data[at] > 0 { near.data[i] = 255 }
+        } }
+        let edge = max(4, Int(heads.map(\.width).max()! / step * 0.03))
+        near = near.grown(by: edge)
+        var nearest = [UInt8](repeating: 0, count: w * h)
+        if heads.count > 1 {
+            for y in 0..<h { for x in 0..<w where near.data[y * w + x] > 0 {
+                nearest[y * w + x] = UInt8(min(254, FacePlace.owner((Float(x) + 0.5) * step, (Float(y) + 0.5) * step, of: places)))
+            } }
+        }
+        // The skin's colors added up from the top left corner, for the average over any box of it.
+        var sums = [SIMD4<Int32>](repeating: .zero, count: (w + 1) * (h + 1)), colors = [SIMD3<Float>](repeating: .zero, count: w * h)
+        small.pixels.withUnsafeBufferPointer { buffer in
+            for y in 0..<h {
+                var row = SIMD4<Int32>.zero
+                for x in 0..<w {
+                    let i = y * w + x
+                    if isSkin[i] {
+                        let c = FaceMasks.ycc(buffer.baseAddress! + i * 4)
+                        colors[i] = SIMD3(c.y, c.cb, c.cr)
+                        row &+= SIMD4(Int32(c.y.rounded()), Int32(c.cb.rounded()), Int32(c.cr.rounded()), 1)
+                    }
+                    sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] &+ row
+                }
+            }
+        }
+
+        struct Piece { var count = 0, x = Float(0), y = Float(0), color = SIMD3<Float>.zero, edge = 0, headEdge = 0, isJoined = false, hasNose = false }
+        var label = [Int32](repeating: 0, count: w * h), pieces: [Piece] = [Piece()], queue: [Int] = []
+        for start in 0..<(w * h) where isSkin[start] && !isFace[start] && label[start] == 0 {
+            let id = Int32(pieces.count)
+            var piece = Piece(), next = 0
+            label[start] = id
+            queue.removeAll(keepingCapacity: true); queue.append(start)
+            while next < queue.count {
+                let i = queue[next], x = i % w, y = i / w; next += 1
+                piece.count += 1; piece.x += Float(x); piece.y += Float(y); piece.color += colors[i]
+                let gap = max(1, Int(heads[Int(nearest[i])].width / step * 0.03))
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let nx = x + dx, ny = y + dy
+                    guard nx >= 0, ny >= 0, nx < w, ny < h else { continue }
+                    let j = ny * w + nx
+                    if isFace[j] { piece.isJoined = true; continue }
+                    guard isSkin[j] else {
+                        piece.edge += 1
+                        if isOfHead[min(h - 1, max(0, y + dy * gap)) * w + min(w - 1, max(0, x + dx * gap))] { piece.headEdge += 1 }
+                        continue
+                    }
+                    if label[j] == 0 { label[j] = id; queue.append(j) }
+                }
+            }
+            piece.x /= Float(piece.count); piece.y /= Float(piece.count); piece.color /= Float(piece.count)
+            pieces.append(piece)
+        }
+        for nose in bodies.compactMap({ $0.joints[.nose] }) {
+            let x = Int(nose.x * CGFloat(w)), y = Int(nose.y * CGFloat(h))
+            if x >= 0, y >= 0, x < w, y < h { pieces[Int(label[y * w + x])].hasNose = true }
+        }
+        /// Whether a piece is a found person's, or may be.
+        func counts(_ piece: Piece) -> Bool {
+            if piece.isJoined { return true }
+            let x = (piece.x + 0.5) * step, y = (piece.y + 0.5) * step, own = places[FacePlace.owner(x, y, of: places)].place(x, y)
+            // An ear past the hair, or a chest under a beard or a scarf.
+            if abs(own.across) < 0.95, own.up < 1.3, own.up > -3 { return true }
+            if piece.hasNose || piece.headEdge * 6 > piece.edge { return false }
+            return zip(heads, places).contains { head, place in
+                let at = place.place(x, y), size = head.width / step
+                return hypot(at.across, at.up) < 11 && Float(piece.count) > size * size * 0.02
+                    && hypot(piece.color.y - head.tone.cb, piece.color.z - head.tone.cr) < 16
+            }
+        }
+        let isCounted = [false] + pieces.dropFirst().map(counts)
+        // Kept: the pieces that count, with their soft edges, but for what is far off the color of the skin round it, as a painted
+        // nail, a ring or a tattoo is, or far darker than that skin or than any face. The color of a deep shade is hardly its own:
+        // evened with the lit skin beside it, the shade would glow red and the skin turn gray.
+        let dimmest = heads.map(\.tone.y).min()!
+        var kept = MaskPlane(width: w, height: h), off = kept
+        for y in 0..<h { for x in 0..<w {
+            let i = y * w + x
+            if isFace[i] || isCounted[Int(label[i])] { kept.data[i] = 255 }
+            guard isCounted[Int(label[i])] else { continue }
+            let reach = max(2, Int(heads[Int(nearest[i])].width / step * 0.25))
+            let x0 = max(0, x - reach), x1 = min(w, x + reach + 1), y0 = max(0, y - reach) * (w + 1), y1 = min(h, y + reach + 1) * (w + 1)
+            let sum = SIMD4<Float>(sums[y1 + x1] &- sums[y0 + x1] &- sums[y1 + x0] &+ sums[y0 + x0]), round = sum / sum.w, own = colors[i], light = max(round.x, dimmest)
+            off.data[i] = UInt8(255 * max(FaceMasks.smooth(hypot(own.y - round.y, own.z - round.z), 18, 30), 1 - FaceMasks.smooth(own.x, light * 0.3, light * 0.5)))
+        } }
+        kept = kept.grown(by: edge).subtracting(off.grown(by: 1))
+        for i in kept.data.indices where label[i] > 0 && !isCounted[Int(label[i])] { kept.data[i] = 0 }
+        for i in body.data.indices { body.data[i] = min(body.data[i], 255 - over.data[i]) }
+        body = body.multiplied(by: try FaceMasks.plane(of: kept.image(width: w, height: h), width: width, height: height))
+
+        var ease = MaskPlane(width: width, height: height)
+        for y in 0..<height {
+            let row = min(h - 1, y / factor) * w
+            for x in 0..<width where near.data[row + min(w - 1, x / factor)] > 0 {
+                let head = heads[Int(nearest[row + min(w - 1, x / factor)])]
+                ease.data[y * width + x] = UInt8(255 * (1 - 0.3 * FaceMasks.smooth(head.distance(Float(x), Float(y)), 0.8, 2)))
+            }
+        }
+        body = softened(body, heads: heads, nearest: nearest, width: w, height: h, factor: factor).subtracting(face)
+        return body.isEmpty ? nil : Found(skin: body, eased: body.multiplied(by: ease), bodies: bodies)
+    }
+
+    /// The body's skin in `pixels` (the working pixels the faces' `masks` are in), by its color and its place on a body; nil when none shows.
     static func find(pixels: [UInt8], masks: FaceMaskSet, frames: [FaceFrame], people: People) throws -> Found? {
         let width = masks.width, height = masks.height
         let heads = heads(pixels: pixels, masks: masks, frames: frames)
         guard !heads.isEmpty else { return nil }
         // Found on a small copy, where a pixel is the skin's color and not its grain, then drawn at the masks' size.
-        // Small faces have thin arms, which want a finer one.
-        let smallest = heads.map(\.width).min()!, side = Float(max(width, height))
-        let factor = max(1, max(Int((side / 1920).rounded(.up)), min(Int((side / 1024).rounded(.up)), Int(smallest / 100))))
+        let smallest = heads.map(\.width).min()!, factor = factor(for: heads, side: Float(max(width, height)))
         let small = shrunk(pixels, width: width, height: height, by: factor), w = small.width, h = small.height
         let person = try FaceMasks.plane(of: people.person, width: w, height: h), face = try FaceMasks.plane(of: masks.face.image(width: width, height: height), width: w, height: h)
         // By each head's own size: what is a strand beside a child's face is the hair on a father's arm.
@@ -339,18 +527,25 @@ nonisolated enum BodySkin {
                 }
             }
         }
-        // A soft edge of each person's own size: the large ones' and the smaller ones'.
-        let large = heads.map(\.width).max()! * Float(FaceSizes.alike), least = heads.map(\.width).filter { $0 >= large }.min()!
-        let fine = body.blurred(sigma: max(0.8, Double(smallest) * 0.006))
-        if smallest < large {
-            body = body.blurred(sigma: max(0.8, Double(least) * 0.006))
-            for y in 0..<height {
-                let row = min(h - 1, y / factor) * w
-                for x in 0..<width where heads[Int(nearest[row + min(w - 1, x / factor)])].width < large { body.data[y * width + x] = fine.data[y * width + x] }
-            }
-        } else { body = fine }
-        body = body.subtracting(masks.face)
+        body = softened(body, heads: heads, nearest: nearest, width: w, height: h, factor: factor).subtracting(masks.face)
         return body.isEmpty ? nil : Found(skin: body, eased: body.multiplied(by: ease), bodies: people.bodies)
+    }
+
+    /// `body` with a soft edge of each person's own size: the large ones' and the smaller ones'. `nearest` has the head each place
+    /// goes by on a copy `width` × `height`, `factor` times smaller.
+    private static func softened(_ body: MaskPlane, heads: [Head], nearest: [UInt8], width: Int, height: Int, factor: Int) -> MaskPlane {
+        let smallest = heads.map(\.width).min()!, large = heads.map(\.width).max()! * Float(FaceSizes.alike)
+        let least = heads.map(\.width).filter { $0 >= large }.min()!
+        let fine = body.blurred(sigma: max(0.8, Double(smallest) * 0.006))
+        guard smallest < large else { return fine }
+        var result = body.blurred(sigma: max(0.8, Double(least) * 0.006))
+        for y in 0..<body.height {
+            let row = min(height - 1, y / factor) * width
+            for x in 0..<body.width where heads[Int(nearest[row + min(width - 1, x / factor)])].width < large {
+                result.data[y * body.width + x] = fine.data[y * body.width + x]
+            }
+        }
+        return result
     }
 
     /// The faces with their own skin's tone; one whose skin can't be read is left out.
@@ -385,5 +580,15 @@ nonisolated enum BodySkin {
         near.eyeDistance = frame.eyeDistance / CGFloat(factor)
         let plane = FaceMasks.strandTexture(pixels: copy.pixels, frame: near, width: copy.width, height: copy.height, reach: (7, 10))
         return try FaceMasks.plane(of: plane.image(width: plane.width, height: plane.height), width: size.width, height: size.height)
+    }
+}
+
+private extension MaskPlane {
+    /// The mask with nothing where it is under `low`, whole over `high`, and softly from one to the other between them.
+    nonisolated func steepened(from low: Float, to high: Float) -> MaskPlane {
+        let table = (0..<256).map { UInt8(255 * FaceMasks.smooth(Float($0), low, high)) }
+        var result = self
+        for i in result.data.indices { result.data[i] = table[Int(result.data[i])] }
+        return result
     }
 }

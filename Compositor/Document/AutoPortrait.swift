@@ -59,7 +59,7 @@ nonisolated struct AutoPortraitOptions: Equatable, Sendable {
     /// warmer (+) or cooler (−), each −100…100.
     var skinTone = false
     var skinFair = 30.0, skinWarmth = 0.0
-    /// The skin beyond the face — neck, chest, arms, hands — smoothed and its color evened, more gently than the face's.
+    /// The skin beyond the face — ears, neck, chest, arms, hands — smoothed and its color evened, more gently than the face's.
     var bodySmoothing = true
     var bodyTone = true
 
@@ -640,13 +640,19 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
 
     /// `known`: the faces, for a picture whose faces needn't be looked for.
     static func make(image: CGImage, deep: CGImage?, options: AutoPortraitOptions, known: [FaceLandmarks]? = nil) throws -> AutoPortraitBuild? {
-        // What doesn't wait on something else is worked out beside it: the people while the faces' masks are made, then the
-        // copies of the photo beside the body's skin.
-        let people = Later { options.bodySmoothing || options.bodyTone || options.skinTone ? BodySkin.people(in: image) : nil }
-        let (first, more) = try known.map { faces in (faces, Later { [] }) } ?? FaceDetection.everyone(in: image)
-        guard !first.isEmpty else { return nil }
         // The photo at the masks' size, for what is measured or averaged there.
         let size = FaceMasks.workingSize(image, side: 2560)
+        // What doesn't wait on something else is worked out beside it: the people while the faces' masks are made, then the
+        // copies of the photo beside the body's skin.
+        let wantsBody = options.bodySmoothing || options.bodyTone || options.skinTone
+        let bodies = Later { wantsBody ? BodySkin.bodies(in: image) : [] }
+        let seen = Later { () -> (skin: PeopleSegments?, people: BodySkin.People?) in
+            guard wantsBody else { return (nil, nil) }
+            let segments = try BodySkin.segments(in: image, width: size.width, height: size.height)
+            return (segments, segments == nil ? BodySkin.people(in: image) : nil)
+        }
+        let (first, more) = try known.map { faces in (faces, Later { [] }) } ?? FaceDetection.everyone(in: image)
+        guard !first.isEmpty else { return nil }
         let workPixels = try FaceMasks.workingPixels(image, width: size.width, height: size.height)
         func masksFor(_ faces: [FaceLandmarks], others: FaceMaskSet? = nil) throws -> FaceMaskSet? {
             try FaceMasks.masks(for: faces.map { $0.scaled(by: size.factor) }, over: workPixels, width: size.width, height: size.height,
@@ -658,10 +664,10 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         let faceWidth = faces.map(\.bounds.width).max() ?? CGFloat(image.width) / 4
         var build = AutoPortraitBuild(masks: masks, smooth: nil, spot: nil, tone: nil, faceWidth: faceWidth)
         let scale = Double(masks.width) / Double(max(1, image.width))
-        let framed = faces.compactMap { face in FaceFrame(face.scaled(by: size.factor)).map { (box: face.bounds, frame: $0) } }
+        let framed = faces.compactMap { face in FaceFrame(face.scaled(by: size.factor)).map { (face: face, frame: $0) } }
         let frames = framed.map(\.frame)
         // Each face is worked on at its own size, and what is under it with it.
-        let places = framed.map { FacePlace(box: $0.box, frame: $0.frame) }
+        let places = framed.map { FacePlace(box: $0.face.bounds, frame: $0.frame) }
         let faceSizes = FaceSizes(places, width: image.width, height: image.height, shown: masks.face.union(masks.skin)), hasSizes = !faceSizes.own.isEmpty
         /// The largest face and those near it keep the least radii they always had; a smaller one's go lower, or they would be too much for it.
         @Sendable func isLarge(_ width: CGFloat) -> Bool { width >= faceWidth * FaceSizes.alike }
@@ -669,8 +675,14 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
             try FaceMasks.skinColorField(pixels: workPixels, skin: skin, sizes: sizes, scale: scale, sigma: sigma, width: masks.width, height: masks.height)
         }
         let body = Later { () -> (BodySkin.Found, CGImage?)? in
-            guard let people = try BodySkin.completed(people.value(), in: image, faces: places),
-                  let found = try BodySkin.find(pixels: workPixels, masks: masks, frames: frames, people: people) else { return nil }
+            guard wantsBody else { return nil }
+            let (segments, people) = try seen.value()
+            let found = try BodySkin.find(segments: segments?.nearer(to: faces.map(\.bounds), in: image, find: { PeopleSegments.find(in: $0) }),
+                                          pixels: workPixels, masks: masks, frames: frames, bodies: bodies.value,
+                                          people: { try BodySkin.completed(people ?? BodySkin.people(in: image), in: image, faces: places) }) { index in
+                FaceSegments.find(in: image, faces: [framed[index].face.bounds])[0].flatMap { FaceFeatures($0, factor: 1) }?.agrees(with: framed[index].face) == true
+            }
+            guard let found else { return nil }
             // Averaged more broadly than the face's color, and over its skin too: the neck's goes over into the face's at the jaw.
             return (found, options.bodyTone ? try field(masks.skin.union(found.skin), FaceSizes(places, width: image.width, height: image.height, shown: found.skin)) {
                 max(2, $0 / 8)
