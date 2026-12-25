@@ -456,7 +456,7 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         guard !isMakingLooks, let brightness = edit.previewBrightness else { return }
         isMakingLooks = true
         let known = settings.map { one in looks.last { $0.settings == one } }
-        let source = edit.previewSource, size = CGSize(width: source.width, height: source.height), isLarge = source.width * source.height > largeAbove
+        let place = edit.previewMapping, source = edit.previewSource, size = CGSize(width: source.width, height: source.height), isLarge = source.width * source.height > largeAbove
         let factor = min(1, sqrt(Double(max(largeAbove, 10_000)) * 0.4 / Double(source.width * source.height)))
         let ready = reduced?.source == ObjectIdentifier(source) ? reduced?.image : nil
         Task { [weak self] in
@@ -470,7 +470,8 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
                     var one = one
                     one.grainAmount = 0
                     one.detail = CameraRawDetailSettings()
-                    return try? one.apply(source, scale: Double(source.width) / size.width, brightness: brightness, usesGPU: false, sixteenBit: false)
+                    return try? one.apply(source, scale: Double(source.width) / size.width, brightness: brightness, usesGPU: false, sixteenBit: false,
+                                          place: CGAffineTransform(scaleX: size.width / CGFloat(source.width), y: size.height / CGFloat(source.height)).concatenating(place))
                 }, source)
             }.value
             guard let self else { return }
@@ -581,6 +582,8 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         defer { if usesGPU { MetalCameraRawLookup.shared?.discardBuffers() } }
         // At 8 bits the brightness is the one the filter measures; at more, it measures those pixels itself.
         guard var image = try? settings.apply(input.image, seed: key.seed, brightness: sixteenBit ? nil : brightness, usesGPU: usesGPU, sixteenBit: sixteenBit,
+                                               place: CGAffineTransform(a: input.frame.width / CGFloat(input.image.width), b: 0, c: 0,
+                                                                        d: input.frame.height / CGFloat(input.image.height), tx: input.frame.minX, ty: input.frame.minY),
                                                lensCache: straight?.lens)
         else { return nil }
         if key.depth == .sixteen, !key.isRecolored, let shown = try? DeepLayer.dithered(image) { image = shown }
@@ -707,7 +710,11 @@ extension CameraRawSettings {
 nonisolated private extension CameraRawSettings {
     /// The sliders that read a pixel's neighbors or its place, but for the ones finer than a reduced picture shows.
     var reach: [Double] {
-        [shadows, texture, clarity, dehaze, glow, glowRange, glowSpread, glowWarmth, Double(CameraRawGlowStyle.allCases.firstIndex(of: glowStyle) ?? 0),
+        var people: [Double] = []
+        if let tone = skinTone, let group = tone.group {
+            for person in group.people { people += [tone.uniformity(of: person), person.color?.red ?? 0, person.color?.green ?? 0, person.color?.blue ?? 0] }
+        }
+        return people + [shadows, texture, clarity, dehaze, glow, glowRange, glowSpread, glowWarmth, Double(CameraRawGlowStyle.allCases.firstIndex(of: glowStyle) ?? 0),
          vignetteAmount, vignetteMidpoint, vignetteRoundness, vignetteFeather, vignetteHighlights,
          Double(CameraRawVignetteStyle.allCases.firstIndex(of: vignetteStyle) ?? 0)]
     }

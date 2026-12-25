@@ -19,9 +19,10 @@ nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write when they need it: 25 brought Color Lookup layers and Bloom / Glow's threshold,
     /// 26 Liquify layers, 28 Camera Raw layers and curves whose ends are moved in (27 is the GIF branch's own), 29
     /// vertical text, 30 Bloom / Glow's Light Sources style, 31 Camera Raw masks of a part of people and point colors'
-    /// Uniformity, 32 those masks of beards, glasses and clothes and ones kept to one person, and 33 Camera Raw's Skin Tone. A project is saved at the earliest version that has what it holds (24 when none of those), which builds
-    /// from before the later ones open.
-    static let current = 33
+    /// Uniformity, 32 those masks of beards, glasses and clothes and ones kept to one person, 33 Camera Raw's Skin Tone, and
+    /// 34 the same for several people in one layer. A project is saved at the earliest version that has what it holds (24 when
+    /// none of those), which builds from before the later ones open.
+    static let current = 34
     static let beforeVersion25 = 24
     static let beforeVersion26 = 25
     static let beforeVersion28 = 26
@@ -30,6 +31,7 @@ nonisolated struct ProjectManifest: Codable, Sendable {
     static let beforeVersion31 = 30
     static let beforeVersion32 = 31
     static let beforeVersion33 = 32
+    static let beforeVersion34 = 33
     /// Every version `load` accepts: each one a release has written (1 through `current`), 27 from the GIF branch's own
     /// builds among them. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -242,8 +244,10 @@ actor ProjectStore {
         let needsVersion31 = manifest.layers.contains { $0.adjustment?.needsVersion31 == true }
         let needsVersion32 = manifest.layers.contains { $0.adjustment?.needsVersion32 == true }
         let needsVersion33 = manifest.layers.contains { $0.adjustment?.needsVersion33 == true }
-        if manifest.version == ProjectManifest.current, !needsVersion33 {
-            manifest.version = needsVersion32 ? ProjectManifest.beforeVersion33
+        let needsVersion34 = manifest.layers.contains { $0.adjustment?.needsVersion34 == true }
+        if manifest.version == ProjectManifest.current, !needsVersion34 {
+            manifest.version = needsVersion33 ? ProjectManifest.beforeVersion34
+                : needsVersion32 ? ProjectManifest.beforeVersion33
                 : needsVersion31 ? ProjectManifest.beforeVersion32
                 : needsVersion30 ? ProjectManifest.beforeVersion31
                 : needsVersion29 ? ProjectManifest.beforeVersion30
@@ -705,6 +709,8 @@ actor ProjectStore {
                 guard manifest.version >= 32 || !adjustment.needsVersion32 else { throw ProjectError.invalid }
                 // Skin Tone came with version 33.
                 guard manifest.version >= 33 || !adjustment.needsVersion33 else { throw ProjectError.invalid }
+                // Several people's, with version 34.
+                guard manifest.version >= 34 || !adjustment.needsVersion34 else { throw ProjectError.invalid }
             }
             // Layer masks arrived in version 4, folder masks in version 6.
             guard layer.maskFile == nil || (manifest.version >= (layer.isGroup == true ? 6 : 4)

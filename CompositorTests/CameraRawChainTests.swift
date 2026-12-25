@@ -26,6 +26,19 @@ nonisolated struct CameraRawChainTests {
         var settings: Settings { var s = Settings(); set(&s); return s }
     }
 
+    /// Five people in slanting stripes on the usual picture: one with an amount of their own, one left out, one with no color to go by.
+    static let people: SkinToneGroup? = {
+        let colors: [AdjustmentColor?] = [AdjustmentColor(red: 0.8, green: 0.58, blue: 0.48), AdjustmentColor(red: 0.55, green: 0.36, blue: 0.27),
+                                          AdjustmentColor(red: 0.9, green: 0.75, blue: 0.7), AdjustmentColor(red: 0.4, green: 0.25, blue: 0.3), nil]
+        var people: [SkinToneGroup.Person] = [], owners: [UInt8] = []
+        for (index, color) in colors.enumerated() {
+            people.append(SkinToneGroup.Person(point: CGPoint(x: 9 * index + 4, y: 0), color: color, uniformity: index == 1 ? 100 : nil, isLeftOut: index == 2))
+        }
+        for y in 0..<61 { for x in 0..<97 { owners.append(UInt8((x + y / 2) / 9 % 5)) } }
+        guard let map = try? PeopleMap(width: 97, height: 61, owners: owners) else { return nil }
+        return SkinToneGroup(people: people, map: map, place: CGAffineTransform(scaleX: 603 / 97, y: 401 / 61))
+    }()
+
     /// Two stages may be further off at single pixels of other pictures, which nobody sees: Defringe where a hue lies right on a range's
     /// end (the C code tells by a double's last digit), and Luminance Noise Reduction at a pixel unlike everything around it.
     static let stages: [Case] = {
@@ -65,6 +78,10 @@ nonisolated struct CameraRawChainTests {
                 $0.skinTone = CameraRawSkinTone(color: AdjustmentColor(red: 0.8, green: 0.58, blue: 0.48), uniformity: 60)
                 $0.temperature = 25; $0.curve.lights = 10
                 $0.mixer.points = (0..<8).map { CameraRawPointColor(hue: Double($0) * 45, saturation: 0.4, luminance: 0.5, saturationShift: $0 == 7 ? 60 : 5, reachesPick: true) }
+            },
+            Case("Skin Tone for several people", "people_gather in adjust_camera_raw_curve_color", "cr_color's evened") {
+                $0.skinTone = CameraRawSkinTone(color: AdjustmentColor(red: 0.8, green: 0.58, blue: 0.48), uniformity: 90, group: people)
+                $0.temperature = 10
             },
             Case("Uniformity for a gray", "point_gather in adjust_camera_raw_curve_color", "cr_color's gathered") {
                 // Of several lightnesses, as a float's last digit told the shader that some of these grays have a color.
@@ -328,6 +345,23 @@ nonisolated struct CameraRawChainTests {
                 _ = try used.picture(before, part: part)
                 #expect(try used.levels(s, part: part) == Photo(image).levels(s, part: part), "\(name), the part \(part != nil)")
             }
+        }
+    }
+
+    /// Whose skin is where goes by the document, wherever the picture lies in it, also turned and at another size.
+    @Test(arguments: [false, true]) func peopleAreFoundWhereThePictureLies(deep: Bool) async throws {
+        let photo = try Photo(deep: deep), group = try #require(Self.people)
+        #expect(group.people.count == 5)
+        var settings = Settings(), seen: [[Float]] = []
+        settings.skinTone = CameraRawSkinTone(color: AdjustmentColor(red: 0.8, green: 0.58, blue: 0.48), uniformity: 100, group: group)
+        for place in [CGAffineTransform.identity, CGAffineTransform(translationX: 40, y: -25), CGAffineTransform(scaleX: 0.31, y: 0.31),
+                      CGAffineTransform(translationX: 500, y: 90).rotated(by: 2.1).scaledBy(x: -1.4, y: 0.8), CGAffineTransform(translationX: -9000, y: 9000)] {
+            let made = try Self.levels(try photo.chain.picture(settings, of: photo.source, brightness: photo.known, scale: 1, seed: 7, place: place).image)
+            let wanted = try Self.levels(try settings.apply(photo.image, seed: 7, brightness: photo.known, sixteenBit: deep, place: place))
+            let off = Self.difference(made, wanted, width: photo.image.width)
+            #expect(off.largest <= (deep ? 0.25 : 1), "\(place): \(off)")
+            #expect(!seen.contains(wanted), "\(place)")
+            seen.append(wanted)
         }
     }
 

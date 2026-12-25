@@ -118,7 +118,7 @@ nonisolated final class LiveMaskRenderer {
                                                   height: target.height * region.height / bounds.height)
         let worked: CGImage?
         if isCameraRaw {
-            worked = try? graded(id, settings, original, in: target, coverage: coverage, isWhole: isWhole)
+            worked = try? graded(id, settings, original, in: target, showing: shown, coverage: coverage, isWhole: isWhole)
         } else {
             worked = try? inProgress(id, original, shown) ?? (deep ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument,
                                                             origin: origin)
@@ -171,10 +171,10 @@ nonisolated final class LiveMaskRenderer {
         BrushRaster.draw(image, in: target, mask: false, context: context)
         context.restoreGState()
     }
-    /// Camera Raw's result on `original`, which shows `target`: worked out here, or drawn from the picture `made` already.
+    /// Camera Raw's result on `original`, which shows `target`, `region` of the document: worked out here, or drawn from the picture `made` already.
     /// In a clipping stack it works on what the base covers, as the filter works on a layer, and comes back opaque; where
     /// it took coverage away (a lens profile's edges) what was there shows.
-    private func graded(_ id: UUID, _ settings: LayerAdjustment, _ original: CGImage, in target: CGRect, coverage: Coverage?,
+    private func graded(_ id: UUID, _ settings: LayerAdjustment, _ original: CGImage, in target: CGRect, showing region: CGRect, coverage: Coverage?,
                         isWhole: Bool) throws -> CGImage {
         let deep = original.bitsPerComponent == 16
         var result: CGImage
@@ -190,7 +190,8 @@ nonisolated final class LiveMaskRenderer {
             let input = try coverage.map { try $0.restored(to: original) } ?? original
             // Part of the picture can't say how bright the whole is, nor where its edges are: only what each color becomes.
             let settings = isWhole && gradesWhole ? settings : settings.onPartOfAPicture
-            result = try deep ? settings.applySixteenBit(input, scale: adjustmentScale) : settings.apply(input, scale: adjustmentScale)
+            result = try deep ? settings.applySixteenBit(input, region: region, scale: adjustmentScale)
+                : settings.apply(input, region: region, scale: adjustmentScale)
         }
         guard coverage != nil else { return result }
         let context = try surface(original.width, original.height)

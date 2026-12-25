@@ -1539,7 +1539,7 @@ final class CanvasView: NSView {
         // Whether something in progress shows under the layer, which no picture is made of.
         var isChanging = (isDrafting && draft == .bottom) || document.layers.contains { $0.isGroup && liveMaskEdit(for: $0.id) != nil }
         for layer in layers {
-            if let adjustment = layer.adjustment, adjustment.kind == .cameraRaw {
+            if layer.adjustment?.kind == .cameraRaw, let adjustment = session.displayedAdjustment(for: layer) {
                 drawn.insert(layer.id)
                 let under = isChanging ? nil : session.snapshot(under: layer.id, onCanvas: true, without: raws.without)
                 shown[layer.id] = raws.shown(layer, adjustment, over: under, session: session)

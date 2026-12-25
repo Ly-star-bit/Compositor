@@ -110,7 +110,9 @@ tool("set_adjustment", "Update fields on a native adjustment layer. Read the exi
      + "out keep their values, and an array replaces the one there. A Camera Raw layer takes cameraRawSettings: exposure is "
      + "-5 to 5 stops, most other sliders -100 to 100 (glow, grain, noise reduction and vignette shape 0 to 100, sharpenAmount 0 to 150), "
      + "mixer.hue, .saturation and .luminance 8 values each from reds to magentas, curve points 0 to 1 on both axes; "
-     + "its geometry can't be used on a layer, and cameraRawMask, what its mask was made from, can only be read.",
+     + "its geometry can't be used on a layer, and cameraRawMask, what its mask was made from, can only be read. "
+     + "skinTone evens the skin; with a group each of its people has a color, isLeftOut and, where it isn't everyone's, a uniformity (0 to 100) "
+     + "of their own: send all the people back in the same order to change one.",
      ["layer_id": uuid, "settings": ["type": "object"]])
 tool("add_mask", "Add a layer mask using the current selection, or fill it to reveal or hide the whole layer.", [:],
      ["reveal": boolean])

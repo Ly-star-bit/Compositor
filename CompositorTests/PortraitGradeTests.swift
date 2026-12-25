@@ -97,7 +97,7 @@ import Testing
         #expect(layers.last?.adjustment?.kind == .cameraRaw && layers.last?.parentID == nil && layers.last?.maskSourceID == nil && layers.last?.mask == nil)
         #expect(session.history.undoCount == steps + 1)
         let shown = try Placement.bytes(try await Placement.exported(session))
-        let wanted = try Placement.bytes(try Self.raw.applyAsLayer(retouched, scale: 1, seed: 0, sixteenBit: false))
+        let wanted = try Placement.bytes(try Self.raw.applyAsLayer(retouched, scale: 1, seed: 0, sixteenBit: false, place: .identity))
         let ungraded = try Placement.bytes(retouched)
         #expect(zip(shown, wanted).allSatisfy { abs(Int($0) - Int($1)) <= 1 } && shown != ungraded)
         // Again, and with other settings: one grade, where it was.
@@ -186,7 +186,7 @@ import Testing
         #expect(await session.applyPortraitRecipe(Self.recipe(GradeRecipe(settings: Self.raw))))
         let shown = try await ImageExporter.shared.render(try #require(session.projectSnapshot()), sixteenBit: true).image
         #expect(shown.bitsPerComponent == 16)
-        let wanted = try Self.raw.applyAsLayer(try DeepLayer.image(image), scale: 1, seed: 0, sixteenBit: true)
+        let wanted = try Self.raw.applyAsLayer(try DeepLayer.image(image), scale: 1, seed: 0, sixteenBit: true, place: .identity)
         let a = try DeepLayer.canonical(shown), b = try DeepLayer.canonical(wanted)
         let one = try #require(a.data).assumingMemoryBound(to: UInt16.self), two = try #require(b.data).assumingMemoryBound(to: UInt16.self)
         var most = 0

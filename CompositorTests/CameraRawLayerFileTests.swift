@@ -68,7 +68,7 @@ import Testing
             _ = kept.sized(by: 3).asLayer
         }
         for sixteenBit in [false, true] {
-            for _ in 0..<12 { _ = try wild.settings().applyAsLayer(picture, scale: 1, seed: 1, sixteenBit: sixteenBit) }
+            for _ in 0..<12 { _ = try wild.settings().applyAsLayer(picture, scale: 1, seed: 1, sixteenBit: sixteenBit, place: .identity) }
             _ = try wild.settings().perPixelCube(brightness: CameraRawTables.Brightness())
         }
     }

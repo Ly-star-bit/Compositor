@@ -248,7 +248,9 @@ extension EditorSession {
             return true
         }
         live.made = made
-        live.adjustment = { id in records[id].flatMap { $0.adjustment?.placed(by: self.displayedTransform(for: $0)) } }
+        live.adjustment = { id in
+            records[id].flatMap { $0.adjustment?.kind == .cameraRaw ? self.displayedAdjustment(for: $0) : $0.adjustment?.placed(by: self.displayedTransform(for: $0)) }
+        }
         live.adjustmentOpacity = { records[$0]?.effectiveOpacity(in: records) ?? 1 }
         live.adjustmentClip = { id, ctx in
             if let layer = records[id], let mask = self.displayedAdjustmentMask(for: layer, distorted: false), let placed = mask.placement {

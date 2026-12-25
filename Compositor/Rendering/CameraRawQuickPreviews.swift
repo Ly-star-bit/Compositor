@@ -93,7 +93,7 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
                     if kept.image !== job.image { run.read(kept.image) }
                     if case .part(let region) = size { part = region }
                     return try chain.picture(run.settings.cameraRaw, of: kept.source, brightness: brightness, scale: Double(run.scale), seed: run.seed,
-                                             part: part, keepsNoiseLevel: isHeld)
+                                             part: part, place: run.mapping, keepsNoiseLevel: isHeld)
                 }
                 let made = try picture(size)
                 guard case .part(let region) = size else {

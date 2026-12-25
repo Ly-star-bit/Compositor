@@ -551,9 +551,10 @@ void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t 
                                    const float *toneLut, const float *redLut, const float *greenLut, const float *blueLut,
                                    double refineSaturation, const float *mixer, int pointCount, const float *points,
                                    const float *grade, double blending, double balance, int visualize,
-                                   const float *before, const float *mixerTable, const float *gradeTable, int grid) {
+                                   const float *before, const float *mixerTable, const float *gradeTable, int grid,
+                                   const uint8_t *owners, int mapWidth, int mapHeight, const double *toCells, int peopleCount, const float *people) {
     // Without a point color, or a slider of the formulas' own (the tables do their work now), nothing comes after the tables.
-    int formulas = pointCount > 0;
+    int formulas = pointCount > 0 || peopleCount > 0;
     for (int i = 0; i < 24; ++i) if (mixer[i] != 0) formulas = 1;
     for (int wheel = 0; wheel < 4; ++wheel) if (grade[wheel * 3 + 1] > 0 || grade[wheel * 3 + 2] != 0) formulas = 1;
     in_bands(height, ^(size_t first, size_t last) { for (size_t y = first; y < last; ++y) {
@@ -606,6 +607,7 @@ void CR_NAME(adjust_camera_raw_curve_color)(uint8_t *rgba, size_t width, size_t 
             // How far the point color being looked at reaches this color: with the parts of it in use, or its shifts' reach
             // before any is.
             double seen = 0;
+            if (peopleCount > 0) people_gather(&h, &s, &l, x + 0.5, y + 0.5, owners, mapWidth, mapHeight, toCells, peopleCount, people);
             for (int i = 0; i < pointCount; ++i) {
                 const float *point = points + i * POINT_NUMBERS;
                 // A hue the points before it moved past red starts over, but for one from an older file, which took it for far away.

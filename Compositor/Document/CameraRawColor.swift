@@ -194,14 +194,19 @@ nonisolated struct CameraRawMixerSettings: Codable, Equatable, Sendable {
     var points: [CameraRawPointColor] = []
     /// Skin Tone as a point color ahead of those (`CameraRawSettings.withSkinTone`), only while a picture is made: never kept.
     var skin: CameraRawPointColor?
+    /// The same for several people, ahead of those too.
+    var skins: DrawnSkinTones?
     /// Those there are to draw, in their order.
     var drawnPoints: [CameraRawPointColor] { (skin.map { [$0] } ?? []) + points }
+    /// Whether there is any color to draw that isn't a color's own, which no table holds.
+    var drawsPoints: Bool { !points.isEmpty || skin != nil || skins != nil }
 
     private enum CodingKeys: String, CodingKey { case hue, saturation, luminance, points }
 
     var adjusts: Bool {
         hue.contains { $0 != 0 } || saturation.contains { $0 != 0 } || luminance.contains { $0 != 0 }
             || drawnPoints.contains { $0.hueShift != 0 || $0.saturationShift != 0 || $0.luminanceShift != 0 || $0.uniformity != 0 }
+            || skins != nil
     }
 
     /// How much each family shares a hue, in degrees. Neighbors overlap.
@@ -218,8 +223,9 @@ nonisolated struct CameraRawMixerSettings: Codable, Equatable, Sendable {
     }
 
     /// `CameraRawPointColor.numbers` to a point, as the C kernels and the shader read them.
-    var pointFloats: [Float] {
-        drawnPoints.flatMap { point in
+    var pointFloats: [Float] { Self.floats(of: drawnPoints) }
+    static func floats(of points: [CameraRawPointColor]) -> [Float] {
+        points.flatMap { point in
             let color = point.color
             return [point.hue / 360, point.saturation, point.luminance,
                     point.hueShift / 100, point.saturationShift / 100, point.luminanceShift / 100,
@@ -410,7 +416,9 @@ nonisolated extension CameraRawSettings {
         // point colors alone.
         let mixerFloats = [Float](repeating: 0, count: 24)
         let mixerTable = CameraRawTables.compose(CameraRawTables.mixerStages(for: mixer))
-        let pointFloats = mixer.pointFloats
+        let pointFloats = mixer.pointFloats, skins = mixer.skins
+        let owners = skins?.map.owners ?? [], tones = CameraRawMixerSettings.floats(of: skins?.points ?? [])
+        let toCells = skins.map { [$0.toCells.a, $0.toCells.b, $0.toCells.c, $0.toCells.d, $0.toCells.tx, $0.toCells.ty].map(Double.init) } ?? []
         // The panel counts the points without Skin Tone.
         let visualized = Int32(visualize < 0 || mixer.skin == nil ? visualize : visualize + 1)
         // Color Grading comes whole from Photoshop's measured tables; the formula's wheels are left at zero.
@@ -429,7 +437,9 @@ nonisolated extension CameraRawSettings {
                                                                   curve.refineSaturation / 100, mixerP.baseAddress,
                                                                   Int32(mixer.drawnPoints.count), pointP.baseAddress,
                                                                   gradeP.baseAddress, grading.blending / 100, grading.balance / 100, visualized,
-                                                                  composed, mixerTable, gradeTable, Int32(CameraRawTables.grid))
+                                                                  composed, mixerTable, gradeTable, Int32(CameraRawTables.grid),
+                                                                  owners, Int32(skins?.map.width ?? 0), Int32(skins?.map.height ?? 0), toCells,
+                                                                  Int32(skins?.points.count ?? 0), tones)
                                 }
                             }
                         }

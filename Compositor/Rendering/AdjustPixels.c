@@ -943,6 +943,32 @@ static double point_gather(double *h, double *s, double *l, const float *point) 
     return weight;
 }
 
+// Skin Tone for several people: `point_gather` toward the color of whoever's place (x, y) of the picture is. Between the middles of
+// four cells of the map that aren't all one person's, it is what comes of each, by how near they are.
+static void people_gather(double *h, double *s, double *l, double x, double y, const uint8_t *owners, int width, int height,
+                          const double *toCells, int count, const float *people) {
+    double across = fmin(width - 1, fmax(0, toCells[0] * x + toCells[2] * y + toCells[4] - 0.5));
+    double down = fmin(height - 1, fmax(0, toCells[1] * x + toCells[3] * y + toCells[5] - 0.5));
+    int left = (int)across, top = (int)down, right = left + 1 < width ? left + 1 : left, bottom = top + 1 < height ? top + 1 : top;
+    int who[4] = {owners[(size_t)top * width + left], owners[(size_t)top * width + right],
+                  owners[(size_t)bottom * width + left], owners[(size_t)bottom * width + right]};
+    if (who[0] == who[1] && who[0] == who[2] && who[0] == who[3]) {
+        const float *point = people + who[0] * POINT_NUMBERS;
+        if (who[0] < count && point[9] > 0) point_gather(h, s, l, point);
+        return;
+    }
+    across -= left; down -= top;
+    double share[4] = {(1 - across) * (1 - down), across * (1 - down), (1 - across) * down, across * down}, r = 0, g = 0, b = 0;
+    for (int i = 0; i < 4; ++i) {
+        double nh = *h, ns = *s, nl = *l, nr, ng, nb;
+        const float *point = people + who[i] * POINT_NUMBERS;
+        if (who[i] < count && point[9] > 0) point_gather(&nh, &ns, &nl, point);
+        hsl_to_rgb(nh, ns, nl, &nr, &ng, &nb);
+        r += nr * share[i]; g += ng * share[i]; b += nb * share[i];
+    }
+    rgb_to_hsl(r, g, b, h, s, l);
+}
+
 void camera_raw_table_curves(float *table, int grid, const float *toneLut, const float *redLut, const float *greenLut,
                              const float *blueLut) {
     size_t entries = (size_t)grid * grid * grid;

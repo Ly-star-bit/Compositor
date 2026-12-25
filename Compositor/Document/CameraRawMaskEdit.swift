@@ -36,6 +36,8 @@ final class CameraRawMaskEdit {
     var withoutSkin: Set<Int> = []
     /// The one the pointer is on in the section, marked on the canvas.
     @ObservationIgnored var pointedPerson: Int?
+    /// The same for the pointer on someone in Skin Tone's row, whatever the mask is of.
+    @ObservationIgnored var pointedInSkinTone: Int?
     /// Color Range's eyedropper: a click on the canvas picks its color. A new range waits for that click to be made.
     var samplesColor = false
     var startsColorRange = false
@@ -204,8 +206,9 @@ extension EditorSession {
                 masks.tell(failure, of: shape, how)
                 guard failure == nil else { return }
             }
+            let was = masks.recipe
             await self.putCameraRawMask(shape, how, in: masks)
-            await self.followSkinTone(in: masks)
+            await self.followSkinTone(in: masks, from: was)
         }
         masks.search = search
         await search.value
@@ -246,18 +249,20 @@ extension EditorSession {
             // Undone meanwhile, it's another shape's turn.
             guard let self, failure == nil, self.cameraRawMaskEdit === masks, masks.recipe.shape == was else { return }
             masks.sample = sample
+            let recipe = masks.recipe
             self.changeCameraRawMask { $0.person = shape.person; $0.picture = sample }
-            await self.followSkinTone(in: masks)
+            await self.followSkinTone(in: masks, from: recipe)
         }
         masks.search = search
         await search.value
         if masks.search == search { masks.search = nil }
     }
 
-    /// Looks for who is in the picture, once, as soon as there is a mask to keep to one of them. It goes on beside the
-    /// work, and the section offers them when they have been found.
+    /// Looks for who is in the picture, once, as soon as there is a mask to keep to one of them, or a Skin Tone of several. It goes
+    /// on beside the work, and the section offers them when they have been found.
     private func findCameraRawMaskPeople() {
-        guard let masks = cameraRawMaskEdit, masks.peopleSearch == nil, masks.recipe.shape?.kind.isOfPeople == true else { return }
+        guard let masks = cameraRawMaskEdit, masks.peopleSearch == nil,
+              masks.recipe.shape?.kind.isOfPeople == true || filterEdit?.settings.cameraRaw.skinTone?.group != nil else { return }
         let picture = masks.picture
         masks.peopleSearch = Task { [weak masks] in
             let found = await Task.detached(priority: .utility) { try? picture.people() }.value
@@ -319,8 +324,9 @@ extension EditorSession {
         // Under it, whatever it was put together with stays.
         guard masks.recipe.base != nil else { await addCameraRawMask(shape, .new); return }
         guard shape.person == nil else { await changeCameraRawMask(to: shape); return }
+        let was = masks.recipe
         changeCameraRawMask { $0.picture = masks.sample }
-        await followSkinTone(in: masks)
+        await followSkinTone(in: masks, from: was)
     }
 
     /// Color Range's color, from a click on the canvas at `point` (document pixels), of the picture underneath.

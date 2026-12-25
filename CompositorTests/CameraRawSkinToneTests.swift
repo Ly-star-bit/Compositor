@@ -100,14 +100,22 @@ import Testing
     /// Not the shine, the shade, the red nose nor the body's yellow, but what most of the face has.
     @Test func theColorIsTheFacesOwn() throws {
         let picture = try Self.found()
-        let first = try CameraRawSkinTone.find(in: picture)
-        #expect(first.person == 0 && first.point == CGPoint(x: 60, y: 45) && first.bare == [0, 1])
+        let first = try CameraRawSkinTone.find(in: picture, at: CGPoint(x: 60, y: 100))
+        #expect(first.person == 0 && first.point == CGPoint(x: 60, y: 45) && first.bare == [0, 1] && first.group == nil)
         #expect(Self.apart(Self.color(first.color), Self.fair) < 3, "\(first.color)")
         let second = try CameraRawSkinTone.find(in: picture, at: CGPoint(x: 180, y: 100))
         #expect(second.person == 1 && Self.apart(Self.color(second.color), Self.brown) < 3, "\(second.color)")
-        // Those who have theirs are passed over, while there's anyone else.
-        #expect(try CameraRawSkinTone.find(in: picture, after: { _ in [0] }).person == 1)
-        #expect(try CameraRawSkinTone.find(in: picture, after: { Set($0.people.indices) }).person == 0)
+        // With nobody named, everyone's, each their own; the color of all of them is that of whoever shows the most skin.
+        let all = try CameraRawSkinTone.find(in: picture), group = try #require(all.group)
+        #expect(all.person == nil && all.point == nil && all.color == first.color && group.people.map(\.color) == [first.color, second.color])
+        #expect(group.people.allSatisfy { $0.isAutomatic && !$0.isLeftOut && $0.uniformity == nil } && [0, 1].map(group.point) == Self.people.people.map(\.point))
+        // Those who have theirs are passed over, while there's anyone else: where the mask can't be kept to who is left, they are left out.
+        let rest = try CameraRawSkinTone.find(in: picture, after: { _ in [0] })
+        #expect(rest.person == 1 && rest.group == nil && rest.color == second.color)
+        #expect(try CameraRawSkinTone.find(in: picture, keepsMask: true, after: { _ in [0] }).group?.people.map(\.isLeftOut) == [true, false])
+        #expect(try CameraRawSkinTone.find(in: picture, after: { Set($0.people.indices) }).group == group)
+        // With only one who shows skin it is that one's alone.
+        #expect(try CameraRawSkinTone.find(in: Self.found(without: 1), keepsMask: true).group == nil)
         // Whoever shows more of it where the mask is.
         let context = try BrushRaster.context(width: 240, height: 160, mask: true)
         context.setFillColor(gray: 1, alpha: 1)
@@ -217,7 +225,7 @@ import Testing
         let edit = try #require(session.filterEdit), masks = try #require(session.cameraRawMaskEdit)
         #expect(try tone(session).isAutomatic && tone(session).uniformity == 50 && Self.apart(Self.color(tone(session).color), Self.fair) < 3)
         #expect(edit.settingsPast.count == steps + 1 && !edit.findsSkinTone && edit.skinToneMessage == nil && masks.finding == nil && masks.search == nil && !masks.showsMask)
-        #expect(layers(session).count == 1 && masks.recipe.shape?.kind == .skin && masks.recipe.shape?.person == nil && session.nextInSkinTone == nil)
+        #expect(layers(session).count == 1 && masks.recipe.shape?.kind == .skin && masks.recipe.shape?.person == nil && !session.goesByOneOfSeveral)
         #expect(layers(session)[0].adjustment?.cameraRaw.skinTone == edit.settings.cameraRaw.skinTone)
         let made = layers(session)[0].mask
         // Both of it one step, back and forth.
@@ -240,34 +248,158 @@ import Testing
         #expect(layers(session) == [before])
     }
 
-    @Test func inAGroupEachGetsALayer() async throws {
+    @Test func inAGroupEveryoneGoesInOneLayer() async throws {
+        let session = try await panel(), edit = try #require(session.filterEdit), steps = edit.settingsPast.count
+        await session.evenSkinTone()
+        #expect(try grays(layers(session)[0]) == Self.both && layers(session).count == 1 && !session.goesByOneOfSeveral && edit.settingsPast.count == steps + 1)
+        func people() throws -> [SkinToneGroup.Person] { try #require(tone(session).group).people }
+        #expect(try Self.apart(Self.color(#require(people()[0].color)), Self.fair) < 3 && Self.apart(Self.color(#require(people()[1].color)), Self.brown) < 4)
+        // The slider is everyone's, but for whoever is given an amount of their own.
+        session.setSkinToneUniformity(70)
+        session.chooseInSkinTone(1)
+        #expect(edit.chosenInSkinTone?.index == 1)
+        session.setSkinToneUniformity(20)
+        session.chooseInSkinTone(nil)
+        session.setSkinToneUniformity(80)
+        #expect(try people().map { try tone(session).uniformity(of: $0) } == [80, 20])
+        session.chooseInSkinTone(1)
+        session.setSkinToneUniformity(nil)
+        #expect(try people().map { try tone(session).uniformity(of: $0) } == [80, 80])
+        // Left out, their skin stays as it is, and the others' goes on being evened.
+        func shown() throws -> CGContext { try BrushRaster.copy(SnapshotCompositor.composite(try #require(session.projectSnapshot()))) }
+        func nose(_ context: CGContext, _ x: Int) -> SIMD3<Int> {
+            let p = context.data!.assumingMemoryBound(to: UInt8.self) + 45 * context.bytesPerRow + x * 4
+            return SIMD3(Int(p[0]), Int(p[1]), Int(p[2]))
+        }
+        let was = try BrushRaster.copy(Self.picture()), all = try shown()
+        #expect([60, 180].allSatisfy { nose(all, $0) != nose(was, $0) })
+        session.leaveOutOfSkinTone(true)
+        let one = try shown()
+        #expect(nose(one, 60) == nose(all, 60) && nose(one, 180) == nose(was, 180))
+        #expect(try people().map { try tone(session).uniformity(of: $0) } == [80, 0] && tone(session).adjusts)
+        session.leaveOutOfSkinTone(false)
+        #expect(try nose(shown(), 180) == nose(all, 180))
+        // It's all kept, and there with the panel open again.
+        session.chooseInSkinTone(0)
+        session.setSkinToneUniformity(35)
+        let made = try tone(session)
+        await session.commitFilter()
+        #expect(layers(session)[0].adjustment?.cameraRaw.skinTone == made)
+        try await CameraRawMaskPanelTests.open(session)
+        #expect(try tone(session) == made && session.filterEdit?.chosenInSkinTone == nil && session.cameraRawMaskEdit?.peopleSearch != nil)
+        session.removeSkinTone()
+        #expect(session.filterEdit?.settings.cameraRaw.skinTone == nil && session.filterEdit?.skinTonePerson == nil)
+        session.cancelFilter()
+        #expect(layers(session)[0].adjustment?.cameraRaw.skinTone == made)
+    }
+
+    /// The eyedropper picks for whoever is chosen, or for whoever it is on; Auto takes it back, for one or for all.
+    @Test func eachCanGoByAnotherColor() async throws {
         let session = try await panel()
         await session.evenSkinTone()
-        #expect(try grays(layers(session)[0]) == Self.left && session.nextInSkinTone?.point == CGPoint(x: 180, y: 45))
-        session.setSkinToneUniformity(70)
-        await session.evenNextPerson()
-        #expect(session.filterEdit == nil && layers(session).count == 2 && session.adjustmentEditingID == layers(session)[1].id)
-        try await open(session)
-        #expect(try grays(layers(session)[0]) == Self.left && grays(layers(session)[1]) == Self.right)
-        #expect(try tone(session).uniformity == 70 && Self.apart(Self.color(tone(session).color), Self.brown) < 4)
-        #expect(session.nextInSkinTone == nil && layers(session)[0].adjustment?.cameraRaw.skinTone?.uniformity == 70)
-        // Chosen the other way round, the color found follows; one picked stays.
-        await session.keepCameraRawMask(to: 0)
-        await session.settleCameraRawMask()
-        let edit = try #require(session.filterEdit), steps = edit.settingsPast.count
-        #expect(try grays(layers(session)[1]) == Self.left && Self.apart(Self.color(tone(session).color), Self.fair) < 12)
-        session.undoFilterChange()
-        await session.settleCameraRawMask()
-        #expect(try grays(layers(session)[1]) == Self.right && Self.apart(Self.color(tone(session).color), Self.brown) < 4 && edit.settingsPast.count == steps - 1)
+        let edit = try #require(session.filterEdit), found = try #require(tone(session).group)
+        func people() throws -> [SkinToneGroup.Person] { try #require(tone(session).group).people }
+        let body = Self.brown + Color(0, 0.02, -0.07)
         edit.samplesSkinTone = true
         session.sampleSkinTone(at: CGPoint(x: 180, y: 110))
-        let picked = try tone(session)
-        #expect(!picked.isAutomatic && Self.apart(Self.color(picked.color), Self.brown + Color(0, 0.02, -0.07)) < 4)
+        #expect(try edit.chosenInSkinTone == nil && !people()[1].isAutomatic && Self.apart(Self.color(#require(people()[1].color)), body) < 4)
+        #expect(try people()[0] == found.people[0])
+        // For whoever is chosen, wherever it is.
+        session.chooseInSkinTone(1)
+        edit.samplesSkinTone = true
+        session.sampleSkinTone(at: CGPoint(x: 60, y: 45))
+        #expect(try people()[0] == found.people[0] && !people()[1].isAutomatic && Self.apart(Self.color(#require(people()[1].color)), body) > 20)
+        // Someone else's is theirs; who is left out is in again with a color.
+        session.chooseInSkinTone(0)
+        #expect(!edit.samplesSkinTone)
+        session.leaveOutOfSkinTone(true)
+        edit.samplesSkinTone = true
+        session.sampleSkinTone(at: CGPoint(x: 40, y: 110))
+        #expect(try !people()[0].isAutomatic && !people()[0].isLeftOut && !people()[1].isAutomatic)
+        session.setSkinToneUniformity(30)
+        await session.findSkinToneAgain()
+        #expect(try people()[0].isAutomatic && people()[0].color == found.people[0].color && people()[0].uniformity == 30 && !people()[1].isAutomatic)
+        #expect(edit.chosenInSkinTone?.index == 0 && !edit.samplesSkinTone && !edit.findsSkinTone)
+        session.chooseInSkinTone(nil)
+        await session.findSkinToneAgain()
+        #expect(try people()[1] == found.people[1] && people()[0].uniformity == 30 && layers(session).count == 1)
+        session.cancelFilter()
+    }
+
+    /// The mask kept to one of them makes it that one's, and to all of them everyone's again.
+    @Test func itFollowsWhoseTheMaskIs() async throws {
+        let session = try await panel()
+        await session.evenSkinTone()
+        session.setSkinToneUniformity(70)
+        session.chooseInSkinTone(1)
+        session.setSkinToneUniformity(25)
+        let edit = try #require(session.filterEdit), before = try tone(session), steps = edit.settingsPast.count
+        await session.keepCameraRawMask(to: 1)
+        await session.settleCameraRawMask()
+        #expect(try grays(layers(session)[0]) == Self.right && tone(session).group == nil && tone(session).uniformity == 25 && edit.chosenInSkinTone == nil)
+        #expect(try Self.apart(Self.color(tone(session).color), Self.brown) < 4 && session.goesByOneOfSeveral)
+        session.undoFilterChange()
+        await session.settleCameraRawMask()
+        #expect(try grays(layers(session)[0]) == Self.both && tone(session) == before && edit.settingsPast.count == steps)
+        session.redoFilterChange()
+        await session.settleCameraRawMask()
+        await session.keepCameraRawMask(to: nil)
+        await session.settleCameraRawMask()
+        #expect(try grays(layers(session)[0]) == Self.both && tone(session).group?.people.count == 2 && !session.goesByOneOfSeveral)
+        // A color picked for one stays with the one it was picked for.
+        session.chooseInSkinTone(0)
+        edit.samplesSkinTone = true
+        session.sampleSkinTone(at: CGPoint(x: 40, y: 110))
+        let picked = try #require(tone(session).group?.people[0].color)
+        await session.keepCameraRawMask(to: 1)
+        await session.settleCameraRawMask()
+        #expect(try tone(session).isAutomatic && Self.apart(Self.color(tone(session).color), Self.brown) < 4)
+        session.undoFilterChange()
+        await session.settleCameraRawMask()
         await session.keepCameraRawMask(to: 0)
         await session.settleCameraRawMask()
-        #expect(try tone(session) == picked)
-        await session.findSkinToneAgain()
-        #expect(try tone(session).isAutomatic && tone(session).uniformity == 70 && Self.apart(Self.color(tone(session).color), Self.fair) < 12 && !edit.samplesSkinTone)
+        #expect(try !tone(session).isAutomatic && tone(session).color == picked)
+        // One picked for a single person stays also when the mask goes to another.
+        await session.keepCameraRawMask(to: 1)
+        await session.settleCameraRawMask()
+        #expect(try tone(session).color == picked)
+        session.cancelFilter()
+    }
+
+    /// A layer that evens one person's skin, as they were made before, takes in the others on request, with what was set for that one.
+    @Test func oneLayerTakesInEveryone() async throws {
+        let session = try await panel()
+        await session.makeCameraRawMask(.skin)
+        await session.settleCameraRawMask()
+        await session.cameraRawMaskEdit?.peopleSearch?.value
+        await session.keepCameraRawMask(to: 1)
+        await session.settleCameraRawMask()
+        await session.evenSkinTone()
+        await session.settleCameraRawMask()
+        #expect(try grays(layers(session)[0]) == Self.right && tone(session).group == nil && session.goesByOneOfSeveral)
+        let edit = try #require(session.filterEdit)
+        session.setSkinToneUniformity(65)
+        edit.samplesSkinTone = true
+        session.sampleSkinTone(at: CGPoint(x: 180, y: 110))
+        let one = try tone(session), steps = edit.settingsPast.count
+        await session.evenEveryone()
+        await session.settleCameraRawMask()
+        let group = try #require(tone(session).group)
+        #expect(try grays(layers(session)[0]) == Self.both && layers(session).count == 1 && !session.goesByOneOfSeveral && edit.settingsPast.count == steps + 1)
+        #expect(try tone(session).uniformity == 65 && group.people[1].color == one.color && !group.people[1].isAutomatic && group.people[0].isAutomatic)
+        #expect(try Self.apart(Self.color(#require(group.people[0].color)), Self.fair) < 3)
+        session.undoFilterChange()
+        await session.settleCameraRawMask()
+        #expect(try grays(layers(session)[0]) == Self.right && tone(session) == one)
+        await session.commitFilter()
+
+        // With a layer for each, neither asks for the others.
+        session.addAdjustment(.cameraRaw, opensEditor: false)
+        try await CameraRawMaskPanelTests.open(session)
+        Self.give(Self.people, to: try #require(session.cameraRawMaskEdit).picture)
+        await session.evenSkinTone()
+        await session.settleCameraRawMask()
+        #expect(try grays(layers(session)[1]) == Self.left && tone(session).group == nil && !session.goesByOneOfSeveral)
         session.cancelFilter()
     }
 
@@ -332,7 +464,8 @@ import Testing
         session.updateFilter(settings, preview: true)
         await session.evenSkinTone()
         try await open(session)
-        #expect(try layers(session).count == 2 && layers(session)[0].adjustment?.cameraRaw.skinTone == nil && grays(layers(session)[1]) == Self.left)
+        #expect(try layers(session).count == 2 && layers(session)[0].adjustment?.cameraRaw.skinTone == nil && grays(layers(session)[1]) == Self.both)
+        #expect(try tone(session).group != nil)
         session.cancelFilter()
         // A little of the skin is enough, where it is all the mask is of.
         let picture = try Self.found(), context = try BrushRaster.context(width: 240, height: 160, mask: true)
@@ -398,7 +531,7 @@ import Testing
         try await CameraRawMaskPanelTests.open(session)
         Self.give(Self.people, to: try #require(session.cameraRawMaskEdit).picture)
         await session.evenSkinTone()
-        #expect(try grays(layers(session)[1]) == Self.left && session.nextInSkinTone == nil)
+        #expect(try grays(layers(session)[1]) == Self.left && !session.goesByOneOfSeveral)
         session.cancelFilter()
     }
 
@@ -422,6 +555,13 @@ import Testing
         try await open(busy, Self.one)
         #expect(layers(busy)[0].adjustment?.cameraRaw.temperature == 20 && layers(busy)[0].mask == nil && layers(busy)[1].adjustment?.cameraRaw.skinTone != nil)
         busy.cancelFilter()
+
+        // Of several people, all in that one layer.
+        let group = try await panel(filter: true)
+        await group.evenSkinTone()
+        try await open(group)
+        #expect(try layers(group).count == 1 && grays(layers(group)[0]) == Self.both && tone(group).group?.people.count == 2)
+        group.cancelFilter()
 
         // Nobody there: it says so, and nothing is made.
         let empty = try await panel(Self.one, filter: true)
@@ -558,7 +698,7 @@ import Testing
         // What is drawn with is there only while a picture is made.
         var raw = CameraRawSettings()
         raw.skinTone = tone
-        let drawn = raw.withSkinTone(brightness: CameraRawTables.Brightness(), longSide: 1000)
+        let drawn = raw.withSkinTone(brightness: CameraRawTables.Brightness(), longSide: 1000, place: .identity)
         #expect(drawn.mixer.skin?.uniformity == 52 && drawn.skinTone == nil && drawn.normalized.mixer.skin == drawn.mixer.skin)
         #expect(!String(decoding: try JSONEncoder().encode(drawn), as: UTF8.self).contains("\"skin"))
     }

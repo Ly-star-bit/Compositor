@@ -103,7 +103,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         exposure != 0 || contrast != 0 || highlights != 0 || shadows != 0 || whites != 0 || blacks != 0
     }
     var adjustsColor: Bool {
-        temperature != 0 || tint != 0 || vibrance != 0 || saturation != 0 || skinTone.map { $0.uniformity > 0 } == true
+        temperature != 0 || tint != 0 || vibrance != 0 || saturation != 0 || skinTone?.adjusts == true
     }
     var adjustsEffects: Bool {
         texture != 0 || clarity != 0 || dehaze != 0 || glow != 0 || vignetteAmount != 0 || grainAmount != 0
@@ -217,9 +217,10 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
     /// measured once for the session); nil measures it here.
     /// `sixteenBit`: `image` is a 16-bit layer's pixels, and so is the result. Not with `clipping` or `sharpenMask`, the
     /// preview's own views, nor Geometry, which is drawn at 8 bits (`runsAtSixteenBits`).
+    /// `place` takes the picture's pixels to where they lie in the document, where Skin Tone finds whose each is.
     func apply(_ image: CGImage, clipping: CameraRawClipping? = nil, scale: CGFloat = 1, seed: UInt32 = 0, visualizePointColor: Int = -1,
                sharpenMask: Bool = false, brightness known: CameraRawTables.Brightness? = nil, usesGPU: Bool = false,
-               sixteenBit: Bool = false, lensCache: CameraRawLensCache? = nil) throws -> CGImage {
+               sixteenBit: Bool = false, place: CGAffineTransform = .identity, lensCache: CameraRawLensCache? = nil) throws -> CGImage {
         // A picked lens's faults come out of the photo first; the rest then works on the picture the lens should have made.
         if optics.normalized.usesLens {
             var straight = image
@@ -231,17 +232,17 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
             // Still read from the picture before any change, as a session's previews do.
             let known = try known ?? (contrast != 0 || highlights != 0 || skinTone != nil && shadows != 0 ? CameraRawTables.brightness(of: DeepLayer.isHDR(image) ? DeepLayer.dithered(image) : image) : nil)
             return try rest.apply(straight, clipping: clipping, scale: scale, seed: seed, visualizePointColor: visualizePointColor,
-                                  sharpenMask: sharpenMask, brightness: known, usesGPU: usesGPU, sixteenBit: sixteenBit)
+                                  sharpenMask: sharpenMask, brightness: known, usesGPU: usesGPU, sixteenBit: sixteenBit, place: place)
         }
         if sixteenBit, DeepLayer.isHDR(image) {
             return try DeepLayer.normalizing(image) {
-                try apply($0, scale: scale, seed: seed, visualizePointColor: visualizePointColor, brightness: known, sixteenBit: true)
+                try apply($0, scale: scale, seed: seed, visualizePointColor: visualizePointColor, brightness: known, sixteenBit: true, place: place)
             }
         }
         // Skin Tone's color goes through the sliders first, which takes the picture's brightness.
         let known = known ?? (skinTone != nil && (contrast != 0 || highlights != 0 || shadows != 0) ? CameraRawTables.brightness(of: image) : nil)
         let settings = normalized.withSkinTone(brightness: known ?? CameraRawTables.Brightness(),
-                                               longSide: Double(max(image.width, image.height)) / (scale > 0 ? scale : 1))
+                                               longSide: Double(max(image.width, image.height)) / (scale > 0 ? scale : 1), place: place)
         if settings.isIdentity && clipping == nil && visualizePointColor < 0 && !sharpenMask { return image }
         guard settings.isValid else { throw ProjectError.invalid }
         let mode = clipping?.rawValue ?? 0
@@ -251,7 +252,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         // Curve, Color Mixer and Color Grading go into the one composed table with Light and Color, a single lookup a
         // pixel, unless point colors or Refine Saturation (which the curve pass draws) are in play, or the curve turns
         // too sharply for the table's grid.
-        let mayFold = visualizePointColor < 0 && settings.mixer.drawnPoints.isEmpty && settings.curve.refineSaturation == 0
+        let mayFold = visualizePointColor < 0 && !settings.mixer.drawsPoints && settings.curve.refineSaturation == 0
         let colorAdjusts = settings.adjustsCurve || settings.adjustsMixer || settings.adjustsGrading
         let paintColor = clipping == nil && (colorAdjusts || visualizePointColor >= 0)
         let paintEffects = clipping == nil && settings.adjustsEffects
@@ -753,7 +754,7 @@ extension EditorSession {
         let source = edit.hdrPreviewSource ?? edit.previewSource, whole = CGRect(x: 0, y: 0, width: source.width, height: source.height)
         guard whole.contains(pixel) else { return nil }
         let across = hypot(edit.previewMapping.a, edit.previewMapping.b) * viewport.pointsPerPixel
-        var reach = min(24, max(2, 5 / max(across, 0.001))), scale = edit.previewScale, input = source
+        var reach = min(24, max(2, 5 / max(across, 0.001))), scale = edit.previewScale, input = source, place = edit.previewMapping
         do {
             if before.keepsPixelsInPlace {
                 before.optics = CameraRawOpticsSettings()
@@ -762,6 +763,7 @@ extension EditorSession {
                 guard let crop = source.cropping(to: part) else { return nil }
                 scale *= max(part.width, part.height) / max(whole.width, whole.height)
                 pixel = CGPoint(x: pixel.x - part.minX, y: pixel.y - part.minY)
+                place = CGAffineTransform(translationX: part.minX, y: part.minY).concatenating(place)
                 input = crop
             } else if max(whole.width, whole.height) > FilterEdit.previewLimit {
                 // With pixels moved from where they were all of it is worked, small enough not to be waited for.
@@ -773,7 +775,9 @@ extension EditorSession {
                 guard let small = context.makeImage() else { return nil }
                 scale *= factor
                 reach = max(2, reach * factor)
-                pixel = CGPoint(x: pixel.x * CGFloat(small.width) / whole.width, y: pixel.y * CGFloat(small.height) / whole.height)
+                let across = whole.width / CGFloat(small.width), down = whole.height / CGFloat(small.height)
+                pixel = CGPoint(x: pixel.x / across, y: pixel.y / down)
+                place = CGAffineTransform(scaleX: across, y: down).concatenating(place)
                 input = small
             }
             let reads = before.contrast != 0 || before.highlights != 0 || before.skinTone != nil && before.shadows != 0
@@ -782,10 +786,10 @@ extension EditorSession {
             if DeepLayer.isHDR(input) {
                 // A highlight's color is taken as Point Color gets it, brought down to within white.
                 _ = try DeepLayer.normalizing(input) {
-                    made = try before.apply($0, scale: scale, brightness: brightness, sixteenBit: before.runsAtSixteenBits)
+                    made = try before.apply($0, scale: scale, brightness: brightness, sixteenBit: before.runsAtSixteenBits, place: place)
                     return made
                 }
-            } else { made = try before.apply(input, scale: scale, brightness: brightness) }
+            } else { made = try before.apply(input, scale: scale, brightness: brightness, place: place) }
             return Self.typicalColor(of: made, at: pixel, reach: Int(reach.rounded()))
         } catch { return nil }
     }

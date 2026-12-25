@@ -95,7 +95,7 @@ nonisolated enum PerspectiveCrop {
     }
 
     /// A layer's adjustment on the upright canvas. A liquify layer, placed anew over it, takes its warp there point by
-    /// point, going on past the old canvas where the corners do.
+    /// point, going on past the old canvas where the corners do, and Camera Raw's Skin Tone where each person is.
     private static func adjustment(of layer: ProjectLayerRecord, moved move: CanvasMove, from old: CGSize, to size: CGSize,
                                    inside bounds: CGRect) -> LayerAdjustment? {
         guard var adjustment = layer.adjustment?.moved(by: move, canvas: old) else { return nil }
@@ -103,6 +103,11 @@ nonisolated enum PerspectiveCrop {
             let back = move.inverse, (settings, place) = settings.extended(at: layer.transform, into: bounds, from: old) ?? (settings, layer.transform)
             adjustment.liquifySettings = settings.regridded(over: size, from: settings.placement(place),
                                                             back: { back.point($0) }, forward: { move.point($0) })
+        }
+        // By corners without any perspective it has been moved already.
+        if move.affine == nil, let group = adjustment.cameraRawSettings?.skinTone?.group {
+            let back = move.inverse
+            adjustment.cameraRawSettings?.skinTone?.group = group.redrawn(over: size, back: { back.point($0) }, forward: { move.point($0) })
         }
         return adjustment
     }

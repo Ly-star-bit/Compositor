@@ -160,6 +160,23 @@ static float3 gathered(float3 hsl, constant Point &point) {
     if (y + low < 0) keep = min(keep, y / -low);
     return hsl_of(unit3(y + c * keep));
 }
+// Whose each place of the picture is: a map of `size` cells, where `turn` (a, b, c, d) and `from` take the picture's pixels.
+struct People { float4 turn; float2 from; int2 size; int count, pad; };
+// `people_gather`.
+static float3 evened(float3 hsl, float2 place, device const uchar *owners, constant People &p, constant Point *people) {
+    float2 spot = clamp(p.turn.xy * place.x + p.turn.zw * place.y + p.from - 0.5f, float2(0), float2(p.size - 1));
+    int2 low = int2(spot), high = min(low + 1, p.size - 1);
+    int4 who = int4(owners[low.y * p.size.x + low.x], owners[low.y * p.size.x + high.x],
+                    owners[high.y * p.size.x + low.x], owners[high.y * p.size.x + high.x]);
+    if (all(who == who.x)) return who.x < p.count && people[who.x].uniformity > 0 ? gathered(hsl, people[who.x]) : hsl;
+    spot -= float2(low);
+    float4 share = float4((1 - spot.x) * (1 - spot.y), spot.x * (1 - spot.y), (1 - spot.x) * spot.y, spot.x * spot.y);
+    float3 sum = 0;
+    for (int i = 0; i < 4; ++i) {
+        sum += share[i] * rgb_of(who[i] < p.count && people[who[i]].uniformity > 0 ? gathered(hsl, people[who[i]]) : hsl);
+    }
+    return hsl_of(sum);
+}
 
 // `adjust_camera_raw` and `adjust_camera_raw_curve_color`, and `adjust_camera_raw_calibration` as far as it is used, for
 // Shadows Tint: a turn of the hue of dark colors alone.
@@ -167,7 +184,8 @@ kernel void cr_color(texture2d<float, access::read> in [[texture(0)]], texture2d
                      constant Frame &f [[buffer(0)]], constant Color &p [[buffer(1)]],
                      device const float4 *before [[buffer(2)]], device const float4 *curves [[buffer(3)]],
                      device const float4 *mixer [[buffer(4)]], constant Point *points [[buffer(5)]],
-                     device const float4 *grade [[buffer(6)]], uint2 gid [[thread_position_in_grid]]) {
+                     device const float4 *grade [[buffer(6)]], device const uchar *owners [[buffer(7)]],
+                     constant People &group [[buffer(8)]], constant Point *people [[buffer(9)]], uint2 gid [[thread_position_in_grid]]) {
     gid.y += f.row;
     float4 pixel = in.read(uint2(int2(gid) + f.from));
     if (pixel.a == 0) { out.write(pixel, gid); return; }
@@ -190,8 +208,9 @@ kernel void cr_color(texture2d<float, access::read> in [[texture(0)]], texture2d
         c = curved(curves, bent, false);
     }
     if (p.uses & 8) c = looked(mixer, c);
-    if (p.points > 0) {
+    if (p.points > 0 || group.count > 0) {
         float3 hsl = hsl_of(c);
+        if (group.count > 0) hsl = evened(hsl, float2(int2(gid) + f.from + f.origin) + 0.5f, owners, group, people);
         for (int i = 0; i < min(p.points, 9); ++i) {
             constant Point &point = points[i];
             if (point.current > 0 || point.uniformity > 0) hsl.x = turned(hsl.x);

@@ -148,6 +148,8 @@ nonisolated struct LayerTransform: Equatable, Codable, Sendable {
 struct TransformGroup {
     let box: LayerTransform
     let originals: [UUID: LayerTransform]
+    /// The layer each adjustment among them stays with, by id, where there is telling (`maskedAdjustments`).
+    var companions: [UUID: UUID] = [:]
 }
 
 struct TransformEdit {

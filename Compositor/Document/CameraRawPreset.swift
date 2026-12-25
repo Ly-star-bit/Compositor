@@ -12,7 +12,7 @@ nonisolated struct CameraRawPreset: Codable, Equatable, Sendable {
     let settings: CameraRawSettings
 
     /// Only what `sections` name is taken of `settings`. A white balance worked out from the picture is kept as the
-    /// numbers it came to, as Previous Settings keeps it, and Skin Tone, which is one person's, not at all.
+    /// numbers it came to, as Previous Settings keeps it, and Skin Tone, which is for the people in one photo, not at all.
     init(name: String, sections: some Sequence<CameraRawGroup>, settings: CameraRawSettings) {
         self.name = name
         let held = Set(sections)

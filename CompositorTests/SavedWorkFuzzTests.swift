@@ -226,7 +226,7 @@ import Testing
                 #expect(!preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "case \(step)")
                 let layer = preset.settings.asLayer
                 #expect(layer.isValid && layer == layer.asLayer, "case \(step)")
-                if kept % 25 == 0 { _ = try layer.applyAsLayer(picture, scale: 1, seed: 1, sixteenBit: drawn % 2 == 1); drawn += 1 }
+                if kept % 25 == 0 { _ = try layer.applyAsLayer(picture, scale: 1, seed: 1, sixteenBit: drawn % 2 == 1, place: .identity); drawn += 1 }
                 // Read here, it can be written and read again.
                 let round = try JSONDecoder().decode(CameraRawPreset.self, from: JSONEncoder().encode(preset))
                 #expect(round == preset, "case \(step)")

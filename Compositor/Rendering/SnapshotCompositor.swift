@@ -320,6 +320,7 @@ extension EditorSession {
             shown.transform = displayedTransform(for: layer)
             shown.mask?.placement = displayedMaskPlacement(for: layer)
             if layer.adjustment != nil, transformEdit?.group != nil, let mask = displayedAdjustmentMask(for: layer, distorted: false) { shown.mask = mask }
+            if layer.adjustment?.kind == .cameraRaw { shown.adjustment = displayedAdjustment(for: layer) }
             shown.blendMode = displayedBlendMode(for: layer)
             shown.isVisible = layer.isVisible && !document.compareHidden.contains(layer.id)
             images[layer.id] = shown.asset

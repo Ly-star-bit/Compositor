@@ -292,6 +292,13 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         if part.size != CGSize(width: width, height: height) { job.canvasPart = part }
     }
 
+    /// What takes the pixels of `image` to the document, of which it shows `region`; the whole image at one unit per pixel without one.
+    private static func place(of image: CGImage, showing region: CGRect?) -> CGAffineTransform {
+        guard let region else { return .identity }
+        return CGAffineTransform(a: region.width / CGFloat(max(1, image.width)), b: 0, c: 0,
+                                 d: region.height / CGFloat(max(1, image.height)), tx: region.minX, ty: region.minY)
+    }
+
     /// `sixteenBit`: the blurs render at the image's own depth (`FilterJob.sixteenBit`). `document`: the document's size,
     /// which Lens Effects measures itself by when `image` is only part of it.
     func apply(_ image: CGImage, region: CGRect? = nil, scale: CGFloat = 1, sixteenBit: Bool = false,
@@ -307,7 +314,8 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         case .colorBalance: return try colorBalance.apply(image)
         case .colorLookup: return try ColorLook.apply(colorLook, to: image)
         // What it is handed is the whole of what it works on (see `LiveMaskRenderer`).
-        case .cameraRaw: return try cameraRaw.applyAsLayer(image, scale: scale, seed: resolvedNoiseSeed, sixteenBit: sixteenBit)
+        case .cameraRaw: return try cameraRaw.applyAsLayer(image, scale: scale, seed: resolvedNoiseSeed, sixteenBit: sixteenBit,
+                                                           place: Self.place(of: image, showing: region))
         case .exposure: return try exposure.apply(image)
         case .gradientMap: return try gradientMap.apply(image)
         case .grain:
@@ -337,14 +345,12 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
             return try PixelFilter.run(job)
         case .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise:
             // The positions are the document's: `region` places this image in it.
-            let region = region ?? CGRect(x: 0, y: 0, width: image.width, height: image.height)
-            let mapping = CGAffineTransform(a: region.width / CGFloat(max(1, image.width)), b: 0, c: 0,
-                                            d: region.height / CGFloat(max(1, image.height)), tx: region.minX, ty: region.minY)
+            let mapping = Self.place(of: image, showing: region)
             var job = FilterJob(kind: kind.filterKind ?? .bloomGlow, image: image, settings: filterLayer.applied(to: FilterSettings()),
                                 scale: scale, selection: nil, mapping: mapping)
             job.sixteenBit = sixteenBit && kind != .rgbSplit && kind != .vignette
             // The document's longer side in this image's pixels.
-            job.lensSide = document.map { max($0.width, $0.height) * CGFloat(image.width) / max(1, region.width) }
+            job.lensSide = document.map { max($0.width, $0.height) * CGFloat(image.width) / max(1, region?.width ?? CGFloat(image.width)) }
             Self.carryEdges(of: &job, region: region, document: document)
             return try PixelFilter.run(job)
         case .liquify:

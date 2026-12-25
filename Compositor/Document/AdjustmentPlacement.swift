@@ -177,8 +177,9 @@ nonisolated extension LayerAdjustment {
             var sharpen = filterLayer.resolvedSharpen
             scaled(&sharpen.radius)
             result.filterLayer.sharpen = SharpenLayerSettings(sharpen.applied(to: FilterSettings()))
-        case .cameraRaw where move.scale != 1:
-            result.cameraRaw = cameraRaw.sized(by: move.scale).asLayer
+        case .cameraRaw where move.scale != 1 || cameraRaw.skinTone?.group != nil:
+            // Perspective Crop draws whose each place is anew, as it does a liquify layer's field.
+            result.cameraRaw = cameraRaw.sized(by: move.scale).moved(by: move.affine ?? .identity).asLayer
         case .lensEffects:
             guard let lens = filterLayer.lens else { break }
             result.filterLayer.lens?.starAngle = move.angle(lens.starAngle)

@@ -39,7 +39,7 @@ private extension CanvasDocument {
             // Blurs are measured in document pixels, so they shrink with everything else.
             if let radius = layer.adjustment?.blurRadius { small.adjustment?.blurRadius = radius * x }
             if let distance = layer.adjustment?.motionDistance { small.adjustment?.motionDistance = distance * x }
-            if let adjustment = layer.adjustment, adjustment.kind == .cameraRaw { small.adjustment?.cameraRaw = adjustment.cameraRaw.sized(by: x) }
+            if let adjustment = layer.adjustment, adjustment.kind == .cameraRaw { small.adjustment?.cameraRaw = adjustment.cameraRaw.sized(by: x).moved(by: CGAffineTransform(scaleX: x, y: y)) }
             return small
         }, resolution: resolution)
     }

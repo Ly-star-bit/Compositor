@@ -14,9 +14,9 @@ nonisolated extension CameraRawSettings {
     }
 
     /// The filter on `image`, the whole of what the layer works on: its tone sliders go by how bright all of it is, and
-    /// its vignette frames it. `seed`: the layer's own grain.
-    func applyAsLayer(_ image: CGImage, scale: CGFloat, seed: UInt32, sixteenBit: Bool) throws -> CGImage {
-        try asLayer.apply(image, scale: scale, seed: seed, sixteenBit: sixteenBit)
+    /// its vignette frames it. `seed`: the layer's own grain. `place` takes its pixels to where they lie in the document.
+    func applyAsLayer(_ image: CGImage, scale: CGFloat, seed: UInt32, sixteenBit: Bool, place: CGAffineTransform) throws -> CGImage {
+        try asLayer.apply(image, scale: scale, seed: seed, sixteenBit: sixteenBit, place: place)
     }
 
     /// Only what turns each color into another wherever it lies: Light but Shadows, Color, Curve, Color Mixer, Color
@@ -36,7 +36,7 @@ nonisolated extension CameraRawSettings {
     }
 
     /// `perPixel` as a color lookup (red fastest, straight RGBA floats, `CameraRawLayer.dimension(of:)` to a side) for a
-    /// picture this bright.
+    /// picture this bright. Without Skin Tone for several people, which goes by where a color lies.
     func perPixelCube(brightness: CameraRawTables.Brightness) throws -> Data {
         // A curve that turns sharply would be rounded off by a coarse lookup.
         let sharp = curveOutgrowsTable(after: CameraRawTables.stages(for: perPixel, brightness: brightness))
@@ -54,7 +54,9 @@ nonisolated extension CameraRawSettings {
             } }
         }
         guard let image = lattice.makeImage() else { throw ExportError.render }
-        let graded = try DeepLayer.canonical(try perPixel.apply(image, brightness: brightness, sixteenBit: true))
+        var settings = perPixel
+        if settings.skinTone?.group != nil { settings.skinTone = nil }
+        let graded = try DeepLayer.canonical(try settings.apply(image, brightness: brightness, sixteenBit: true))
         guard let made = graded.data else { throw ExportError.render }
         var cube = [Float](repeating: 1, count: side * side * side * 4)
         for blue in 0..<side { for green in 0..<side {
@@ -254,6 +256,8 @@ extension LayerAdjustment {
     }
     /// Something only format version 33 and later hold.
     nonisolated var needsVersion33: Bool { cameraRawSettings?.skinTone != nil }
+    /// Whether it needs format version 34: Skin Tone for several people.
+    nonisolated var needsVersion34: Bool { cameraRawSettings?.skinTone?.group != nil }
     /// Something only format version 32 and later hold.
     nonisolated var needsVersion32: Bool {
         cameraRawMask.map { $0.person != nil || [.beard, .glasses, .clothes].contains($0.kind) } ?? false

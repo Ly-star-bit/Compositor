@@ -87,11 +87,15 @@ void adjust_camera_raw_clip_overlay(uint8_t *rgba, size_t width, size_t height, 
 // saturation 0…1, and luminance −1…1. `visualize` darkens pixels outside that point color.
 // `before`, `mixerTable` and `gradeTable` (null for none) are composed tables of `grid`³ colors: the basic grade's, run
 // before the curve, so nothing is rounded between them, and the Color Mixer's and Color Grading's, after it.
+// `people` (none where `peopleCount` is 0) are point colors too, one to a person, and a pixel is drawn together toward that of whoever's
+// place it is ahead of the others: `owners` has their numbers on a grid of `mapWidth` × `mapHeight` cells, and `toCells` (a, b, c, d,
+// x, y) takes the picture's pixels there.
 void adjust_camera_raw_curve_color(uint8_t *rgba, size_t width, size_t height, size_t stride,
                                    const float *toneLut, const float *redLut, const float *greenLut, const float *blueLut,
                                    double refineSaturation, const float *mixer, int pointCount, const float *points,
                                    const float *grade, double blending, double balance, int visualize,
-                                   const float *before, const float *mixerTable, const float *gradeTable, int grid);
+                                   const float *before, const float *mixerTable, const float *gradeTable, int grid,
+                                   const uint8_t *owners, int mapWidth, int mapHeight, const double *toCells, int peopleCount, const float *people);
 void adjust_camera_raw_effects(uint8_t *rgba, size_t width, size_t height, size_t stride,
                                double texture, double clarity, double dehaze,
                                double glow, int glowStyle, double glowRange, double glowSpread, double glowWarmth,
@@ -158,7 +162,8 @@ void adjust_camera_raw_curve_color_16(uint8_t *rgba, size_t width, size_t height
                                       const float *toneLut, const float *redLut, const float *greenLut, const float *blueLut,
                                       double refineSaturation, const float *mixer, int pointCount, const float *points,
                                       const float *grade, double blending, double balance, int visualize,
-                                      const float *before, const float *mixerTable, const float *gradeTable, int grid);
+                                      const float *before, const float *mixerTable, const float *gradeTable, int grid,
+                                      const uint8_t *owners, int mapWidth, int mapHeight, const double *toCells, int peopleCount, const float *people);
 void adjust_camera_raw_detail_16(uint8_t *rgba, size_t width, size_t height, size_t stride,
                                  double sharpenAmount, double sharpenRadius, double sharpenDetail, double sharpenMasking,
                                  double noiseLuminance, double noiseLuminanceDetail, double noiseLuminanceContrast,

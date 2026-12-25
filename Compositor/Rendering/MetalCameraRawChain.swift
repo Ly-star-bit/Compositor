@@ -135,10 +135,11 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
     /// `settings` on the photo, or on `part` of it alone. `brightness` is what the adaptive sliders read from the photo before
     /// any change (`CameraRawTables.brightness`), `scale` pixels here per layer pixel and `seed` the grain's, all as `apply` is
     /// given them.
+    /// `place`: what takes the photo's pixels to where they lie in the document.
     /// `keepsNoiseLevel`: the noise in the photo may stay as it was last measured, for a slider being held; measured again it
     /// costs a run over the whole photo.
     func picture(_ settings: CameraRawSettings, of source: Source, brightness: CameraRawTables.Brightness, scale: Double, seed: UInt32,
-                 part: Region? = nil, keepsNoiseLevel: Bool = false) throws -> Picture {
+                 part: Region? = nil, place: CGAffineTransform = .identity, keepsNoiseLevel: Bool = false) throws -> Picture {
         guard !Thread.isMainThread else { throw Failure.mainThread }
         guard source.fits(settings), handles(settings, width: source.width, height: source.height, deep: source.deep, part: part),
               part?.isInside(source.whole) != false else { throw Failure.unsupported }
@@ -146,7 +147,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         var rest = settings.normalized
         if rest.optics.usesLens { rest.optics = rest.optics.withoutLens.normalized }
         rest.geometry = CameraRawGeometrySettings()
-        rest = rest.withSkinTone(brightness: brightness, longSide: Double(max(source.width, source.height)) / (scale > 0 ? scale : 1))
+        rest = rest.withSkinTone(brightness: brightness, longSide: Double(max(source.width, source.height)) / (scale > 0 ? scale : 1), place: place)
         let job = Job(rest, source: source, brightness: brightness, scale: scale > 0 ? scale : 1, seed: seed)
         return try working {
             do {
@@ -219,7 +220,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
     }
     private func emptyIfAsked() {
         guard empties.withLock({ asked in defer { asked = false }; return asked }) else { return }
-        textures = []; buffers = [:]
+        textures = []; buffers = [:]; ownersMap = nil
     }
 
     // MARK: The stages
@@ -418,6 +419,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         static let tint: Int32 = 1, before: Int32 = 2, curve: Int32 = 4, mixer: Int32 = 8, grade: Int32 = 16
     }
     fileprivate struct Point { var at = SIMD3<Float>(), shift = SIMD3<Float>(), reach = SIMD3<Float>(), color = SIMD3<Float>(), uniformity: Float = 0, current: Float = 0 }
+    fileprivate struct People { var turn = SIMD4<Float>(), from = SIMD2<Float>(), size = SIMD2<Int32>(), count: Int32 = 0, pad: Int32 = 0 }
     fileprivate struct ComposedStage {
         var table = (Int32(-1), Int32(-1), Int32(-1), Int32(-1), Int32(-1), Int32(-1), Int32(-1), Int32(-1))
         var weight = (Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0))
@@ -437,7 +439,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
             blue = curve.channelTable(curve.blue)
         let curves = (0..<256).map { SIMD4<Float>(tone[$0], red[$0], green[$0], blue[$0]) }
         let mixing = CameraRawTables.mixerStages(for: s.mixer), grading = CameraRawTables.gradingStages(for: s.grading)
-        let folds = s.mixer.drawnPoints.isEmpty && s.curve.refineSaturation == 0 && !s.curveOutgrowsTable(after: job.after)
+        let folds = !s.mixer.drawsPoints && s.curve.refineSaturation == 0 && !s.curveOutgrowsTable(after: job.after)
         guard job.paintsColor, !folds else {
             let folded = job.paintsColor && s.curve.adjusts
             let table = try composed(job.after, curves: folded ? curves : nil, later: job.paintsColor ? mixing + grading : [],
@@ -446,26 +448,48 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         }
         let before = try composed(job.after, name: "after"), mixer = try composed(mixing, name: "mixer"),
             grade = try composed(grading, name: "grade")
-        let given = s.mixer.pointFloats
-        let points = stride(from: 0, to: given.count, by: CameraRawPointColor.numbers).map { i -> Point in
-            func three(_ at: Int) -> SIMD3<Float> { SIMD3(given[i + at], given[i + at + 1], given[i + at + 2]) }
-            return Point(at: three(0), shift: three(3), reach: three(6), color: three(10), uniformity: given[i + 9], current: given[i + 13])
-        }
+        let points = Self.points(s.mixer.drawnPoints)
         let uses = Color.curve | (before == nil ? 0 : Color.before) | (mixer == nil ? 0 : Color.mixer) | (grade == nil ? 0 : Color.grade)
         try color(from, to: to, job, most: most,
                   Color(refine: Float(curve.refineSaturation / 100), points: Int32(points.count), uses: uses),
-                  before: before, curves: curves, mixer: mixer, points: points, grade: grade)
+                  before: before, curves: curves, mixer: mixer, points: points, grade: grade, skins: s.mixer.skins)
+    }
+    private static func points(_ colors: [CameraRawPointColor]) -> [Point] {
+        let given = CameraRawMixerSettings.floats(of: colors)
+        return stride(from: 0, to: given.count, by: CameraRawPointColor.numbers).map { i -> Point in
+            func three(_ at: Int) -> SIMD3<Float> { SIMD3(given[i + at], given[i + at + 1], given[i + at + 2]) }
+            return Point(at: three(0), shift: three(3), reach: three(6), color: three(10), uniformity: given[i + 9], current: given[i + 13])
+        }
     }
     private func color(_ from: Layer, to: Layer, _ job: Job, most: Float, _ parameters: Color, before: MTLBuffer? = nil,
-                       curves: [SIMD4<Float>] = [], mixer: MTLBuffer? = nil, points: [Point] = [], grade: MTLBuffer? = nil) throws {
-        let none = try scratch("none", 16)
+                       curves: [SIMD4<Float>] = [], mixer: MTLBuffer? = nil, points: [Point] = [], grade: MTLBuffer? = nil,
+                       skins: DrawnSkinTones? = nil) throws {
+        let none = try scratch("none", 16), owners = try skins.map { try self.owners($0.map) }
+        let group = skins.map { skins in
+            let to = skins.toCells
+            return People(turn: SIMD4(Float(to.a), Float(to.b), Float(to.c), Float(to.d)), from: SIMD2(Float(to.tx), Float(to.ty)),
+                          size: [Int32(skins.map.width), Int32(skins.map.height)], count: Int32(skins.points.count))
+        } ?? People()
         try pass("cr_color", from, to: to, most: most) { encoder in
             encoder.set(parameters, 1)
             for (index, buffer) in [(2, before), (4, mixer), (6, grade)] { encoder.setBuffer(buffer ?? none, offset: 0, index: index) }
             encoder.set(curves.isEmpty ? [SIMD4<Float>()] : curves, 3)
             encoder.set(points.isEmpty ? [Point()] : points, 5)
+            encoder.setBuffer(owners ?? none, offset: 0, index: 7)
+            encoder.set(group, 8)
+            encoder.set(skins.map { Self.points($0.points) } ?? [Point()], 9)
         }
     }
+    /// Whose each place is, on the GPU once for as long as the same map is drawn.
+    private func owners(_ map: PeopleMap) throws -> MTLBuffer {
+        if let known = buffers["owners"], ownersMap === map { return known }
+        let owners = map.owners
+        guard let made = device.makeBuffer(bytes: owners, length: owners.count, options: .storageModeShared) else { throw Failure.outOfMemory }
+        buffers["owners"] = made
+        ownersMap = map
+        return made
+    }
+    private var ownersMap: PeopleMap?
 
     /// `stages`, then `curves` and `later`, as one table: `CameraRawTables.compose`, and `foldingColor` with the latter two.
     private func composed(_ stages: [CameraRawStage], curves: [SIMD4<Float>]? = nil, later: [CameraRawStage] = [],

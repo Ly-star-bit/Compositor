@@ -5,11 +5,12 @@ import Foundation
 /// Adjustment layers moved with their group. One has no pixels, so it isn't among `groupTransformMembers` and doesn't size
 /// the box, but its mask says which part of the picture it changes, and goes where that part goes. Without a mask, or with
 /// one of a single tone, it changes the whole canvas and stays as it is. A liquify layer's warp was made for what lies under
-/// it, so that layer goes along with or without a mask.
+/// it, so that layer goes along with or without a mask; and so does what Camera Raw's Skin Tone knows of where people are.
 extension ImageLayer {
-    /// Whether the layer is an adjustment of part of the picture, moving with it: by its mask, or as a liquify layer that
-    /// moves anything.
-    var adjustsPart: Bool { masksPart || isLiquifyLayer && adjustment?.liquifySettings?.drawn != nil }
+    /// Whether the layer is an adjustment of part of the picture, moving with it: by its mask, as a liquify layer that
+    /// moves anything, or as a Camera Raw layer that evens several people's skin, each where they are.
+    var adjustsPart: Bool { masksPart || isLiquifyLayer && adjustment?.liquifySettings?.drawn != nil || skinToneGroup != nil }
+    fileprivate var skinToneGroup: SkinToneGroup? { adjustment?.cameraRawSettings?.skinTone?.group }
     /// Whether it's an adjustment whose mask goes along: linked and more than one tone.
     fileprivate var masksPart: Bool {
         guard adjustment != nil, let mask, mask.isLinked else { return false }
@@ -125,6 +126,15 @@ extension LiquifyLayerSettings {
     }
 }
 
+private extension SkinToneGroup {
+    /// The same people where they are once their group's box, moved to `draft`, is distorted into `shape`. Nil for a folded one.
+    func distorted(draft: LayerTransform, shape: [CGPoint], canvas: CGSize) -> SkinToneGroup? {
+        guard DistortWarp.isConvex(shape) else { return nil }
+        let back = CanvasMove(upright: shape, to: CGSize(width: 1, height: 1)), forward = back.inverse
+        return redrawn(over: canvas, back: { draft.point(back.point($0)) }, forward: { forward.point(draft.unit($0)) })
+    }
+}
+
 /// A liquify layer's settings as shown while its group is transformed: from where they start, and as last distorted, reused
 /// while the distortion is unchanged.
 struct GroupLiquifyCache {
@@ -194,8 +204,14 @@ extension EditorSession {
     }
 
     /// An adjustment layer's settings as they show on the canvas, a liquify layer's warp lying where a transform of its group
-    /// in progress has it. Other ways of drawing leave a distortion out until it's applied, as they do for the mask.
+    /// in progress has it, and so the people Skin Tone evens. Other ways of drawing leave a distortion out until it's applied, as
+    /// they do for the mask.
     func displayedAdjustment(for layer: ImageLayer) -> LayerAdjustment? {
+        if layer.skinToneGroup != nil, let edit = transformEdit, let group = edit.group, group.originals[layer.id] != nil {
+            var result = layer.adjustment
+            result?.cameraRaw = layer.adjustment!.cameraRaw.moved(by: Self.move(of: layer, with: group, to: edit.draft))
+            return result
+        }
         guard let edit = transformEdit, let group = edit.group, group.originals[layer.id] != nil, let canvas = document?.size, layer.isLiquifyLayer,
               var result = layer.adjustment, let old = result.liquifySettings, old.drawn != nil else {
             if transformEdit == nil, !groupLiquifyCache.isEmpty { groupLiquifyCache = [:] }
@@ -216,11 +232,22 @@ extension EditorSession {
         return result.placed(by: LayerTransform(origin: .zero, size: canvas))
     }
 
+    /// Where a layer's box takes what lies in it as it goes from one place to another.
+    private static func move(of place: LayerTransform, to other: LayerTransform) -> CGAffineTransform {
+        place.unitToDocument.inverted().concatenating(other.unitToDocument)
+    }
+    /// Where the people `layer` evens go as `group`'s box goes to `draft`: with their photo, which stays upright in its own box where
+    /// it was turned and is squeezed, as a layer over all of the canvas wouldn't.
+    private static func move(of layer: ImageLayer, with group: TransformGroup, to draft: LayerTransform) -> CGAffineTransform {
+        let place = group.companions[layer.id].flatMap { group.originals[$0] } ?? layer.transform
+        return move(of: place, to: place.following(from: group.box, to: draft))
+    }
+
     /// The mask of `layer`, when it's a gradient made in the Camera Raw panel, taken with its layer to `place`: the gradient
     /// there, and its mask over all of the canvas. Nil for any other, and for one turned or squeezed into what isn't one.
     private func gradient(of layer: ImageLayer, at place: LayerTransform, limit: CGFloat? = nil) -> (source: CameraRawMaskSource, mask: LayerMask)? {
         guard let canvas = document?.size, var mask = layer.mask, let source = layer.adjustment?.cameraRawMask, source.kind.isGradient,
-              let moved = source.moved(by: CanvasMove(layer.maskTransform.unitToDocument.inverted().concatenating(place.unitToDocument))),
+              let moved = source.moved(by: CanvasMove(Self.move(of: layer.maskTransform, to: place))),
               let drawn = try? moved.gradient(over: canvas, limit: limit) else { return nil }
         mask = mask.replacing(drawn)
         mask.placement = LayerTransform(origin: .zero, size: canvas, sampling: place.sampling)
@@ -228,8 +255,18 @@ extension EditorSession {
     }
 
     /// After a group was moved, inside its edit: the adjustments' masks that covered the canvas in `before` cover it again,
-    /// and a warp that ended at its edge goes on over what was brought in from past it.
-    func keepAdjustmentsReaching(from before: CanvasDocument) {
+    /// and a warp that ended at its edge goes on over what was brought in from past it. The people Skin Tone evens are where they
+    /// went, each layer's with the photo it has in `companions`.
+    func keepAdjustmentsReaching(from before: CanvasDocument, with companions: [UUID: UUID] = [:]) {
+        func place(_ id: UUID, in document: CanvasDocument?) -> LayerTransform? { document?.layers.first { $0.id == id }?.transform }
+        for was in before.layers where was.skinToneGroup != nil {
+            guard let index = document?.layers.firstIndex(where: { $0.id == was.id }), let now = document?.layers[index].transform,
+                  !now.samePlacement(as: was.transform), let raw = was.adjustment?.cameraRaw else { continue }
+            let photo = companions[was.id].flatMap { id in place(id, in: before).flatMap { from in place(id, in: document).map { (from, $0) } } } ?? (was.transform, now)
+            document?.layers[index].adjustment?.cameraRaw = raw.moved(by: Self.move(of: photo.0, to: photo.1))
+            // Only its mask is a reason for the layer itself to go.
+            if !was.masksPart { document?.layers[index].transform = was.transform }
+        }
         for was in before.layers where was.isLiquifyLayer {
             guard let index = document?.layers.firstIndex(where: { $0.id == was.id }), let now = document?.layers[index].transform,
                   !now.samePlacement(as: was.transform),
@@ -267,6 +304,10 @@ extension EditorSession {
                 self.document?.layers[index].adjustment?.liquifySettings = settings
                 self.document?.layers[index].place(at: moved)
             }
+        }
+        if let people = layer.skinToneGroup {
+            let moved = people.moved(by: Self.move(of: layer, with: group, to: edit.draft))
+            self.document?.layers[index].adjustment?.cameraRawSettings?.skinTone?.group = moved.distorted(draft: edit.draft, shape: corners, canvas: document.size) ?? moved
         }
         guard layer.masksPart, let mask = layer.mask else { return true }
         do {

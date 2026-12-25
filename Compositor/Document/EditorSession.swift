@@ -823,9 +823,10 @@ final class EditorSession {
             guard let box = groupTransformBox else { return }
             // A retouch's adjustments and folders have no pixels to size the box by, but go with the photo they lie on, as
             // any other adjustment does with what it's masked to.
-            let moving = members + retouchCompanions(of: members).map(\.layer) + maskedAdjustments(with: members).map(\.layer)
+            let adjustments = maskedAdjustments(with: members), moving = members + retouchCompanions(of: members).map(\.layer) + adjustments.map(\.layer)
+            let companions = Dictionary(adjustments.compactMap { pair in pair.with.map { (pair.layer.id, $0.id) } }, uniquingKeysWith: { first, _ in first })
             transformEdit = TransformEdit(layerID: layer.id, draft: box, persistent: persistent,
-                group: TransformGroup(box: box, originals: Dictionary(moving.map { ($0.id, $0.transform) }, uniquingKeysWith: { first, _ in first })))
+                group: TransformGroup(box: box, originals: Dictionary(moving.map { ($0.id, $0.transform) }, uniquingKeysWith: { first, _ in first }), companions: companions))
             return
         }
         // An unlinked mask, when selected, transforms on its own; linked, layer and mask move together.
@@ -890,7 +891,7 @@ final class EditorSession {
                 document?.layers[index].transform = moved
                 redrawShape(at: index)
             }
-            keepAdjustmentsReaching(from: before)
+            keepAdjustmentsReaching(from: before, with: group.companions)
             endEdit()
             return
         }

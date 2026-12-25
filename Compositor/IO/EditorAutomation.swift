@@ -577,9 +577,21 @@ final class EditorAutomation {
                 "opacity": layer.opacity, "blend_mode": layer.blendMode.rawValue, "has_mask": layer.mask != nil,
                 "transform": ["x": t.origin.x, "y": t.origin.y, "width": t.size.width, "height": t.size.height,
                               "rotation": t.rotation, "flip_x": t.flipX, "flip_y": t.flipY] as [String: Any],
-                "adjustment": layer.adjustment.flatMap { Self.encoded(Self.populated($0)) } ?? NSNull(),
+                "adjustment": layer.adjustment.flatMap(Self.sent) ?? NSNull(),
                 "text_style": layer.liveText.flatMap { Self.encoded($0.style) } ?? NSNull(),
                 "shape_style": layer.liveShape.flatMap { Self.encoded($0.style) } ?? NSNull()]
+    }
+
+    /// `adjustment` as `get_project` gives it: without the map of who is where in Skin Tone's picture, long and of no use there.
+    static func sent(_ adjustment: LayerAdjustment) -> Any? {
+        guard var fields = encoded(populated(adjustment)) as? [String: Any] else { return nil }
+        if var raw = fields["cameraRawSettings"] as? [String: Any], var tone = raw["skinTone"] as? [String: Any], var group = tone["group"] as? [String: Any] {
+            group["map"] = nil
+            tone["group"] = group
+            raw["skinTone"] = tone
+            fields["cameraRawSettings"] = raw
+        }
+        return fields
     }
 
     /// Fills in the optional settings slot for `adjustment.kind` so `get_project` exposes its parameters instead of
@@ -645,6 +657,21 @@ final class EditorAutomation {
                 + "Change that mask in the layer's Camera Raw panel. A layer without a mask gets one from set_selection and add_mask.")
         }
         value.cameraRawMask = old.cameraRawMask
+        // Who is where in Skin Tone's picture isn't sent, and stays as well; what is set for each of them can be changed.
+        let tone = value.cameraRawSettings?.skinTone, was = sent?.cameraRawSettings?.skinTone
+        if let group = tone?.group {
+            guard let known = was?.group, group.map == known.map, group.place == known.place, group.people.map(\.point) == known.people.map(\.point) else {
+                throw Failure("Invalid setting for \"cameraRawSettings.skinTone.group\": who the people are, and where, is found in the picture and can only be read. "
+                    + "Send all of its people, in the order get_project gives them, with another uniformity, color or isLeftOut. "
+                    + "Even Skin Tone in the layer's Camera Raw panel finds them.")
+            }
+            for (index, person) in known.people.enumerated() {
+                // Without one, a person wouldn't be evened any more: that is what isLeftOut is for.
+                let color = group.people[index].color ?? person.color
+                value.cameraRawSettings?.skinTone?.group?.people[index].color = color
+                value.cameraRawSettings?.skinTone?.group?.people[index].isAutomatic = color == person.color && person.isAutomatic
+            }
+        } else if let tone, tone.color != was?.color { value.cameraRawSettings?.skinTone?.isAutomatic = false }
         // Nor are a liquify layer's brush moves: they stay with it, and so does the grid they're made on.
         let brush = old.liquifySettings?.brush
         if let brush, value.liquifySettings?.columns != brush.columns || value.liquifySettings?.rows != brush.rows {

@@ -550,7 +550,7 @@ nonisolated enum PixelFilter {
         case .cameraRaw: image = try settings.cameraRaw.apply(job.image, clipping: job.cameraRawClipping, scale: job.scale, seed: job.seed,
                                                                 visualizePointColor: job.visualizesPointColor, sharpenMask: job.showsSharpenMask,
                                                                 brightness: job.cameraRawBrightness, usesGPU: job.cameraRawUsesGPU,
-                                                                sixteenBit: job.sixteenBit, lensCache: job.cameraRawLensCache)
+                                                                sixteenBit: job.sixteenBit, place: job.mapping, lensCache: job.cameraRawLensCache)
         // Grain sits in layer pixels; the job's seed gives each application its own pattern.
         case .grain: image = try settings.grain.apply(job.image, unitsPerPixel: 1 / job.scale, seed: job.seed)
         case .dither: image = try settings.dither.apply(job.image)
@@ -900,6 +900,8 @@ final class FilterEdit {
     }
     var findsSkinTone = false
     var skinToneMessage: String?
+    /// Whom of several people its controls are for, by number; nil for everyone.
+    var skinTonePerson: Int?
     /// The layer's own pixels, for what the filter looks for in them.
     @ObservationIgnored lazy var photo = CameraRawMaskPicture(original.image)
     var cameraRawDrag: CameraRawDrag?
@@ -1917,8 +1919,11 @@ extension EditorSession {
     private func restoreFilterSettings(_ settings: FilterSettings, in edit: FilterEdit) {
         edit.changePress = nil
         edit.restoringSettings = true
+        let people = edit.settings.cameraRaw.skinTone?.group?.map
         updateFilter(settings, preview: edit.preview)
         edit.restoringSettings = false
+        // Whoever was chosen in Skin Tone may be someone else in this one, or not evened yet.
+        if settings.cameraRaw.skinTone?.group?.map != people || edit.chosenInSkinTone?.person.color == nil { edit.skinTonePerson = nil }
         // The point color chosen may have come with the step taken back.
         edit.cameraRawPointIndex = max(0, min(edit.cameraRawPointIndex, settings.cameraRaw.mixer.points.count - 1))
         if settings.cameraRaw.skinTone == nil { edit.samplesSkinTone = false }

@@ -409,9 +409,11 @@ final class ProjectWorkspace {
                 transform.origin.x += offset.width; transform.origin.y += offset.height
                 var mask = layer.mask
                 mask?.placement?.origin.x += offset.width; mask?.placement?.origin.y += offset.height
+                let adjustment = offset == .zero ? layer.adjustment
+                    : layer.adjustment?.moved(by: CanvasMove(CGAffineTransform(translationX: offset.width, y: offset.height)), canvas: sourceDocument.size)
                 return ImageLayer(id: mapping[layer.id]!, asset: layer.asset, name: layer.name, isVisible: layer.isVisible,
                     transform: transform, parentID: layer.parentID.flatMap { mapping[$0] }, isGroup: layer.isGroup,
-                    opacity: layer.opacity, blendMode: layer.blendMode, mask: mask, maskSourceID: layer.maskSourceID.flatMap { mapping[$0] }, adjustment: layer.adjustment, shape: layer.shape, effects: layer.effects, text: layer.text,
+                    opacity: layer.opacity, blendMode: layer.blendMode, mask: mask, maskSourceID: layer.maskSourceID.flatMap { mapping[$0] }, adjustment: adjustment, shape: layer.shape, effects: layer.effects, text: layer.text,
                     gifAnimation: layer.gifAnimation, movie: layer.movie)
             }
             target.session.isProjectBusy = false
