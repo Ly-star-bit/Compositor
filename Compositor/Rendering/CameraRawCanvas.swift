@@ -146,11 +146,15 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         return count
     }
 
+    /// Whether what `shown` last gave has in it what the panel paints: the grade that takes its place isn't on the GPU yet.
+    private(set) var showedPaint = false
+
     /// What `layer` shows over `below`, opaque where `base` says it's clipped (its stack is), and a line saying which
     /// picture that is. `prints`: what `below` was made from (see `gpuLayers`), and the `images` they name.
     func shown(_ layer: ImageLayer, _ adjustment: LayerAdjustment, over below: CIImage, prints: ArraySlice<String>, images: KeptImages, clippedTo base: ImageLayer?,
                isRecolored: Bool, placement: GPUPlacement, session: EditorSession) -> (image: CIImage, print: String)? {
         guard let document = session.document else { return nil }
+        showedPaint = false
         let id = layer.id, settings = adjustment.cameraRaw
         // Its picture would be as long as the document: too long for the GPU, the frame is the Core Graphics canvas's from
         // the start, or it would go back there once the picture is made.
@@ -268,6 +272,7 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         if let edit, edit.preview, let preview, preview.id == id, let shown = placed(preview.image, edit.transform, with: preview.part) {
             // By its number: quick pictures come and go, and the next may well lie where the last one did.
             let line = "shown \(preview.part == nil ? "preview" : "part") \(preview.number)"
+            showedPaint = preview.part == nil && preview.settings == nil
             if preview.part == nil, let followed = following(shown, madeWith: preview.settings) { return (followed.image, "\(line) \(followed.print)") }
             return (shown, line)
         }
@@ -697,9 +702,20 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
     }
 }
 
-extension CameraRawSettings {
+nonisolated extension CameraRawSettings {
     /// Whether a picture graded with these has each pixel where its source does, to be followed color by color.
     var keepsPixelsInPlace: Bool { !adjustsGeometry && !optics.movesPixels && optics.lensCorrection == nil }
+    /// Only what takes pixels elsewhere: Geometry and the lens's correction.
+    var movesOnly: Self {
+        var result = Self()
+        result.geometry = geometry
+        result.optics.distortion = optics.distortion
+        result.optics.enableLensProfile = optics.enableLensProfile
+        result.optics.profileDistortion = optics.profileDistortion
+        result.optics.profileVignetting = 0
+        result.optics.lens = optics.lens
+        return result
+    }
     /// Whether it has each pixel where one graded with `other` does.
     func keepsPixels(where other: Self) -> Bool {
         geometry == other.geometry && optics.distortion == other.optics.distortion && optics.enableLensProfile == other.optics.enableLensProfile

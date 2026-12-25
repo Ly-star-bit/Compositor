@@ -582,20 +582,20 @@ struct CameraRawTests {
         #expect(untouched == originalBlack)
 
         let red = try image(red: 1, green: 0, blue: 0)
-        let scope = try #require(CameraRawScope.make(red))
-        let hottest = scope.vectorscope.enumerated().max { $0.element < $1.element }?.offset ?? 0
-        #expect(hottest % CameraRawScope.scopeSide > CameraRawScope.scopeSide / 2, "red sits on the right of the vectorscope")
+        let colors = try #require(CameraRawScope.make(red, for: ScopeRequest(modes: [.vectorscope]))?.colors)
+        let hottest = colors.cells.enumerated().max { $0.element < $1.element }?.offset ?? 0
+        #expect(hottest / ScopeColors.side < ScopeColors.side / 4 && hottest % ScopeColors.side < ScopeColors.side / 2, "red sits near the top, a little to the left")
     }
 
     @Test func scopeSamplingChangesAtFourMegapixelsWithoutChangingColors() throws {
-        // The C kernel divides rows among 16 bands, rounding each band's sample count up.
-        for (width, height, count) in [(2000, 2000, 256_000), (2001, 2000, 64_256)] {
+        // Every fourth pixel each way, then every eighth.
+        for (width, height, count) in [(2000, 2000, 500 * 500), (2001, 2000, 251 * 250)] {
             let red = try image(width: width, height: height, red: 1, green: 0, blue: 0)
             let scope = try #require(CameraRawScope.make(red))
             #expect(scope.red[255] == Double(count))
             #expect(scope.green[0] == Double(count) && scope.blue[0] == Double(count))
             #expect(scope.red.reduce(0, +) == Double(count))
-            #expect(scope.vectorscope.reduce(0, +) == Double(count))
+            #expect(scope.waves == nil && scope.colors == nil, "nothing else was asked for")
         }
     }
 

@@ -27,6 +27,19 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         let corner: NSPoint
         let right: Bool
     }
+    /// A panel whose size is the person's to set: no smaller than `least`, `opening` to begin with, then as it was left, kept
+    /// between launches under `key`.
+    struct Sizing {
+        let least: NSSize, opening: NSSize
+        let key: String
+        /// The size it opens at, with `room` for it on the screen: it may have been left on a larger one.
+        static func size(_ sizing: Self, stored: String?, in room: NSSize?) -> NSSize {
+            let size = stored.map(NSSizeFromString) ?? sizing.opening, isSize = size.width > 0 && size.height > 0
+            let wanted = isSize ? size : sizing.opening, room = room ?? wanted
+            return NSSize(width: max(sizing.least.width, min(wanted.width, room.width)), height: max(sizing.least.height, min(wanted.height, room.height)))
+        }
+    }
+    private var sizing: Sizing?
     /// Per panel, or per group of panels that share one (`sharing`), so a panel reopens where it was left.
     private static var positions: [String: Position] = [:]
     let identifier: NSUserInterfaceItemIdentifier
@@ -34,6 +47,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     /// The key its position is remembered under: its own name, or a group's.
     private let positionKey: String
     var onClose: (() -> Void)?
+    /// The person has made it larger or smaller.
+    var onResize: (() -> Void)?
     private var panel: NSPanel?
     private var dismissing = false
     private var placement: FloatingPanelPlacement = .automatic
@@ -51,8 +66,10 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     /// `showsCloseButton` for a panel with no Cancel or Done of its own to close it by, such as the Retouch menu's.
-    func show(title: String, content: some View, placement: FloatingPanelPlacement = .automatic, showsCloseButton: Bool = false) {
+    /// `sizing` for one that can be made larger.
+    func show(title: String, content: some View, placement: FloatingPanelPlacement = .automatic, showsCloseButton: Bool = false, sizing: Sizing? = nil) {
         self.placement = placement
+        self.sizing = sizing
         let panel = self.panel ?? makePanel()
         let wasVisible = panel.isVisible
         let topLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
@@ -64,7 +81,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             .toggleStyle(.checkbox).panelTitle(title)))
         // Docked panels fill the window we size. An intrinsic SwiftUI height of zero (a scroll view
         // waiting for a proposed height) must not collapse the content.
-        if placement == .dockedToMainWindowRight {
+        if placement == .dockedToMainWindowRight || sizing != nil {
             host.sizingOptions = []
             host.autoresizingMask = [.width, .height]
         }
@@ -76,7 +93,15 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         } else {
             removeFrameObserver()
             // The content reaches up under the title bar, so the panel is that much taller than it.
-            let size = host.fittingSize
+            var size = host.fittingSize
+            if let sizing {
+                panel.styleMask.insert(.resizable)
+                panel.contentMinSize = NSSize(width: sizing.least.width, height: sizing.least.height + PanelTitleBar.standardHeight)
+                let there = wasVisible ? panel.screen : Self.positions[positionKey].flatMap { left in NSScreen.screens.first { $0.frame.insetBy(dx: -1, dy: -1).contains(left.corner) } }
+                let room = (there ?? documentWindow()?.screen ?? NSScreen.main)?.visibleFrame.size
+                size = Sizing.size(sizing, stored: UserDefaults.standard.string(forKey: sizing.key),
+                                   in: room.map { NSSize(width: $0.width, height: $0.height - PanelTitleBar.standardHeight) })
+            }
             if size.width > 0, size.height > 0 {
                 panel.setContentSize(NSSize(width: size.width, height: size.height + PanelTitleBar.standardHeight))
             }
@@ -101,6 +126,27 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         remember(panel)
     }
 
+    /// Makes one that can be larger hold `size` at least, growing down from its top left corner and no farther than its screen.
+    func grow(to size: NSSize) {
+        guard let panel, panel.isVisible, sizing != nil else { return }
+        let old = panel.frame, height = size.height + PanelTitleBar.standardHeight, visible = panel.screen?.visibleFrame.size ?? old.size
+        let made = NSSize(width: min(max(old.width, size.width), max(old.width, visible.width)), height: min(max(old.height, height), max(old.height, visible.height)))
+        guard made != old.size else { return }
+        let frame = NSRect(x: old.minX, y: old.maxY - made.height, width: made.width, height: made.height)
+        panel.setFrame(NSRect(origin: Self.onScreen(frame), size: made), display: true, animate: false)
+        keepSize(panel)
+    }
+    private func keepSize(_ panel: NSWindow) {
+        guard let sizing else { return }
+        UserDefaults.standard.set(NSStringFromSize(NSSize(width: panel.frame.width, height: panel.frame.height - PanelTitleBar.standardHeight)), forKey: sizing.key)
+    }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard let panel else { return }
+        remember(panel)
+        keepSize(panel)
+        onResize?()
+    }
+
     /// Hides the panel without reporting a close.
     func close() {
         guard let panel, panel.isVisible else { return }
@@ -112,6 +158,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     var isVisible: Bool { panel?.isVisible == true }
+    var isKey: Bool { panel?.isKeyWindow == true }
 
     func bringToFront() { panel?.makeKeyAndOrderFront(nil) }
 
@@ -135,11 +182,11 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         Self.positions[positionKey] = Position(corner: NSPoint(x: right ? frame.maxX : frame.minX, y: frame.maxY), right: right)
     }
 
-    /// `frame`'s origin moved as little as needed for it to sit wholly on the screen it's mostly on.
+    /// `frame`'s origin moved as little as needed for it to sit wholly on the screen it's mostly on, or its top left corner.
     private static func onScreen(_ frame: NSRect) -> NSPoint {
         let screen = NSScreen.screens.max { $0.visibleFrame.intersection(frame).area < $1.visibleFrame.intersection(frame).area }
         guard let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return frame.origin }
-        return NSPoint(x: min(max(frame.minX, visible.minX), visible.maxX - frame.width),
+        return NSPoint(x: max(min(frame.minX, visible.maxX - frame.width), visible.minX),
                        y: min(max(frame.minY, visible.minY), visible.maxY - frame.height))
     }
 

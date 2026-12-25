@@ -348,48 +348,6 @@ static void write_premultiplied(uint8_t *p, double r, double g, double b, double
     p[2] = (uint8_t)fmin(alpha, fmax(0.0, round(b * alpha)));
 }
 
-void camera_raw_scope(const uint8_t *rgba, size_t width, size_t height, size_t stride, int step, double *bins, double *scope,
-                      int side) {
-    enum { bands = 16 };
-    size_t binCount = 256 * 3, scopeCount = (size_t)side * side;
-    double *parts = calloc(bands * (binCount + scopeCount), sizeof(double));
-    if (!parts) return;
-    size_t rows = (height + bands - 1) / bands;
-    dispatch_apply(bands, DISPATCH_APPLY_AUTO, ^(size_t band) {
-        double *histogram = parts + band * (binCount + scopeCount), *plot = histogram + binCount;
-        size_t end = (band + 1) * rows < height ? (band + 1) * rows : height;
-        for (size_t y = band * rows; y < end; y += step) {
-            const uint8_t *row = rgba + y * stride;
-            for (size_t x = 0; x < width; x += step) {
-                const uint8_t *p = row + x * 4;
-                double alpha = p[3];
-                if (!alpha) continue;
-                double red = fmin(1.0, p[0] / alpha), green = fmin(1.0, p[1] / alpha), blue = fmin(1.0, p[2] / alpha);
-                double w = alpha / 255.0;
-                histogram[(int)lround(red * 255)] += w;
-                histogram[256 + (int)lround(green * 255)] += w;
-                histogram[512 + (int)lround(blue * 255)] += w;
-                double top = fmax(red, fmax(green, blue)), bottom = fmin(red, fmin(green, blue)), chroma = top - bottom;
-                if (chroma <= 1e-4 || top <= 1e-4) continue;
-                double hue = top == red ? (green - blue) / chroma : top == green ? 2 + (blue - red) / chroma : 4 + (red - green) / chroma;
-                hue /= 6;
-                if (hue < 0) hue += 1;
-                double angle = hue * 2 * M_PI, saturation = chroma / top;
-                int column = (int)((0.5 + cos(angle) * saturation * 0.48) * side), line = (int)((0.5 + sin(angle) * saturation * 0.48) * side);
-                column = column < 0 ? 0 : column >= side ? side - 1 : column;
-                line = line < 0 ? 0 : line >= side ? side - 1 : line;
-                plot[line * side + column] += w;
-            }
-        }
-    });
-    for (int band = 0; band < bands; ++band) {
-        const double *histogram = parts + band * (binCount + scopeCount);
-        for (size_t i = 0; i < binCount; ++i) bins[i] += histogram[i];
-        for (size_t i = 0; i < scopeCount; ++i) scope[i] += histogram[binCount + i];
-    }
-    free(parts);
-}
-
 int camera_raw_lookup_is_valid(const float *table, int grid) {
     if (!table || grid != 33) return 0;
     size_t count = (size_t)grid * grid * grid * 3;
@@ -793,24 +751,26 @@ void adjust_colored_vignette(uint8_t *rgba, size_t width, size_t height, size_t 
     }
 }
 
-void adjust_camera_raw_clip_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride, int shadows, int highlights) {
+static inline void paint_clipped(double *c, int highlight) {
+    for (int i = 0; i < 3; ++i) c[i] = c[i] * 0.35 + (i == (highlight ? 0 : 2) ? 0.65 : 0);
+}
+
+void adjust_camera_raw_clip_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride, const uint8_t *graded, size_t gradedStride,
+                                    int shadows, int highlights) {
     if (!shadows && !highlights) return;
     for (size_t y = 0; y < height; ++y) {
-        uint8_t *row = rgba + y * stride;
         for (size_t x = 0; x < width; ++x) {
-            uint8_t *p = row + x * 4;
-            double alpha = p[3];
-            if (!alpha) continue;
-            double r = fmin(1.0, p[0] / alpha);
-            double g = fmin(1.0, p[1] / alpha);
-            double b = fmin(1.0, p[2] / alpha);
-            if (shadows && (r <= 0.5 / 255.0 || g <= 0.5 / 255.0 || b <= 0.5 / 255.0)) {
-                r *= 0.35; g *= 0.35; b = b * 0.35 + 0.65;
+            uint8_t *p = rgba + y * stride + x * 4;
+            const uint8_t *by = graded + y * gradedStride + x * 4;
+            double alpha = p[3], own = by[3], c[3], is[3];
+            if (!alpha || !own) continue;
+            for (int i = 0; i < 3; ++i) { c[i] = fmin(1.0, p[i] / alpha); is[i] = fmin(1.0, by[i] / own); }
+            if (shadows && (is[0] <= 0.5 / 255.0 || is[1] <= 0.5 / 255.0 || is[2] <= 0.5 / 255.0)) {
+                paint_clipped(c, 0);
+                paint_clipped(is, 0);
             }
-            if (highlights && (r >= 254.5 / 255.0 || g >= 254.5 / 255.0 || b >= 254.5 / 255.0)) {
-                r = r * 0.35 + 0.65; g *= 0.35; b *= 0.35;
-            }
-            write_premultiplied(p, r, g, b, alpha);
+            if (highlights && (is[0] >= 254.5 / 255.0 || is[1] >= 254.5 / 255.0 || is[2] >= 254.5 / 255.0)) paint_clipped(c, 1);
+            write_premultiplied(p, c[0], c[1], c[2], alpha);
         }
     }
 }

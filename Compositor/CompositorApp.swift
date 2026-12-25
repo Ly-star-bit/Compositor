@@ -214,8 +214,8 @@ struct CompositorApp: App {
                         Toggle("Pixel Grid (800% and above)", isOn: Binding(get: { session.showsPixelGrid },
                                                                               set: { session.showsPixelGrid = $0 }))
                             .assignableShortcut("Pixel Grid")
-                        // The whole picture's tones, apart from the filter dialogs' own histograms.
-                        Toggle("Histogram", isOn: Binding(get: { showsHistogram },
+                        // The whole picture's tones and colors, apart from the filter dialogs' own histograms.
+                        Toggle("Histogram and Scopes", isOn: Binding(get: { showsHistogram },
                                                           set: { HistogramPanels.setVisible($0, workspace: applicationDelegate.workspace) }))
                             .assignableShortcut("Histogram")
                         Toggle("History", isOn: Binding(get: { showsHistory },

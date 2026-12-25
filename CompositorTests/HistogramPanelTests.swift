@@ -51,17 +51,16 @@ struct HistogramPanelTests {
 
     /// The shares under the graph: each end of the range against everything counted, the highest channel's.
     @Test func clippingSharesCountTheEndsOfTheRange() {
-        let empty = Array(repeating: 0.0, count: CameraRawScope.scopeSide * CameraRawScope.scopeSide)
         var red = Array(repeating: 0.0, count: CameraRawScope.binCount)
         red[0] = 25; red[128] = 70; red[255] = 5
         var blue = Array(repeating: 0.0, count: CameraRawScope.binCount)
         blue[0] = 10; blue[128] = 90
-        let scope = CameraRawScope(red: red, green: red, blue: blue, vectorscope: empty)
+        let scope = CameraRawScope(red: red, green: red, blue: blue)
         #expect(scope.shadowClipping == 0.25)
         #expect(scope.highlightClipping == 0.05)
         let none = CameraRawScope(red: Array(repeating: 0, count: CameraRawScope.binCount),
                                   green: Array(repeating: 0, count: CameraRawScope.binCount),
-                                  blue: Array(repeating: 0, count: CameraRawScope.binCount), vectorscope: empty)
+                                  blue: Array(repeating: 0, count: CameraRawScope.binCount))
         #expect(none.shadowClipping == 0 && none.highlightClipping == 0, "nothing counted, nothing clipped")
     }
 
@@ -82,7 +81,7 @@ struct HistogramPanelTests {
         child.maskSourceID = base.id
         let session = EditorSession()
         session.document = CanvasDocument(width: side, height: side, layers: [base, child])
-        let scope = try #require(session.documentScope(side: 128))
+        let scope = try #require(session.scopePicture(side: 128).flatMap { CameraRawScope.make($0, step: 1) })
         // The child shows over the base's half and nowhere else: all that was counted is white.
         #expect(scope.highlightClipping == 1)
         #expect(scope.shadowClipping == 0)

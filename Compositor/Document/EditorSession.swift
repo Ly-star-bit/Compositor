@@ -506,6 +506,10 @@ final class EditorSession {
     @ObservationIgnored var sampledWhole: (snapshot: ProjectSnapshot, image: CGImage)?
     /// What the canvas shows for its Camera Raw layers.
     @ObservationIgnored var cameraRawPictures = CameraRawPictures()
+    /// The View menu's scopes, while they are open on this document.
+    @ObservationIgnored weak var scopes: DocumentScopes?
+    /// What `scopePicture` draws 16-bit and HDR layers from, by layer.
+    @ObservationIgnored var scopeCopies: [UUID: ScopeCopy] = [:]
     /// Spot Healing's strokes still being healed (see `heal`).
     @ObservationIgnored var healing: PendingHealing?
     var maskPaintWhite = false { didSet { refreshGradient() } }

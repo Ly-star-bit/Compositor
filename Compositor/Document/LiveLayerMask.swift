@@ -181,15 +181,17 @@ extension EditorSession {
     /// `sixteenBit`: into a 16-bit context, adjustments and clipping stacks keep 16 bits; with `hdr`, they keep light
     /// brighter than white too. `previews` draws what a color
     /// adjustment or filter is previewing in place of a layer's own pixels, as the canvas does; anything that writes
-    /// pixels out wants the committed picture and leaves it off.
+    /// pixels out wants the committed picture and leaves it off. `deep`: a layer's pixels at their full depth, of any size, to
+    /// draw in place of its 8-bit ones.
     func drawLiveComposite(_ document: CanvasDocument, in context: CGContext, onSurface: Bool = false, sixteenBit: Bool = false,
-                           hdr: Bool = false, previews: Bool = false, made: @escaping (UUID) -> (image: CGImage, frame: CGRect)? = { _ in nil }) {
+                           hdr: Bool = false, previews: Bool = false, deep: [UUID: CGImage] = [:],
+                           made: @escaping (UUID) -> (image: CGImage, frame: CGRect)? = { _ in nil }) {
         if !onSurface, document.layers.contains(where: { $0.adjustment != nil }) {
             // Part of the picture is drawn with as much round it as its adjustments read.
             let page = CGRect(origin: .zero, size: document.size)
             let reach = context.boundingBoxOfClipPath.integral.contains(page) ? 0 : min(document.samplingReach, CanvasDocument.partReach)
             AdjustmentSurface.draw(in: context, padding: reach, within: page, sixteenBit: sixteenBit, hdr: hdr) {
-                self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr, previews: previews, made: made)
+                self.drawLiveComposite(document, in: $0, onSurface: true, sixteenBit: sixteenBit, hdr: hdr, previews: previews, deep: deep, made: made)
             }
             return
         }
@@ -220,7 +222,7 @@ extension EditorSession {
                         blendMode: mode, mask: nil, in: target)
                     return
                 }
-                LayerRenderer.draw(image, transform: transform, center: transform.center, opacity: opacity,
+                LayerRenderer.draw(deep[id] ?? image, transform: transform, center: transform.center, opacity: opacity,
                     blendMode: mode, mask: mask, in: target)
             }
             let mode = self.displayedBlendMode(for: layer)
@@ -244,7 +246,7 @@ extension EditorSession {
             let transform = self.displayedTransform(for: layer), committed = self.displayedLayer(for: layer, onCanvas: previews)
             let displayed = previews ? (self.colorPreviewLayer(for: committed, transform: transform) ?? committed) : committed
             guard let image = displayed.asset?.image else { return false }
-            LayerRenderer.draw(image, transform: transform, center: transform.center, in: target)
+            LayerRenderer.draw(deep[id] ?? image, transform: transform, center: transform.center, in: target)
             return true
         }
         live.made = made

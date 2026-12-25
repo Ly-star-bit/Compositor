@@ -1,10 +1,13 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The View menu's histogram panel: the whole picture's tones, there for as long as it is open, apart from the
+/// The View menu's panel of scopes: the whole picture's tones and colors, there for as long as it is open, apart from the
 /// filter dialogs' own histograms.
 @MainActor enum HistogramPanels {
     private static let controller = FloatingPanelController(name: "Histogram")
+    /// Kept while the app runs, with its reference, though the panel is closed.
+    static let scopes = DocumentScopes()
     /// Whether the panel is open, kept between launches: it is a view to leave on, as the Navigator is.
     static let visibleKey = "histogram.visible"
     /// The app is quitting, and every window is being closed on the way out.
@@ -15,15 +18,45 @@ import SwiftUI
     /// A close button: the panel has no Cancel or Done to close it by, as the edit dialogs do.
     static func show(_ workspace: ProjectWorkspace) {
         // Not while the app is quitting: its windows are closed on the way out, which is not the person closing this.
-        controller.onClose = { if !isTerminating { UserDefaults.standard.set(false, forKey: visibleKey) } }
-        controller.show(title: String(localized: "Histogram"), content: HistogramPanelView(workspace: workspace), showsCloseButton: true)
+        controller.onClose = {
+            scopes.stop()
+            if !isTerminating { UserDefaults.standard.set(false, forKey: visibleKey) }
+        }
+        controller.onResize = { [weak workspace] in workspace.map { giveKeysBack(to: $0) } }
+        follower = follower ?? NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: nil) { note in
+            MainActor.assumeIsolated { gaveUpKeys(note.object as? NSWindow) }
+        }
+        let least = HistogramPanelView.size(for: HistogramPanelView.storedModes)
+        controller.show(title: String(localized: "Histogram and Scopes"), content: HistogramPanelView(workspace: workspace), showsCloseButton: true,
+                        sizing: .init(least: HistogramPanelView.least, opening: least, key: "histogram.size"))
         UserDefaults.standard.set(true, forKey: visibleKey)
     }
 
     static func hide() {
         UserDefaults.standard.set(false, forKey: visibleKey)
         controller.close()
+        // The panel only leaves the screen: its views stay, and don't hear of it.
+        scopes.stop()
     }
+
+    /// The window that had the keyboard before the panel took it.
+    private static weak var typedIn: NSWindow?
+    private static var follower: NSObjectProtocol?
+    static func gaveUpKeys(_ window: NSWindow?) {
+        // Nor the dialog a reference is chosen in, which opens from the panel.
+        guard let window, window.identifier != controller.identifier, !(window is NSSavePanel) else { return }
+        typedIn = window
+    }
+    static func keyboardOwner(of workspace: ProjectWorkspace) -> NSWindow? { typedIn.flatMap { $0.isVisible ? $0 : nil } ?? workspace.window }
+    /// Once something in the panel has been used the keyboard goes back to where it was, so the tools' keys, or a dialog's
+    /// Return, go on working.
+    static func giveKeysBack(to workspace: ProjectWorkspace) {
+        guard controller.isKey else { return }
+        keyboardOwner(of: workspace)?.makeKey()
+    }
+
+    /// More scopes have been ticked: the panel grows to hold them.
+    static func makeRoom(for modes: [CameraRawScopeMode]) { controller.grow(to: HistogramPanelView.size(for: modes)) }
 
     static func setVisible(_ visible: Bool, workspace: ProjectWorkspace) {
         if visible { show(workspace) } else { hide() }
@@ -42,10 +75,14 @@ import SwiftUI
 
 struct HistogramPanelView: View {
     let workspace: ProjectWorkspace
-    @State private var scope: CameraRawScope?
-    @State private var measuring: Task<Void, Never>?
-    /// Which scope the panel shows, kept between launches with the panel itself.
-    @AppStorage("histogram.scope") private var modeRaw = CameraRawScopeMode.histogram.rawValue
+    var scopes = HistogramPanels.scopes
+    /// Which scopes the panel shows, kept between launches with the panel itself; and the one it showed in the versions that
+    /// had it show one alone.
+    @AppStorage(Self.modesKey) private var modesStored = ""
+    @AppStorage(Self.modeKey) private var modeStored = ""
+    @AppStorage("histogram.region") private var regionStored = ScopeRegion.whole.rawValue
+    @AppStorage("histogram.zoom") private var zoomStored = 1
+    @AppStorage(ScopeGraph.skinLineKey) private var showsSkinLine = true
     @Environment(\.colorScheme) private var colorScheme
     private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
     private var session: EditorSession { workspace.current.session }
@@ -54,82 +91,216 @@ struct HistogramPanelView: View {
     private var previewedImages: [ObjectIdentifier] {
         [session.moviePreview?.frame.image, session.shapeColorPreview?.image].compactMap { $0.map(ObjectIdentifier.init) }
     }
-    private var mode: CameraRawScopeMode { CameraRawScopeMode(rawValue: modeRaw) ?? .histogram }
+
+    private static let modesKey = "histogram.scopes", modeKey = "histogram.scope"
+    /// The scopes ticked, in the menu's order: never none.
+    static func modes(_ stored: String, before: String) -> [CameraRawScopeMode] {
+        let named = Set(stored.split(separator: ",").map(String.init)), found = CameraRawScopeMode.allCases.filter { named.contains($0.rawValue) }
+        return found.isEmpty ? [CameraRawScopeMode(rawValue: before) ?? .histogram] : found
+    }
+    static var storedModes: [CameraRawScopeMode] {
+        modes(UserDefaults.standard.string(forKey: modesKey) ?? "", before: UserDefaults.standard.string(forKey: modeKey) ?? "")
+    }
+    private var modes: [CameraRawScopeMode] { Self.modes(modesStored, before: modeStored) }
+    private var region: ScopeRegion { ScopeRegion(rawValue: regionStored) ?? .whole }
+    private var zoom: Int { [1, 2, 4].contains(zoomStored) ? zoomStored : 1 }
+
+    /// The panel's content with these scopes as it opens, and the least it can be made.
+    static func size(for modes: [CameraRawScopeMode]) -> CGSize {
+        let around: CGFloat = 100
+        switch modes.count {
+        case 0, 1: return CGSize(width: 340, height: (modes.first ?? .histogram).height + around)
+        case 2: return CGSize(width: 360, height: modes.reduce(0) { $0 + min($1.height, 200) + 20 } + around)
+        default: return CGSize(width: 620, height: 2 * 220 + around)
+        }
+    }
+    static let least = CGSize(width: 300, height: 190)
+    /// How many columns `count` scopes go in, in `size`: as many as leave each the largest, one being about half as wide again
+    /// as it's high.
+    static func columns(_ count: Int, in size: CGSize) -> Int {
+        guard count > 1 else { return 1 }
+        func room(_ columns: Int) -> CGFloat {
+            min(size.width / CGFloat(columns) / 1.5, size.height / CGFloat((count + columns - 1) / columns))
+        }
+        return (1...count).max { room($0) < room($1) } ?? 1
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            graph.frame(height: 110).toneGraphWell(palette)
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            graphs
             clipping
+            notes
             if let info = session.exposureInfo { exposure(info) }
         }
-        .padding(16)
-        .frame(width: 340)
-        .onAppear { measure(after: .zero) }
+        .padding(14)
+        .frame(minWidth: Self.least.width, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear { follow() }
         // A stroke or a dragged slider changes the picture many times a second.
-        .onChange(of: session.brushRevision) { _, _ in measure(after: .milliseconds(400)) }
+        .onChange(of: session.brushRevision) { _, _ in scopes.measure() }
         // So does an edit that leaves no stroke behind: an opacity, a blend mode, a layer shown or hidden, Undo.
-        .onChange(of: session.history.currentRevision) { _, _ in measure(after: .milliseconds(400)) }
+        .onChange(of: session.history.currentRevision) { _, _ in scopes.measure() }
         // And one being tried before it is committed: the opacity slider, and the blend menu's preview.
-        .onChange(of: session.activeLayer?.opacity) { _, _ in measure(after: .milliseconds(400)) }
-        .onChange(of: session.blendPreview?.mode) { _, _ in measure(after: .milliseconds(400)) }
+        .onChange(of: session.activeLayer?.opacity) { _, _ in scopes.measure() }
+        .onChange(of: session.blendPreview?.mode) { _, _ in scopes.measure() }
         // And what the canvas draws that leaves nothing in the history: an effect panel's sliders, the frame a movie
         // is showing, a shape's color being chosen, and the layers held back while a photo is compared.
-        .onChange(of: session.editingEffects) { _, _ in measure(after: .milliseconds(400)) }
-        .onChange(of: session.document?.compareHidden) { _, _ in measure(after: .milliseconds(400)) }
-        .onChange(of: previewedImages) { _, _ in measure(after: .milliseconds(400)) }
-        .onChange(of: workspace.selectedID) { _, _ in scope = nil; measure(after: .zero) }
-        .onDisappear { measuring?.cancel() }
+        .onChange(of: session.editingEffects) { _, _ in scopes.measure() }
+        .onChange(of: session.document?.compareHidden) { _, _ in scopes.measure() }
+        .onChange(of: previewedImages) { _, _ in scopes.measure() }
+        // A layer being moved, which is an edit only once it's let go.
+        .onChange(of: session.transformEdit?.draft) { _, _ in scopes.measure() }
+        // Closed, the panel is only off screen: its views still hear of this.
+        .onChange(of: workspace.selectedID) { _, _ in if scopes.isOpen { follow() } }
+        .onChange(of: [modesStored, modeStored, regionStored, String(zoomStored)]) { _, _ in scopes.show(modes, zoom: zoom, region: region) }
+        .background { ScopeRegionFollower(scopes: scopes) }
     }
 
-    private var graph: some View {
-        Canvas { context, size in
-            switch mode {
-            case .histogram:
-                // Five zones, as Camera Raw's: blacks, shadows, exposure, highlights, whites.
-                ToneGraph.grid(context, in: CGRect(origin: .zero, size: size), columns: 5, rows: 1, color: palette.grid)
-                guard let scope, scope.peak > 0 else { return }
-                let plot = CGRect(x: 0, y: 2, width: size.width, height: size.height - 2)
-                // The tones of a small copy fall in clumps, which a larger sample does not even out: the line is evened
-                // twice here, so the panel reads the picture's shape rather than each bin's own count.
-                ToneGraph.rgbLines(context, red: ToneGraph.smoothed(ToneGraph.smoothed(scope.red)),
-                                   green: ToneGraph.smoothed(ToneGraph.smoothed(scope.green)),
-                                   blue: ToneGraph.smoothed(ToneGraph.smoothed(scope.blue)), peak: scope.peak, in: plot, palette: palette)
-            case .vectorscope:
-                ToneGraph.vectorscope(context, in: size, scope: scope, palette: palette)
-            }
-        }
-        .accessibilityLabel(mode == .histogram ? "RGB histogram" : "Vectorscope")
-        .help(mode == .histogram
-              ? "Tones of the whole picture, from black on the left to white on the right."
-              : "Hue around the wheel, saturation outward from the center.")
-        .contextMenu {
-            Toggle("Histogram", isOn: scopeBinding(.histogram))
-            Toggle("Vectorscope", isOn: scopeBinding(.vectorscope))
-        }
+    /// Does something in the panel, and leaves the keyboard where it was.
+    private func act(_ body: () -> Void) {
+        body()
+        HistogramPanels.giveKeysBack(to: workspace)
     }
 
-    /// The menu's two items, each ticked while it is the scope shown.
-    private func scopeBinding(_ wanted: CameraRawScopeMode) -> Binding<Bool> {
-        Binding(get: { mode == wanted }, set: { if $0 { modeRaw = wanted.rawValue } })
+    private func follow() {
+        scopes.follow(session)
+        scopes.show(modes, zoom: zoom, region: region)
     }
 
-    /// How much of the picture is cut off at each end, as Capture One prints it under its histogram, and the menu
-    /// that switches the scope.
-    private var clipping: some View {
-        HStack(spacing: 6) {
-            clipped(shadows: true, share: scope?.shadowClipping ?? 0)
-            Spacer(minLength: 0)
-            clipped(shadows: false, share: scope?.highlightClipping ?? 0)
-            Menu {
-                Toggle("Histogram", isOn: scopeBinding(.histogram))
-                Toggle("Vectorscope", isOn: scopeBinding(.vectorscope))
-            } label: {
-                Image(systemName: "ellipsis")
+    /// The scopes ticked, what they count, and the reference.
+    private var header: some View {
+        HStack(spacing: 10) {
+            Menu { scopeChoices } label: {
+                Text(modes.count == 1 ? modes[0].title : String(localized: "Scopes")).font(.system(size: 13, weight: .semibold))
             }
             .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
+            .help("Choose what the panel shows: one scope or several at once.")
             .accessibilityLabel("Scope options")
+            ScopeRegionMenu(region: region != .whole && scopes.has(region) ? region : .whole, isFinding: scopes.findsSkin, has: { scopes.has($0) }) { chosen in
+                act {
+                    regionStored = chosen.rawValue
+                    scopes.show(modes, zoom: zoom, region: chosen)
+                }
+            }
+            Spacer(minLength: 0)
+            ScopePointerReadout(scopes: scopes)
+            Menu {
+                Button("Use Current Picture as Reference") { act { scopes.keepAsReference(named: workspace.current.title) } }.disabled(scopes.scope == nil)
+                Button("Choose Reference Photo…") { act(chooseReference) }
+                Divider()
+                Toggle("Show Reference", isOn: Binding(get: { scopes.showsReference }, set: { shows in act { scopes.showsReference = shows } })).disabled(scopes.reference == nil)
+                Button("Remove Reference") { act(scopes.removeReference) }.disabled(scopes.reference == nil)
+            } label: {
+                Text(Image(systemName: "photo.on.rectangle")).foregroundStyle(scopes.reference == nil || !scopes.showsReference ? AnyShapeStyle(.primary) : AnyShapeStyle(palette.reference))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("A picture to match this one by: its scopes are drawn under this one’s.")
+            .accessibilityLabel("Reference")
+        }
+    }
+
+    @ViewBuilder private var scopeChoices: some View {
+        ForEach(CameraRawScopeMode.allCases, id: \.self) { mode in Toggle(mode.title, isOn: scopeBinding(mode)) }
+        if modes.contains(.vectorscope) {
+            Divider()
+            Toggle("Skin Line", isOn: Binding(get: { showsSkinLine }, set: { shows in act { showsSkinLine = shows } }))
+        }
+    }
+
+    /// One of the menu's scopes, ticked while it is shown. The last one stays.
+    private func scopeBinding(_ mode: CameraRawScopeMode) -> Binding<Bool> {
+        Binding(get: { modes.contains(mode) }, set: { shows in
+            let wanted = CameraRawScopeMode.allCases.filter { $0 == mode ? shows : modes.contains($0) }
+            act {
+                guard !wanted.isEmpty else { return }
+                modesStored = wanted.map(\.rawValue).joined(separator: ",")
+                if shows { HistogramPanels.makeRoom(for: wanted) }
+            }
+        })
+    }
+
+    private var graphs: some View {
+        GeometryReader { room in
+            let modes = modes, columns = Self.columns(modes.count, in: room.size)
+            VStack(spacing: 8) {
+                ForEach(Array(stride(from: 0, to: modes.count, by: columns)), id: \.self) { first in
+                    HStack(spacing: 8) {
+                        ForEach(modes[first..<min(modes.count, first + columns)], id: \.self) { graph($0, isNamed: modes.count > 1) }
+                    }
+                }
+            }
+        }
+        .frame(minHeight: 60)
+        .contextMenu { scopeChoices }
+    }
+
+    private func graph(_ mode: CameraRawScopeMode, isNamed: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if isNamed { Text(mode.title).font(.caption).foregroundStyle(.secondary) }
+            // The tones of a small copy fall in clumps, which a larger sample does not even out: the line is evened twice
+            // here, so the panel reads the picture's shape rather than each bin's own count.
+            ScopeGraph(mode: mode, scope: scopes.scope, reference: scopes.showsReference ? scopes.referenceScope : nil, showsSkinLine: showsSkinLine, evened: 2)
+                .toneGraphWell(palette)
+                .overlay { ScopePointer(scopes: scopes, mode: mode) }
+                .overlay(alignment: .topTrailing) {
+                    if mode == .vectorscope { ScopeZoomButton(zoom: zoom) { zoom in act { zoomStored = zoom } } }
+                }
+                .help(mode.help)
+        }
+    }
+
+    private func chooseReference() {
+        scopes.referenceMessage = nil
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = UTType.importableImages.filter { $0 != .svg }
+        panel.allowsMultipleSelection = false
+        panel.message = String(localized: "Choose a photo to compare the scopes with")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await scopes.chooseReference(url) }
+    }
+
+    /// The reference, and what could not be counted as asked.
+    @ViewBuilder private var notes: some View {
+        if let reference = scopes.reference {
+            HStack(spacing: 6) {
+                Image(decorative: reference.image, scale: 1).resizable().interpolation(.high).scaledToFill()
+                    .frame(width: 26, height: 20).clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                Text(reference.name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Button { act { scopes.showsReference.toggle() } } label: { Image(systemName: scopes.showsReference ? "eye" : "eye.slash") }
+                    .help("Show or hide the reference in the scopes.")
+                    .accessibilityLabel("Show Reference")
+                    .accessibilityValue(scopes.showsReference ? Text("On") : Text("Off"))
+                Button { act(scopes.removeReference) } label: { Image(systemName: "xmark") }
+                    .help("Remove Reference")
+                    .accessibilityLabel("Remove Reference")
+            }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        if let message = scopes.referenceMessage { note(Text(message)) }
+        if region == .skin {
+            if let message = scopes.skinMessage { note(Text("\(message) The whole picture is counted.")) }
+            else if scopes.showsReference, scopes.referenceHasNoSkin { note(Text("The reference shows no skin: all of it is counted.")) }
+        }
+        if scopes.showsReference {
+            if scopes.referenceIsWhole { note(Text("All of the reference is counted: it has no such part of its own.")) }
+            else if scopes.referenceAloneIsKept { note(Text("The reference is still counted only in the part it was kept with.")) }
+        }
+    }
+    private func note(_ text: Text) -> some View {
+        text.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// How much of the picture is cut off at each end, as Capture One prints it under its histogram.
+    private var clipping: some View {
+        HStack(spacing: 6) {
+            clipped(shadows: true, share: scopes.scope?.shadowClipping ?? 0)
+            Spacer(minLength: 0)
+            clipped(shadows: false, share: scopes.scope?.highlightClipping ?? 0)
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
@@ -146,8 +317,8 @@ struct HistogramPanelView: View {
             Text(label)
             if !shadows { triangle(tint, lit: share > 0) }
         }
-        .help(shadows ? "How much of the picture reaches black in a channel: the highest of the three channels' shares, each pixel counted by its opacity."
-              : "How much of the picture reaches white in a channel: the highest of the three channels' shares, each pixel counted by its opacity.")
+        .help(shadows ? "How much of what is counted reaches black in a channel: the highest of the three channels' shares, each pixel counted by its opacity."
+              : "How much of what is counted reaches white in a channel: the highest of the three channels' shares, each pixel counted by its opacity.")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
     }
@@ -169,17 +340,30 @@ struct HistogramPanelView: View {
         .foregroundStyle(.secondary)
         .help("What the camera recorded when the picture was taken.")
     }
+}
 
-    /// Measures the picture once the canvas has been still for a moment: a stroke or a dragged slider changes the
-    /// histogram many times a second, and each measure draws the whole composite.
-    private func measure(after delay: Duration) {
-        measuring?.cancel()
-        measuring = Task { @MainActor in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            // The whole picture as the canvas shows it: a Camera Raw dialog's preview is drawn with it, like any
-            // other preview, rather than that one layer's graded pixels standing in for the picture.
-            scope = session.documentScope()
+/// Has the scopes count again when the selection or the mask they are kept to changes. By itself, as it reads the layers.
+private struct ScopeRegionFollower: View {
+    let scopes: DocumentScopes
+    var body: some View { Color.clear.onChange(of: scopes.keptTo) { _, _ in scopes.count() } }
+}
+
+/// The color under the pointer in one of the scopes, in its own body: moving the pointer redraws it alone.
+private struct ScopePointer: View {
+    let scopes: DocumentScopes
+    let mode: CameraRawScopeMode
+    var body: some View {
+        if let mark = scopes.mark { ScopeMarks(mode: mode, mark: mark, zoom: scopes.zoom) }
+    }
+}
+
+/// And in numbers, among the menus: a line of its own would move the scopes as the pointer comes and goes.
+private struct ScopePointerReadout: View {
+    let scopes: DocumentScopes
+    var body: some View {
+        if let mark = scopes.mark {
+            Text(verbatim: "R \(mark.red)  G \(mark.green)  B \(mark.blue)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.7).help("Red, green, and blue under the pointer, evened over the pixels next to it in a large picture.")
         }
     }
 }

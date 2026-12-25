@@ -33,6 +33,8 @@ enum ToneGraph {
         var baseline: Color { light ? .black.opacity(0.2) : .white.opacity(0.2) }
         /// A histogram behind a curve, or Levels' on RGB.
         var histogram: Color { light ? Color(white: 0.42) : Color(white: 0.68) }
+        /// A reference in the scopes, and their guide for skin.
+        var reference: Color { light ? Color(red: 0.76, green: 0.44, blue: 0.06) : Color(red: 1, green: 0.7, blue: 0.3) }
         var ink: Color { light ? Color(white: 0.1) : Color(white: 0.96) }
 
         /// A channel's color: RGB in ink, then red, green and blue, deeper in Light to stand out on its paler well.
@@ -120,7 +122,7 @@ enum ToneGraph {
     /// reads through the ones drawn over it, as Capture One's histogram shows them. Bins past `peak` draw at the top,
     /// where a spike and a full well look alike, so they are ticked along the rim: their real height is above the graph.
     static func histogramLine(_ context: GraphicsContext, _ bins: [Double], peak: Double, in plot: CGRect, color: Color,
-                              width: CGFloat = 1.25, opacity: Double = 1) {
+                              width: CGFloat = 1.25, opacity: Double = 1, dash: [CGFloat] = []) {
         let values = resampled(bins, columns: max(1, Int(plot.width.rounded())))
         let heights = heights(values, peak: peak)
         guard !heights.isEmpty, heights.contains(where: { $0 > 0 }) else { return }
@@ -134,7 +136,7 @@ enum ToneGraph {
         }
         top.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY - (heights.last ?? 0) * plot.height))
         context.stroke(top, with: .color(color.opacity(opacity)),
-                       style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+                       style: StrokeStyle(lineWidth: width, lineCap: dash.isEmpty ? .round : .butt, lineJoin: .round, dash: dash))
         guard peak > 0 else { return }
         var marks = Path()
         for index in bins.indices where bins[index].isFinite && bins[index] > peak {
@@ -148,48 +150,10 @@ enum ToneGraph {
 
     /// Red, green and blue as three lines over one another, blue lowest: where they cross, each keeps its own color.
     static func rgbLines(_ context: GraphicsContext, red: [Double], green: [Double], blue: [Double], peak: Double,
-                         in plot: CGRect, palette: Palette) {
-        histogramLine(context, blue, peak: peak, in: plot, color: palette.channel(3))
-        histogramLine(context, green, peak: peak, in: plot, color: palette.channel(2))
-        histogramLine(context, red, peak: peak, in: plot, color: palette.channel(1))
-    }
-
-    /// Hue around the wheel, saturation outward from the center: the vectorscope, shown in place of the histogram.
-    /// The scope square sits in the middle of the strip, saturation 1 on its ring, each hue in its own color.
-    static func vectorscope(_ context: GraphicsContext, in size: CGSize, scope: CameraRawScope?, palette: Palette) {
-        let side = min(size.width, size.height) - 8
-        // Nothing to draw in a strip too small to hold the ring.
-        guard side > 0 else { return }
-        let origin = CGPoint(x: (size.width - side) / 2, y: (size.height - side) / 2)
-        let center = CGPoint(x: size.width / 2, y: size.height / 2), radius = side * 0.48
-        var guides = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-        guides.move(to: CGPoint(x: center.x - radius, y: center.y)); guides.addLine(to: CGPoint(x: center.x + radius, y: center.y))
-        guides.move(to: CGPoint(x: center.x, y: center.y - radius)); guides.addLine(to: CGPoint(x: center.x, y: center.y + radius))
-        context.stroke(guides, with: .color(palette.ink.opacity(0.14)), lineWidth: 1)
-        for sixth in 0..<6 {
-            let angle = Double(sixth) / 6 * 2 * .pi
-            let mark = CGPoint(x: center.x + cos(angle) * radius, y: center.y - sin(angle) * radius)
-            context.fill(Path(ellipseIn: CGRect(x: mark.x - 2.5, y: mark.y - 2.5, width: 5, height: 5)),
-                         with: .color(Color(hue: Double(sixth) / 6, saturation: 0.85, brightness: palette.light ? 0.8 : 0.95)))
-        }
-        guard let scope else { return }
-        let peak = scope.vectorscope.max() ?? 0
-        guard peak > 0 else { return }
-        let count = CameraRawScope.scopeSide
-        let cell = side / CGFloat(count)
-        for index in scope.vectorscope.indices where scope.vectorscope[index] > 0 {
-            let column = index % count
-            let row = index / count
-            let amount = min(1, scope.vectorscope[index] / peak)
-            let dx = (Double(column) + 0.5) / Double(count) - 0.5, dy = (Double(row) + 0.5) / Double(count) - 0.5
-            var hue = atan2(dy, dx) / (2 * .pi)
-            if hue < 0 { hue += 1 }
-            let saturation = min(1, hypot(dx, dy) / 0.48)
-            let color = Color(hue: hue, saturation: 0.2 + 0.7 * saturation, brightness: palette.light ? 0.7 : 1)
-            let rect = CGRect(x: origin.x + CGFloat(column) * cell, y: origin.y + side - CGFloat(row + 1) * cell,
-                              width: cell + 0.2, height: cell + 0.2)
-            context.fill(Path(rect), with: .color(color.opacity(0.3 + 0.7 * sqrt(amount))))
-        }
+                         in plot: CGRect, palette: Palette, dash: [CGFloat] = [], opacity: Double = 1) {
+        histogramLine(context, blue, peak: peak, in: plot, color: palette.channel(3), opacity: opacity, dash: dash)
+        histogramLine(context, green, peak: peak, in: plot, color: palette.channel(2), opacity: opacity, dash: dash)
+        histogramLine(context, red, peak: peak, in: plot, color: palette.channel(1), opacity: opacity, dash: dash)
     }
 
     /// `samples`, from 0 to 1 at evenly spaced inputs, as a line across `plot`.

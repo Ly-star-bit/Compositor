@@ -18,6 +18,8 @@ final class EffectsPreviewCache {
         let sideLimit: Int
         /// Made from a color or filter preview's pixels (see `preview`).
         var followsPreview = false
+        /// Of pixels with what Camera Raw's panel paints over its grade.
+        var isPainted = false
         private let lock = NSLock()
         private var cancelled = false
         private var started = false
@@ -58,6 +60,7 @@ final class EffectsPreviewCache {
         /// Set only on a seeded result: where that image belongs on the document, which an inset can't express
         /// when the layer's own box was cropped as well as warped.
         var placement: LayerTransform? = nil
+        var isPainted = false
     }
     private struct Entry {
         let request: Request
@@ -98,12 +101,12 @@ final class EffectsPreviewCache {
 
     var sharpPixels: Int { sharp.values.reduce(0) { $0 + $1.result.image.width * $1.result.image.height } }
 
-    /// Shows `image` at `placement` for a layer until a fresh preview is ready.
-    func seed(_ id: UUID, image: CGImage, placement: LayerTransform) {
+    /// Shows `image` at `placement` for a layer until a fresh preview is ready. `isPainted`: see `isPainted(_:)`.
+    func seed(_ id: UUID, image: CGImage, placement: LayerTransform, isPainted: Bool = false) {
         // Whatever is being rendered is for the pixels this replaces, and landing later would drop the seed.
         entries.removeValue(forKey: id)?.request.cancel()
         soften(id)
-        seeds[id] = Result(image: image, inset: 0, placement: placement)
+        seeds[id] = Result(image: image, inset: 0, placement: placement, isPainted: isPainted)
         seeded[id] = nil
     }
 
@@ -112,6 +115,12 @@ final class EffectsPreviewCache {
     /// What is already rendered for a layer, without asking for anything new.
     func rendered(_ id: UUID) -> (image: CGImage, inset: CGFloat, placement: LayerTransform?)? {
         (entries[id]?.result ?? seeds[id]).map { ($0.image, $0.inset, $0.placement) }
+    }
+
+    /// Whether what shows for a layer has in it what Camera Raw's panel or Spot Healing paints over it, also when that stands
+    /// in for the next.
+    func isPainted(_ id: UUID) -> Bool {
+        entries[id]?.result?.isPainted == true || sharp[id] == nil && seeds[id]?.isPainted == true
     }
 
     /// `scale`: screen pixels per document pixel, to sharpen the effects at rest for (0 never does). `canvases`: how many
@@ -204,9 +213,9 @@ final class EffectsPreviewCache {
 
     /// `followsPreview`: the pixels are a color or filter preview changing as a slider moves, and the last effects
     /// made from them stand in for the next ones rather than blinking off. `sharpens`: whether they may come from as many
-    /// pixels as the screen shows.
+    /// pixels as the screen shows. `isPainted`: see `isPainted(_:)`.
     func preview(for layer: ImageLayer, mask: CGImage?, transform: LayerTransform, maskPlacement: LayerTransform?,
-                 followsPreview: Bool = false, sharpens: Bool = false,
+                 followsPreview: Bool = false, isPainted: Bool = false, sharpens: Bool = false,
                  completion: @escaping @MainActor @Sendable () -> Void) -> (image: CGImage, inset: CGFloat, placement: LayerTransform?)? {
         guard let image = layer.asset?.image, let effects = layer.effects?.visible, !effects.isEmpty, effects.isValid else {
             entries.removeValue(forKey: layer.id)?.request.cancel()
@@ -216,6 +225,7 @@ final class EffectsPreviewCache {
         let request = Request(image: image, mask: mask, maskSource: layer.mask?.enabledImage,
                               placement: maskPlacement, transform: transform, effects: effects, sideLimit: sideLimit)
         request.followsPreview = followsPreview
+        request.isPainted = isPainted
         if let entry = entries[layer.id], entry.request.matches(request) {
             guard sharpens, entry.settled, entry.result != nil else { return entry.result.map { ($0.image, $0.inset, $0.placement) } }
             sharpen(request, of: layer.id, completion: completion)
@@ -317,6 +327,6 @@ final class EffectsPreviewCache {
         let pixels = factor == 1 ? image : try resized(image, mask: false)
         let mask = try request.mask.map { factor == 1 ? $0 : try resized($0, mask: true) }
         let rendered = try LayerEffectsRenderer.render(pixels, mask: mask, effects: request.effects.scaled(by: factor))
-        return Result(image: rendered.image, inset: rendered.inset)
+        return Result(image: rendered.image, inset: rendered.inset, isPainted: request.isPainted)
     }
 }

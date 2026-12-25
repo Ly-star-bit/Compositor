@@ -98,7 +98,7 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
                 let made = try picture(size)
                 guard case .part(let region) = size else {
                     let level = shown.map { DownsampleCache.level(for: $0 * CGFloat(job.image.width) / CGFloat(made.image.width)) } ?? 0
-                    return Made(image: made.image, scope: CameraRawScope.make(made.image), brightness: brightness,
+                    return Made(image: made.image, scope: CameraRawScope.make(made.image, for: job.scopes.placed(by: job)), brightness: brightness,
                                 ready: canvas.ready(made.texture, for: made.image, level: level))
                 }
                 // The histogram is the whole picture's, counted from a small one. The canvas has that for what's around the part.
@@ -114,8 +114,8 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
                     }
                 }
                 let around = try picture(counted).image
-                return Made(image: made.image, part: (region, around, before), scope: CameraRawScope.make(around, step: 2), brightness: brightness,
-                            ready: canvas.ready(made.texture, for: made.image, level: 0))
+                return Made(image: made.image, part: (region, around, before), scope: CameraRawScope.make(around, step: 2, for: job.scopes.placed(by: job)),
+                            brightness: brightness, ready: canvas.ready(made.texture, for: made.image, level: 0))
             }
         } catch {
             close()

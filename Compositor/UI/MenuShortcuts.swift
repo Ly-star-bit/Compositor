@@ -69,7 +69,7 @@ enum ShortcutMenu: String, CaseIterable {
             command("Navigator", shown: "Navigator (300% and above)"),
             command("Pixel Grid", shown: "Pixel Grid (800% and above)"),
             // These panels are views to leave on; they ship without a key so nothing is hit by mistake.
-            command("Histogram"),
+            command("Histogram", shown: "Histogram and Scopes"),
             command("History"),
             command("Show Transform Controls", "h", 1),
             // No key by default, so they aren't hit by mistake; Photoshop's are ⌘Y and ⇧⌘Y.

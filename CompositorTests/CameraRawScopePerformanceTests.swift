@@ -4,14 +4,7 @@ import Testing
 
 @MainActor
 struct CameraRawScopePerformanceTests {
-    nonisolated private static func scopeAtStep(_ image: CGImage, step: Int32) -> CameraRawScope? {
-        var bins = Array(repeating: 0.0, count: 256 * 3)
-        var scope = Array(repeating: 0.0, count: 64 * 64)
-        guard let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return nil }
-        camera_raw_scope(bytes, image.width, image.height, image.bytesPerRow, step, &bins, &scope, 64)
-        return CameraRawScope(red: Array(bins[0..<256]), green: Array(bins[256..<512]),
-                              blue: Array(bins[512..<768]), vectorscope: scope)
-    }
+    nonisolated private static func scopeAtStep(_ image: CGImage, step: Int32) -> CameraRawScope? { CameraRawScope.make(image, step: Int(step)) }
 
     /// Run alone with TEST_RUNNER_CAMERA_RAW_BENCHMARK=1; ordinary test runs skip the benchmark.
     @Test func pairedScopeAndPreviewLatency() async throws {

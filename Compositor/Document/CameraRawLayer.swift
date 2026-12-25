@@ -7,8 +7,13 @@ import Foundation
 nonisolated extension CameraRawSettings {
     /// These settings as a layer keeps them: in range, without Geometry or what only the open panel shows.
     var asLayer: Self {
-        var result = normalized
+        var result = normalized.withoutRangeView
         result.geometry = CameraRawGeometrySettings()
+        return result
+    }
+    /// These with Visualize Range off, which only the open panel shows.
+    var withoutRangeView: Self {
+        var result = self
         for index in result.mixer.points.indices { result.mixer.points[index].visualize = false }
         return result
     }
@@ -292,6 +297,9 @@ nonisolated extension FilterJob {
 }
 
 extension FilterEdit {
+    /// Whether what the panel paints is in the preview there is.
+    var isPainted: Bool { preparedPreview != nil && !preparedIsGrade }
+    func paintsOver(_ id: UUID) -> Bool { isPainted && previewImage(for: id) != nil }
     var showsCameraRawView: Bool {
         cameraRawClipping != nil || showsShadowClipping || showsHighlightClipping || pointColorVisualizeIndex >= 0 || cameraRawSharpenMask
     }

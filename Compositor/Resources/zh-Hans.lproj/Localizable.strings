@@ -848,8 +848,8 @@
 "How much light scatters: a soft halo around bright areas, and gently lifted shadows" = "光线散射的程度：亮部周围出现柔和的光晕，阴影则被轻微提亮";
 "How much of each pixel's error spreads to its neighbors. Less gives flatter areas" = "每个像素的误差有多少扩散到相邻像素。较少时平坦区域更平整";
 "How much of the gap a bright line fills; dimmer parts draw it thinner" = "亮线填充间隙的程度；较暗的部分线条更细";
-"How much of the picture reaches black in a channel: the highest of the three channels' shares, each pixel counted by its opacity." = "画面中有多少像素在某个通道上达到纯黑：取三个通道中占比最高的一个，按每个像素的不透明度加权。";
-"How much of the picture reaches white in a channel: the highest of the three channels' shares, each pixel counted by its opacity." = "画面中有多少像素在某个通道上达到纯白：取三个通道中占比最高的一个，按每个像素的不透明度加权。";
+"How much of what is counted reaches black in a channel: the highest of the three channels' shares, each pixel counted by its opacity." = "所统计的部分中有多少像素在某个通道上达到纯黑：取三个通道中占比最高的一个，按每个像素的不透明度加权。";
+"How much of what is counted reaches white in a channel: the highest of the three channels' shares, each pixel counted by its opacity." = "所统计的部分中有多少像素在某个通道上达到纯白：取三个通道中占比最高的一个，按每个像素的不透明度加权。";
 "How much of the profile distortion correction is applied." = "应用配置文件扭曲校正的程度。";
 "How much of the profile vignetting correction is applied." = "应用配置文件晕影校正的程度。";
 "How far spots, red marks and blotches go. Freckles, moles and hair stay" = "瑕疵、红印和色块去掉多少。雀斑、痣和毛发会保留";
@@ -877,8 +877,6 @@
 "Hue Range" = "色相范围";
 "Hue Shift" = "色相偏移";
 "Hue and saturation of this wheel." = "此色轮的色相和饱和度。";
-"Hue around the wheel, saturation outward from the center." = "色相沿色轮分布，饱和度从中心向外递增。";
-"Hue around the wheel, saturation outward from the center. Control-click to show the histogram." = "色相沿色轮分布，饱和度从中心向外递增。按住 Control 键点按可显示直方图。";
 "Hue range where green defringe runs." = "绿色去边作用的色相范围。";
 "Hue range where purple defringe runs." = "紫色去边作用的色相范围。";
 "Hue shifts the color, Saturation its strength, and Luminance its brightness." = "色相改变颜色，饱和度改变颜色的强度，明亮度改变颜色的亮度。";
@@ -1480,7 +1478,6 @@
 "Scanlines" = "扫描线";
 "Camera Raw options" = "Camera Raw 选项";
 "Scope options" = "示波器选项";
-"What the graph shows, and putting every section back to its defaults." = "选择图表显示的内容，或将所有分组复位为默认值。";
 "Screen" = "滤色";
 "Sculpted Portrait" = "雕塑人像";
 "Search Commands" = "搜索命令";
@@ -1772,8 +1769,6 @@
 "Tolerance" = "容差";
 "Tonal Contrast" = "色调对比";
 "Tones" = "色调数";
-"Tones from black on the left to white on the right: blacks, shadows, midtones, highlights, whites. Control-click to show the vectorscope." = "色调从左侧的黑色到右侧的白色依次为：黑色、阴影、中间调、高光、白色。按住 Control 键点按可显示矢量示波器。";
-"Tones of the whole picture, from black on the left to white on the right." = "整幅画面的色调分布，从左侧的黑色到右侧的白色。";
 "Tones per channel: 2 is pure black and white" = "每通道的色调数：2 为纯黑和纯白";
 "Tool › %@" = "工具 › %@";
 "Top" = "上";
@@ -3098,3 +3093,40 @@
 "Click the skin all of it should look like." = "点按一处皮肤，让其余皮肤都向它靠拢。";
 "Go by the color found in the face again" = "重新使用在脸上自动找到的颜色";
 "Leave the skin as it is. The layer’s mask stays." = "不再统一肤色。图层的蒙版会保留。";
+
+/* The scopes in Camera Raw and in the View menu’s panel. */
+"Waveform" = "波形图";
+"RGB Parade" = "RGB 分量图";
+"Whole Picture" = "整幅画面";
+"Selection" = "选区";
+"Scope" = "示波器";
+"Scopes" = "示波器";
+"Histogram and Scopes" = "直方图与示波器";
+"How much of the picture has each tone, from black on the left to white on the right." = "画面里每种明暗各有多少，左边是黑，右边是白。";
+"Brightness across the picture: each column shows the tones found there, white at the top." = "画面从左到右的明暗：每一列对应画面的同一列，越靠上越亮，最上面是白。";
+"Red, green and blue across the picture, side by side: where a gray is neutral, the three stand at the same height." = "红、绿、蓝三个通道从左到右并排显示：灰色不偏色时，三个通道一样高。";
+"Hue around the circle, stronger colors farther out; a neutral picture stays in the middle. Skin of any depth mostly lies along the line up to the left." = "绕圆心的方向是色相，离圆心越远颜色越浓，不偏色的画面聚在圆心。深浅不同的肤色大多落在左上方的线附近。";
+"Control-click to show another scope." = "按住 Control 键点按可换成其他示波器。";
+"Choose what the graph shows: the histogram, the waveform, the RGB parade or the vectorscope." = "选择这里显示什么：直方图、波形图、RGB 分量图或矢量示波器。";
+"Choose what the panel shows: one scope or several at once." = "选择面板里显示哪些示波器，可以同时显示几个。";
+"Skin Line" = "肤色线";
+"Finding Skin…" = "正在找皮肤…";
+"%@ The whole picture is counted." = "%@ 目前统计的是整幅画面。";
+"Putting every section back to its defaults." = "将所有分组复位为默认值。";
+"Enlarge the vectorscope, for quiet colors such as skin: twice, four times, then as it was." = "放大矢量示波器，方便看皮肤这类较淡的颜色：依次为 2 倍、4 倍、原大小。";
+"Vectorscope zoom" = "矢量示波器放大倍数";
+"What the scope counts: the whole picture, or only the skin, the selection or the layer’s mask." = "示波器统计哪里：整幅画面，或只统计皮肤、选区、图层蒙版。";
+"Counted part of the picture" = "统计范围";
+"Use Current Picture as Reference" = "用当前画面作参考";
+"Choose Reference Photo…" = "选取参考照片…";
+"Show Reference" = "显示参考";
+"Remove Reference" = "移除参考";
+"Reference" = "参考";
+"A picture to match this one by: its scopes are drawn under this one’s." = "用来对色的另一张画面：它的示波器图形会垫在当前画面的下面。";
+"Show or hide the reference in the scopes." = "在示波器里显示或隐藏参考。";
+"Choose a photo to compare the scopes with" = "选取一张照片，与当前画面对比示波器";
+"The reference shows no skin: all of it is counted." = "参考照片里没有皮肤，统计的是它的整幅画面。";
+"All of the reference is counted: it has no such part of its own." = "参考没有自己的选区或蒙版，统计的是它的整幅画面。";
+"The reference is still counted only in the part it was kept with." = "参考仍然只统计保存它时的选区或蒙版范围。";
+"Red, green, and blue under the pointer, evened over the pixels next to it in a large picture." = "指针下方的红、绿、蓝值；大图取的是附近几个像素的平均。";
+"On" = "开";

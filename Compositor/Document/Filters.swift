@@ -314,6 +314,8 @@ nonisolated struct FilterJob: @unchecked Sendable {
     var visualizesPointColor = -1
     /// Option-drag on Sharpening Masking. Preview only.
     var showsSharpenMask = false
+    /// What Camera Raw's scope is to count of the picture. Preview only.
+    var scopes = ScopeRequest()
 
     /// Reads a copy of its picture `factor` the size instead, and returns it: `kept` when that's near enough the size. One made
     /// is made by `smoothing` as the canvas would show the picture that small: with every third pixel only, hair was drawn
@@ -907,7 +909,7 @@ final class FilterEdit {
     var cameraRawDrag: CameraRawDrag?
     var pointColorVisualizeIndex: Int {
         let points = settings.cameraRaw.mixer.points
-        guard points.indices.contains(cameraRawPointIndex), points[cameraRawPointIndex].visualize else { return -1 }
+        guard showsCameraRawMixer, points.indices.contains(cameraRawPointIndex), points[cameraRawPointIndex].visualize else { return -1 }
         return cameraRawPointIndex
     }
     /// White-balance eyedropper, armed from the Color section.
@@ -936,9 +938,22 @@ final class FilterEdit {
     var showsHighlightClipping = false
     /// The curve's graph, in Curves and in Camera Raw: the point selected in it, and the drag going on.
     var curveEditor: CurveGraphEditor
-    /// Histogram, or the vectorscope chosen from its context menu.
+    /// The histogram, or the scope chosen in its place.
     var cameraRawScopeMode: CameraRawScopeMode = .histogram
     var cameraRawScope: CameraRawScope?
+    /// What of the picture it counts, as chosen; of what there is none, all.
+    var cameraRawScopeRegion: ScopeRegion = .whole
+    /// How many times larger the vectorscope is.
+    var cameraRawScopeZoom = 1
+    /// Skin is being looked for, to count that alone; why there is none to count.
+    var findsScopeSkin = false
+    var scopeSkinMessage: String?
+    /// The region it's kept to by now, and what that was made from.
+    @ObservationIgnored var scopeCoverage: (of: ScopeCoverageSource, made: ScopeCoverage)?
+    var scopeRequest: ScopeRequest { ScopeRequest(modes: [cameraRawScopeMode], zoom: cameraRawScopeZoom, coverage: scopeCoverage?.made) }
+    /// Counts the picture shown again, without grading it again; another count asked for meanwhile goes next.
+    @ObservationIgnored var scopeTask: Task<Void, Never>?
+    @ObservationIgnored var recountsScope = false
     /// Face-Aware Liquify: the faces' outlines drawn over the picture, as Photoshop's Show Face Overlay.
     var showsFaceOverlay = true
     /// Curves' histogram, to show behind the curve: what the layer holds inside the selection, measured as Levels does,
@@ -946,6 +961,10 @@ final class FilterEdit {
     var histogram: [[Double]]?
     /// RGB of the pixel under the pointer, in the adjusted preview.
     var cameraRawReadout: (red: Int, green: Int, blue: Int)?
+    /// Where in the photo that is, across it from 0 to 1: its column of the waveforms.
+    var cameraRawReadoutColumn: Double?
+    /// Where the pointer is in the document, to read what comes to be there.
+    @ObservationIgnored var cameraRawReadoutPoint: CGPoint?
     /// The preview pixel the readout was measured from, so the pointer moving within it measures nothing again.
     @ObservationIgnored var cameraRawReadoutSample: (image: CGImage, rect: CGRect)?
     /// Vignette on an empty layer: the canvas it frames and fills.
@@ -953,6 +972,11 @@ final class FilterEdit {
     /// The layer had no pixels yet (an empty layer); the filter started it from clear ones.
     @ObservationIgnored var startedEmpty = false
     @ObservationIgnored var preparedPreview: CGImage?
+    /// The grade of `preparedPreview` where the panel has painted over it, or shows something in its place: what's clipped, a
+    /// mask. Nothing but the canvas goes by the paint.
+    @ObservationIgnored var unpaintedPreview: CGImage?
+    /// Set while a picture of the document is made to be measured: it takes that one.
+    @ObservationIgnored var drawsUnpainted = false
     /// Whether `preparedPreview` only stands in for the filter's own picture, as while a slider is held: made on the GPU
     /// (`CameraRawQuickPreviews`), or from a smaller copy of the source. It's shown, but nothing reads its pixels or keeps it.
     @ObservationIgnored var preparedIsQuick = false
@@ -965,14 +989,14 @@ final class FilterEdit {
     /// The newest picture the filter made of the whole source, with its settings, also while a quick one shows newer ones in its
     /// place or in a part of it. What's under the pointer is read from it: the photo itself has none of the grade.
     var lastWholePreview: (image: CGImage, settings: FilterSettings?)? {
-        if !preparedIsQuick, let preparedPreview { return (preparedPreview, preparedSettings) }
+        if !preparedIsQuick, let preparedPreview { return (unpaintedPreview ?? preparedPreview, preparedSettings) }
         guard let setAside, setAside.version == previewSourceVersion else { return nil }
         return (setAside.image, setAside.settings)
     }
     @ObservationIgnored private var setAside: (image: CGImage, settings: FilterSettings?, version: UInt64)?
     /// Before a quick picture takes the place of `preparedPreview`.
     func setPreviewAside() {
-        if !preparedIsQuick { setAside = preparedPreview.map { ($0, preparedSettings, previewSourceVersion) } }
+        if !preparedIsQuick { setAside = (unpaintedPreview ?? preparedPreview).map { ($0, preparedSettings, previewSourceVersion) } }
     }
     /// Once there's one of the filter's own again, or none is to show.
     func dropPreviewSetAside() { setAside = nil }
@@ -1181,7 +1205,10 @@ final class FilterEdit {
         return context.makeImage()
     }
 
-    func previewImage(for id: UUID) -> CGImage? { preview && !drawsBefore && id == layerID ? preparedPreview : nil }
+    func previewImage(for id: UUID) -> CGImage? {
+        guard preview, !drawsBefore, id == layerID else { return nil }
+        return drawsUnpainted ? unpaintedPreview ?? preparedPreview : preparedPreview
+    }
     func livePart(for id: UUID) -> CameraRawLivePart? { preview && !drawsBefore && id == layerID ? livePart : nil }
     /// Sliders as they will be rendered: a hidden Camera Raw group contributes nothing.
     /// False for a Camera Raw layer's panel: a layer keeps no Geometry, so its preview shows none.
@@ -1212,6 +1239,7 @@ final class FilterEdit {
         job.showsSharpenMask = cameraRawSharpenMask
         if kind == .cameraRaw {
             job.cameraRawBrightness = previewBrightness
+            job.scopes = scopeRequest
             job.cameraRawUsesGPU = previewSource.width * previewSource.height >= MetalCameraRawLookup.minimumPixels
         }
         return job
@@ -1530,6 +1558,7 @@ extension EditorSession {
             edit.wholeTask?.cancel()
         }
         edit.settings = settings
+        let turnsOff = edit.preview && !preview
         edit.preview = preview
         // A bigger blur needs more room around the layer than it was given.
         if FilterEdit.blurMargin(edit.kind, edit.settings) > edit.grownMargin {
@@ -1547,7 +1576,8 @@ extension EditorSession {
             releasePreview(of: edit)
             // Nor is there a quick one left: taken for one, a layer waited for the filter's to come, and its own was never made.
             edit.dropPreviewSetAside()
-            edit.pending = nil; edit.preparedPreview = nil; edit.preparedIsQuick = false; brushRevision += 1
+            edit.pending = nil; edit.preparedPreview = nil; edit.unpaintedPreview = nil; edit.preparedIsQuick = false; brushRevision += 1
+            if turnsOff { recountCameraRawScope() }
             return
         }
         let job = edit.previewJob
@@ -1611,10 +1641,10 @@ extension EditorSession {
         let rests = edit.showsQuick && edit.dragRests && MouseGesture.current != nil
         edit.previewTask = Task { @MainActor [weak self, weak edit] in
             let before = edit?.work
-            let work = Task.detached(priority: givesWay || rests ? .utility : .userInitiated) { () -> (CGImage?, CameraRawScope?, String?, CameraRawTables.Brightness?, Duration, CGImage?) in
+            let work = Task.detached(priority: givesWay || rests ? .utility : .userInitiated) { () -> (CGImage?, CameraRawScope?, String?, CameraRawTables.Brightness?, Duration, CGImage?, unpainted: CGImage?) in
                 await before?.value
                 let start = ContinuousClock.now
-                if Task.isCancelled { return (nil, nil, nil, nil, .zero, nil) }
+                if Task.isCancelled { return (nil, nil, nil, nil, .zero, nil, nil) }
                 var run = job
                 // Measure once on the worker, then reuse it for every slider update in this session.
                 if run.kind == .cameraRaw, run.cameraRawBrightness == nil {
@@ -1625,17 +1655,21 @@ extension EditorSession {
                     if let factor { small = try run.shrink(by: factor, or: kept, smoothing: renderer) }
                     // An HDR layer previews from its HDR pixels, as OK makes it, shown clipped to white.
                     if let hdrSource {
-                        let made = try PixelFilter.previewHDR(run, from: hdrSource)
-                        let scope = run.kind == .cameraRaw ? try CameraRawScope.preview(run).scope : nil
-                        return (try DeepLayer.dithered(made), scope, nil, run.cameraRawBrightness, .now - start, nil)
+                        func shown(_ job: FilterJob) throws -> CGImage { try DeepLayer.dithered(PixelFilter.previewHDR(job, from: hdrSource)) }
+                        guard run.kind == .cameraRaw else { return (try shown(run), nil, nil, run.cameraRawBrightness, .now - start, nil, nil) }
+                        // Nothing is painted over what's clipped here: the layer keeps it.
+                        run.showsShadowClipping = false
+                        run.showsHighlightClipping = false
+                        let made = try CameraRawScope.preview(run, by: shown)
+                        return (made.image, made.scope, nil, run.cameraRawBrightness, .now - start, nil, made.graded === made.image ? nil : made.graded)
                     }
                     if run.kind == .cameraRaw {
                         let made = try CameraRawScope.preview(run)
-                        return (made.image, made.scope, nil, run.cameraRawBrightness, .now - start, small)
+                        return (made.image, made.scope, nil, run.cameraRawBrightness, .now - start, small, made.graded === made.image ? nil : made.graded)
                     }
-                    return (try PixelFilter.run(run), nil, nil, run.cameraRawBrightness, .now - start, small)
+                    return (try PixelFilter.run(run), nil, nil, run.cameraRawBrightness, .now - start, small, nil)
                 } catch {
-                    return (nil, nil, error.localizedDescription, run.cameraRawBrightness, .now - start, nil)
+                    return (nil, nil, error.localizedDescription, run.cameraRawBrightness, .now - start, nil, nil)
                 }
             }
             edit?.work = Task.detached(priority: .utility) { _ = await work.value }
@@ -1663,11 +1697,12 @@ extension EditorSession {
             if current, let brightness = result.3 { edit.cachePreviewBrightness(brightness) }
             if let small = result.5 { edit.dragSource = (source, small) }
             if edit.previewError != result.2 { edit.previewError = result.2 }
-            if let scope = result.1 { edit.cameraRawScope = scope }
+            if let scope = result.1, edit.preview { self.showCameraRawScope(scope, counted: job.scopes, in: edit) }
             if (edit.preview || edit.kind.isAutomatic), current || !edit.kind.isAutomatic {
                 if result.5 != nil { edit.setPreviewAside() } else { edit.dropPreviewSetAside() }
                 self.releasePreview(of: edit)
                 edit.preparedPreview = result.0
+                edit.unpaintedPreview = result.unpainted
                 edit.preparedIsQuick = result.5 != nil
                 edit.preparedTransform = placement
                 edit.preparedSettings = current ? job.settings : nil
@@ -1676,6 +1711,9 @@ extension EditorSession {
                     cube.map { CameraRawFilterFollowing.Table(settings: settings, cube: $0, change: change) }
                 }
                 self.brushRevision += 1
+                if edit.recountsScope { self.recountCameraRawScope() }
+                // The pointer rests on another color now.
+                if result.5 == nil, let point = edit.cameraRawReadoutPoint { self.updateCameraRawReadout(at: point) }
             }
             self.renderFilterPreview(edit)
             if edit.previewTask == nil, edit.showsQuick { self.makeWholeWhenLetGo(edit) }
@@ -1714,13 +1752,14 @@ extension EditorSession {
                     edit.setPreviewAside()
                     releasePreview(of: edit)
                     edit.preparedPreview = made.image
+                    edit.unpaintedPreview = nil
                     edit.preparedIsQuick = true
                     edit.preparedTransform = nil
                     edit.preparedSettings = job.settings
                     edit.preparedIsGrade = true
                 }
                 edit.following.shown = nil
-                if let scope = made.scope { edit.cameraRawScope = scope }
+                if let scope = made.scope { showCameraRawScope(scope, counted: job.scopes, in: edit) }
                 brushRevision += 1
             }
             if made == nil { edit.goesQuick = false }

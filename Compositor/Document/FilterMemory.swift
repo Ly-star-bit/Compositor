@@ -26,6 +26,8 @@ final class FilterMemory {
 
     /// A filter was applied with these settings.
     func remember(_ kind: FilterKind, _ applied: FilterSettings, in document: UUID) {
+        var applied = applied
+        applied.cameraRaw = applied.cameraRaw.withoutRangeView
         if kind.repeatsAsLastFilter {
             lastFilter = kind
             lastSettings = applied
@@ -39,7 +41,7 @@ final class FilterMemory {
 
     /// Camera Raw's settings were kept in a layer of `document`: a grade to put on another, but nothing to run again.
     func remember(_ grade: CameraRawSettings, inLayerOf document: UUID) {
-        grades = [(document, grade)] + grades.filter { $0.document != document }
+        grades = [(document, grade.withoutRangeView)] + grades.filter { $0.document != document }
     }
 
     /// What a filter opens with in a tab whose own settings are `own`: those last used in any tab, but for what belongs to
@@ -63,7 +65,7 @@ final class FilterMemory {
     /// Camera Raw applied `grade` to `layer` while it held `pixels`; nil, it was closed there with nothing to apply.
     func remember(_ grade: CameraRawSettings?, on layer: UUID, holding pixels: CGImage) {
         let others = graded.filter { $0.pixels != nil && !($0.layer == layer && $0.pixels === pixels) }
-        graded = (grade.map { [Graded(layer: layer, pixels: pixels, grade: $0)] } ?? []) + others
+        graded = (grade.map { [Graded(layer: layer, pixels: pixels, grade: $0.withoutRangeView)] } ?? []) + others
     }
 
     /// The grade that was applied to these very pixels of `layer`: it holds them again, so that grade was undone.

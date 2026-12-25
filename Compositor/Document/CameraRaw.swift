@@ -258,7 +258,7 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
         let paintEffects = clipping == nil && settings.adjustsEffects
         let paintDetailOptics = clipping == nil && (settings.adjustsDetail || settings.adjustsOptics || sharpenMask)
         var source = image
-        if clipping == nil && visualizePointColor < 0 && settings.adjustsGeometry {
+        if clipping == nil && settings.adjustsGeometry {
             source = try settings.geometry.apply(source)
         }
         func applyTable(_ table: [Float]?, pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, stride: Int, clipping: Int32) {
@@ -336,98 +336,6 @@ nonisolated struct CameraRawSettings: Codable, Equatable, Sendable {
 
     static func decode(_ encoded: Double) -> Double {
         encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4)
-    }
-}
-
-/// Histogram or the vectorscope shown in its place.
-nonisolated enum CameraRawScopeMode: String, Sendable {
-    case histogram = "Histogram"
-    case vectorscope = "Vectorscope"
-}
-
-/// One RGB histogram and a hue/saturation vectorscope of the same graded pixels.
-nonisolated struct CameraRawScope: Equatable, Sendable {
-    static let binCount = 256
-    static let scopeSide = 64
-    var red: [Double]
-    var green: [Double]
-    var blue: [Double]
-    /// Density from the center outward. Index `y * scopeSide + x`.
-    var vectorscope: [Double]
-
-    /// Shared vertical scale so the three ribbons stay comparable.
-    var peak: Double {
-        max(LevelsHistogramDisplay.scale(for: red),
-            LevelsHistogramDisplay.scale(for: green),
-            LevelsHistogramDisplay.scale(for: blue))
-    }
-
-    /// The share of counted pixels at each end of the range, 0…1: the highest of the three channels'. Fully
-    /// transparent pixels are not counted, so a picture with nothing in it has none.
-    var shadowClipping: Double { clipping(at: 0) }
-    var highlightClipping: Double { clipping(at: Self.binCount - 1) }
-    private func clipping(at index: Int) -> Double {
-        guard red.indices.contains(index), green.indices.contains(index), blue.indices.contains(index) else { return 0 }
-        return [red, green, blue].map { bins -> Double in
-            let counted = bins.reduce(0, +)
-            return counted > 0 ? bins[index] / counted : 0
-        }.max() ?? 0
-    }
-
-    /// Counts the graded image. Fully transparent pixels are skipped.
-    /// Sample every fourth pixel each way up to 4 megapixels, every eighth above that, or every pixel where `step`
-    /// says so: a small copy has few enough pixels to count them all, and a quarter of them makes a ragged histogram.
-    /// Read straight from the image's bytes when they're already premultiplied RGBA; this does not affect the grade
-    /// or clipping paint.
-    static func make(_ image: CGImage, step: Int? = nil) -> Self? {
-        guard image.width > 0, image.height > 0 else { return nil }
-        let step = step ?? (image.width * image.height <= 4_000_000 ? 4 : 8)
-        // A step of nought samples nothing and never leaves its row.
-        guard step > 0 else { return nil }
-        var bins = Array(repeating: 0.0, count: binCount * 3)
-        var scope = Array(repeating: 0.0, count: scopeSide * scopeSide)
-        func measure(_ bytes: UnsafePointer<UInt8>, _ stride: Int) {
-            camera_raw_scope(bytes, image.width, image.height, stride, Int32(step), &bins, &scope, Int32(scopeSide))
-        }
-        let info = CGBitmapInfo(rawValue: image.bitmapInfo.rawValue)
-        if image.bitsPerPixel == 32, image.bitsPerComponent == 8, image.alphaInfo == .premultipliedLast,
-           info.intersection(.byteOrderMask).rawValue == 0 || info.contains(.byteOrder32Big),
-           let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) {
-            // Held to the end: a painted layer's bytes stay only while its data does.
-            withExtendedLifetime(data) { measure(bytes, image.bytesPerRow) }
-        } else {
-            guard let context = try? BrushRaster.context(width: image.width, height: image.height, mask: false),
-                  let data = context.data else { return nil }
-            BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height), mask: false, context: context)
-            measure(data.assumingMemoryBound(to: UInt8.self), context.bytesPerRow)
-        }
-        return Self(red: Array(bins[0..<256]), green: Array(bins[256..<512]), blue: Array(bins[512..<768]), vectorscope: scope)
-    }
-
-    /// Paints clipped shadows blue and clipped highlights red. The histogram is counted before this.
-    static func overlay(_ image: CGImage, shadows: Bool, highlights: Bool) throws -> CGImage {
-        guard shadows || highlights else { return image }
-        return try ImageAdjustmentPixels.run(image) { pixels, width, height, stride in
-            adjust_camera_raw_clip_overlay(pixels, width, height, stride, shadows ? 1 : 0, highlights ? 1 : 0)
-        }
-    }
-
-    /// Preview image plus the scope of the grade itself, without Option-drag or indicator paint.
-    static func preview(_ job: FilterJob) throws -> (image: CGImage, scope: Self) {
-        var grade = job
-        grade.cameraRawClipping = nil
-        grade.showsShadowClipping = false
-        grade.showsHighlightClipping = false
-        grade.visualizesPointColor = -1
-        grade.showsSharpenMask = false
-        let graded = try PixelFilter.run(grade)
-        let scope = make(graded) ?? Self(red: Array(repeating: 0, count: binCount), green: Array(repeating: 0, count: binCount),
-                                         blue: Array(repeating: 0, count: binCount), vectorscope: Array(repeating: 0, count: scopeSide * scopeSide))
-        if job.cameraRawClipping != nil || job.showsSharpenMask { return (try PixelFilter.run(job), scope) }
-        if job.showsShadowClipping || job.showsHighlightClipping {
-            return (try overlay(graded, shadows: job.showsShadowClipping, highlights: job.showsHighlightClipping), scope)
-        }
-        return (graded, scope)
     }
 }
 
@@ -583,12 +491,13 @@ extension EditorSession {
     /// RGB under the pointer while Camera Raw is open. Outside the layer clears the readout.
     func updateCameraRawReadout(at point: CGPoint) {
         guard let edit = filterEdit, edit.kind == .cameraRaw else { return }
+        edit.cameraRawReadoutPoint = point
         let image = showsCameraRawBefore(at: point) ? edit.previewSource : edit.lastWholePreview?.image ?? edit.previewSource
         let pixel = point.applying(edit.previewMapping.inverted())
         let rect = CGRect(x: floor(pixel.x), y: floor(pixel.y), width: 1, height: 1)
         guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(image.width), pixel.y < CGFloat(image.height),
               let sample = image.cropping(to: rect) else {
-            clearCameraRawReadout()
+            clearCameraRawReadout(leftCanvas: false)
             return
         }
         // The pointer moving within one pixel of the same preview reads what it read last: nothing to measure, and
@@ -599,7 +508,9 @@ extension EditorSession {
         BrushRaster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1), mask: false, context: context)
         guard let data = context.data else { return }
         let bytes = data.assumingMemoryBound(to: UInt8.self)
-        guard bytes[3] > 0 else { clearCameraRawReadout(); return }
+        guard bytes[3] > 0 else { clearCameraRawReadout(leftCanvas: false); return }
+        let column = (rect.minX + 0.5) / CGFloat(image.width)
+        if edit.cameraRawReadoutColumn != column { edit.cameraRawReadoutColumn = column }
         let straight = (0..<3).map { min(255, (Int(bytes[$0]) * 255 + Int(bytes[3]) / 2) / Int(bytes[3])) }
         guard edit.cameraRawReadout?.red != straight[0] || edit.cameraRawReadout?.green != straight[1]
                 || edit.cameraRawReadout?.blue != straight[2] else { return }
@@ -608,9 +519,11 @@ extension EditorSession {
 
     /// The pointer left the canvas, or the layer's pixels: nothing under it to read. Clearing what is already clear
     /// would redraw the panel for nothing, so it only writes when there is something to clear.
-    func clearCameraRawReadout() {
+    func clearCameraRawReadout(leftCanvas: Bool = true) {
+        if leftCanvas { filterEdit?.cameraRawReadoutPoint = nil }
         guard let edit = filterEdit, edit.cameraRawReadout != nil || edit.cameraRawReadoutSample != nil else { return }
         edit.cameraRawReadout = nil
+        edit.cameraRawReadoutColumn = nil
         edit.cameraRawReadoutSample = nil
     }
 

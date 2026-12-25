@@ -13,6 +13,11 @@ struct CameraRawControls: View {
     @Bindable var session: EditorSession
     @State private var expanded: Set<Section> = [.light, .color, .colorGrading]
     @State private var optionMonitor: Any?
+    /// The scope at the top as it was last left.
+    @AppStorage("cameraRaw.scope") private var storedMode = CameraRawScopeMode.histogram.rawValue
+    @AppStorage("cameraRaw.scopeRegion") private var storedRegion = ScopeRegion.whole.rawValue
+    @AppStorage("cameraRaw.scopeZoom") private var storedZoom = 1
+    @AppStorage(ScopeGraph.skinLineKey) private var showsSkinLine = true
     @Environment(\.colorScheme) private var colorScheme
     private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
 
@@ -46,21 +51,18 @@ struct CameraRawControls: View {
     }
 
     private var histogram: some View {
-        let scope = session.filterEdit?.cameraRawScope
-        let mode = session.filterEdit?.cameraRawScopeMode ?? .histogram
+        let edit = session.filterEdit, mode = edit?.cameraRawScopeMode ?? .histogram, zoom = edit?.cameraRawScopeZoom ?? 1
         return VStack(alignment: .leading, spacing: 4) {
             header(mode)
-            graph(scope, mode: mode)
-                .frame(height: 110)
+            ScopeGraph(mode: mode, scope: edit?.cameraRawScope, showsSkinLine: showsSkinLine)
+                .frame(height: mode.height)
                 .toneGraphWell(palette)
-                .overlay { CameraRawToneCursor(session: session, mode: mode) }
-            .contextMenu {
-                Button("Histogram") { session.filterEdit?.cameraRawScopeMode = .histogram }
-                Button("Vectorscope") { session.filterEdit?.cameraRawScopeMode = .vectorscope }
-            }
-            .help(mode == .histogram
-                  ? "Tones from black on the left to white on the right: blacks, shadows, midtones, highlights, whites. Control-click to show the vectorscope."
-                  : "Hue around the wheel, saturation outward from the center. Control-click to show the histogram.")
+                .overlay { CameraRawToneCursor(session: session, mode: mode, zoom: zoom) }
+                .overlay(alignment: .topTrailing) {
+                    if mode == .vectorscope { ScopeZoomButton(zoom: zoom) { storedZoom = $0; session.setCameraRawScopeZoom($0) } }
+                }
+                .contextMenu { scopeChoices(mode) }
+                .help(mode.help + " " + String(localized: "Control-click to show another scope."))
             // The clipping keys sit at the ends of the readout's row, where they cover no part of the plot.
             HStack(spacing: 8) {
                 clipButton(shadows: true)
@@ -69,15 +71,42 @@ struct CameraRawControls: View {
                 Spacer(minLength: 0)
                 clipButton(shadows: false)
             }
+            if edit?.cameraRawScopeRegion == .skin, let message = edit?.scopeSkinMessage {
+                Text("\(message) The whole picture is counted.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        // As it was left in the last photo's panel.
+        .onChange(of: edit.map(ObjectIdentifier.init), initial: true) { _, _ in
+            session.setCameraRawScope(CameraRawScopeMode(rawValue: storedMode) ?? .histogram)
+            session.setCameraRawScopeZoom([1, 2, 4].contains(storedZoom) ? storedZoom : 1)
+            session.setCameraRawScopeRegion(ScopeRegion(rawValue: storedRegion) ?? .whole)
         }
     }
 
-    /// The scope's name with the menu that switches it, as Capture One heads its histogram: the vectorscope is a
-    /// click away, not only in the graph's context menu.
+    /// The scopes to choose from, the one shown ticked.
+    @ViewBuilder private func scopeChoices(_ mode: CameraRawScopeMode) -> some View {
+        ForEach(CameraRawScopeMode.allCases, id: \.self) { other in
+            Toggle(other.title, isOn: Binding(get: { mode == other }, set: { _ in
+                storedMode = other.rawValue
+                session.setCameraRawScope(other)
+            }))
+        }
+        if mode == .vectorscope {
+            Divider()
+            Toggle("Skin Line", isOn: $showsSkinLine)
+        }
+    }
+
+    /// The scope's name with the menu that switches it, as Capture One heads its histogram, and what it is kept to.
     private func header(_ mode: CameraRawScopeMode) -> some View {
-        HStack(spacing: 6) {
-            Text(mode == .histogram ? "Histogram" : "Vectorscope")
-                .font(.system(size: 13, weight: .semibold))
+        HStack(spacing: 8) {
+            Menu { scopeChoices(mode) } label: { Text(mode.title).font(.system(size: 13, weight: .semibold)) }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Choose what the graph shows: the histogram, the waveform, the RGB parade or the vectorscope.")
+                .accessibilityLabel("Scope")
+                .accessibilityValue(mode.title)
+            CameraRawScopeRegionMenu(session: session) { storedRegion = $0.rawValue }
             Spacer(minLength: 0)
             Button("Last Applied") { session.applyLastCameraRaw() }
                 .controlSize(.small)
@@ -92,9 +121,6 @@ struct CameraRawControls: View {
                       ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied to another photo since Compositor was opened."
                       : "Put on what was last applied to another photo, except its crop, geometry and Skin Tone")
             Menu {
-                Button("Histogram") { session.filterEdit?.cameraRawScopeMode = .histogram }
-                Button("Vectorscope") { session.filterEdit?.cameraRawScopeMode = .vectorscope }
-                Divider()
                 Button("Reset All") { session.resetCameraRaw() }.disabled(raw == CameraRawSettings())
             } label: {
                 Image(systemName: "ellipsis")
@@ -102,7 +128,7 @@ struct CameraRawControls: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("What the graph shows, and putting every section back to its defaults.")
+            .help("Putting every section back to its defaults.")
             .accessibilityLabel("Camera Raw options")
         }
     }
@@ -126,26 +152,6 @@ struct CameraRawControls: View {
         .buttonStyle(.plain)
         .help(shadows ? "Show clipped shadows in blue on the preview." : "Show clipped highlights in red on the preview.")
         .accessibilityLabel(shadows ? "Shadow Clipping Indicator" : "Highlight Clipping Indicator")
-    }
-
-    private func graph(_ scope: CameraRawScope?, mode: CameraRawScopeMode) -> some View {
-        Canvas { context, size in
-            switch mode {
-            case .histogram:
-                // Five zones, as Camera Raw's: blacks, shadows, exposure, highlights, whites.
-                ToneGraph.grid(context, in: CGRect(origin: .zero, size: size), columns: 5, rows: 1, color: palette.grid)
-                guard let scope else { return }
-                let peak = scope.peak
-                guard peak > 0 else { return }
-                // Clear of the top edge, peaks included.
-                let plot = CGRect(x: 0, y: 2, width: size.width, height: size.height - 2)
-                ToneGraph.rgbLines(context, red: ToneGraph.smoothed(scope.red), green: ToneGraph.smoothed(scope.green),
-                                   blue: ToneGraph.smoothed(scope.blue), peak: peak, in: plot, palette: palette)
-            case .vectorscope:
-                ToneGraph.vectorscope(context, in: size, scope: scope, palette: palette)
-            }
-        }
-        .accessibilityLabel(mode == .histogram ? "RGB histogram" : "Vectorscope")
     }
 
     /// A section as Camera Raw draws its panels: a header band with the name, its eye and reset at the right, and what's
@@ -495,24 +501,36 @@ private struct CameraRawReadout: View {
     }
 }
 
-/// Where the tone under the pointer sits in the histogram, as Capture One marks it: a line across the plot at the
-/// pointer's brightness. It reads the readout in its own body, like the readout row, so moving the pointer redraws
-/// this line alone.
+/// Where the color under the pointer sits in the scope, as Capture One marks it in its histogram. It reads the readout in its
+/// own body, like the readout row, so moving the pointer redraws the mark alone.
 private struct CameraRawToneCursor: View {
     let session: EditorSession
     let mode: CameraRawScopeMode
+    let zoom: Int
 
     var body: some View {
-        if mode == .histogram, let value = session.filterEdit?.cameraRawReadout {
-            Canvas { context, size in
-                let luminance = 0.2126 * Double(value.red) + 0.7152 * Double(value.green) + 0.0722 * Double(value.blue)
-                let x = (luminance / 255 * size.width).rounded()
-                var line = Path()
-                line.move(to: CGPoint(x: x, y: 0))
-                line.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(line, with: .color(Color.accentColor.opacity(0.85)), lineWidth: 1)
-            }
-            .allowsHitTesting(false)
+        if let value = session.filterEdit?.cameraRawReadout {
+            let hasColumns = mode == .waveform || mode == .parade
+            ScopeMarks(mode: mode, mark: ScopeMark(red: value.red, green: value.green, blue: value.blue,
+                                                   column: hasColumns ? session.filterEdit?.cameraRawReadoutColumn : nil), zoom: zoom)
         }
+    }
+}
+
+/// What of the photo the scope counts. By itself, as it reads the layers for what there is.
+private struct CameraRawScopeRegionMenu: View {
+    let session: EditorSession
+    let remember: (ScopeRegion) -> Void
+
+    var body: some View {
+        let edit = session.filterEdit, region = edit?.cameraRawScopeRegion ?? .whole, isKept = region != .whole && session.hasCameraRawScopeRegion(region)
+        HStack(spacing: 4) {
+            ScopeRegionMenu(region: isKept ? region : .whole, isFinding: edit?.findsScopeSkin == true, isCompact: true, has: { session.hasCameraRawScopeRegion($0) }) {
+                remember($0)
+                session.setCameraRawScopeRegion($0)
+            }
+            if region == .skin, edit?.findsScopeSkin == true { ProgressView().controlSize(.mini) }
+        }
+        .onChange(of: session.cameraRawScopeMask) { _, _ in session.recountCameraRawScope() }
     }
 }

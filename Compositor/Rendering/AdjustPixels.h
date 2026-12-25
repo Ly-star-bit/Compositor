@@ -44,10 +44,6 @@ void camera_raw_compose_onto(float *table, int grid, const CameraRawStage *stage
 // Runs a composed table's colors through a tone curve, then each channel's curve (256 entries each), in place.
 void camera_raw_table_curves(float *table, int grid, const float *toneLut, const float *redLut, const float *greenLut,
                              const float *blueLut);
-// Camera Raw's histogram (256 bins each of red, green and blue, added into `bins`) and vectorscope (`side`² cells,
-// added into `scope`) from every `step`th pixel each way, opaque ones counting by their alpha.
-void camera_raw_scope(const uint8_t *rgba, size_t width, size_t height, size_t stride, int step, double *bins, double *scope,
-                      int side);
 // One stage on one sRGB color (0…1), in place.
 /// The 8-bit sRGB level `linear` light rounds to, as Camera Raw's shadows and vignette write it.
 uint8_t camera_raw_encoded_level(double linear);
@@ -79,7 +75,9 @@ void camera_raw_repair_lookup(uint8_t *result, const uint8_t *source, const uint
 void adjust_camera_raw_shadows(uint8_t *rgba, size_t width, size_t height, size_t stride, const float *coefficients,
                                int xCount, float xLow, float xStep, int kCount, float kLow, float kStep,
                                const uint8_t *shown, size_t shownStride, double reference);
-void adjust_camera_raw_clip_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride, int shadows, int highlights);
+// Paints what is clipped in `graded`, which may be `rgba` itself.
+void adjust_camera_raw_clip_overlay(uint8_t *rgba, size_t width, size_t height, size_t stride, const uint8_t *graded, size_t gradedStride,
+                                    int shadows, int highlights);
 // Curve, Color Mixer, and Color Grading after the basic grade. `toneLut` and the channel LUTs are 256
 // entries. `mixer` is 24 floats: hue, saturation, luminance for eight families, −1…1. Each point color is
 // 14 floats (hue, saturation, luminance, three shifts −1…1, three range half-widths, Uniformity 0…1, its red, green and

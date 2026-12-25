@@ -177,6 +177,11 @@ final class CanvasView: NSView {
     private var resignObserver: NSObjectProtocol?
     /// The last frame this canvas drew, in the renderer's count.
     private var lastFrame: Int?
+    /// The layers of the frame being drawn, over nothing, and where they lie in it, while there are scopes to feed: where it
+    /// shows all of the picture, as it is.
+    private var measuredLayers: (image: CIImage, rect: CGRect)?
+    /// Something in the frame was still made from what Camera Raw's panel paints, its next version being on its way.
+    private var drewPaint = false
     private var sampleClickMonitor: Any?
     private var cursorUpdateMonitor: Any?
     /// A sampling click taken straight from the event stream, so its drag and release follow it here too.
@@ -512,6 +517,8 @@ final class CanvasView: NSView {
     private var displayedStraightens = false
     private var displayedTransformGeometry: TransformOverlayGeometry?
     private var hoverTrackingArea: NSTrackingArea?
+    /// Not private: tests move it.
+    let scopePointer = ScopePointerTracker()
     /// The rotate pointer: a curved double arrow wrapped around the corner it's beside, turned to face out from the
     /// box through that corner (`angle`, y up), in sixteen steps, made once each.
     private static var rotationCursors: [Int: NSCursor] = [:]
@@ -702,7 +709,7 @@ final class CanvasView: NSView {
         // the pixels it left, so nothing blinks at the end of a stroke.
         if let surface = strokeSurface, session.strokeShown(on: surface.layerID) == nil {
             if let built = surface.image, let placement = surface.placement {
-                session.effectsPreviews.seed(surface.layerID, image: built, placement: placement)
+                session.effectsPreviews.seed(surface.layerID, image: built, placement: placement, isPainted: surface.isPainted)
             }
             strokeSurface = nil
         }
@@ -1638,6 +1645,7 @@ final class CanvasView: NSView {
             strokeSurface = LayerEffectsSurface(layerID: layer.id, effects: effects, grid: grid, sourceRect: stroke.sourceRect)
         }
         guard let surface = strokeSurface else { return nil }
+        surface.isPainted = stroke.settings.healing && !stroke.isMask
         if stroke.isMask {
             // The mask as the stroke leaves it, over a region of the grid: beyond the old mask an edit reveals, as it
             // does once committed.
@@ -2034,6 +2042,10 @@ final class CanvasView: NSView {
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
+        if scopePointer.canvas == nil {
+            scopePointer.canvas = self
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect], owner: scopePointer))
+        }
         if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
         hoverTrackingArea = nil
         guard session.document != nil else { return }
@@ -2158,7 +2170,6 @@ final class CanvasView: NSView {
     }
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseExited(with event: NSEvent) {
-        session.clearCameraRawReadout()
         if transformDrag == nil, !session.distanceLines.isEmpty { session.distanceLines = []; transformOverlay.needsDisplay = true }
         brushPointer = nil
         updateBrushCursor()
@@ -2171,10 +2182,6 @@ final class CanvasView: NSView {
     }
     override func mouseMoved(with event: NSEvent) {
         guard session.document != nil else { return }
-        if session.filterEdit?.kind == .cameraRaw, let document = session.document {
-            let point = convert(event.locationInWindow, from: nil)
-            session.updateCameraRawReadout(at: session.viewport.documentPoint(from: point, documentSize: document.size))
-        }
         noteOption(event.modifierFlags)
         // Space held: the hand stays put as the pointer moves, rather than the tool putting its own cursor back.
         if spaceHeld {
@@ -2649,6 +2656,7 @@ final class CanvasView: NSView {
         }
     }
     override func mouseDragged(with event: NSEvent) {
+        pointScopes(with: event)
         guard session.document != nil, !dragBrushTip(with: event) else { return }
         let point = convert(event.locationInWindow, from: nil)
         if let dividerDrag {
@@ -3789,7 +3797,29 @@ extension CanvasView {
         if view.isHidden { view.isHidden = false }
         // A 16-bit or HDR layer has tones between the screen's 8-bit levels: dithered on the way, not rounded into bands.
         renderer.present(frame, in: view.metalLayer, dither: document.layers.contains { $0.asset?.deep != nil })
+        feedScopes(document, renderer)
         return true
+    }
+
+    /// Hands the scopes the frame's layers, for them to follow what is on screen while it changes.
+    private func feedScopes(_ document: CanvasDocument, _ renderer: GPUCanvasRenderer) {
+        guard let layers = measuredLayers else { return }
+        measuredLayers = nil
+        session.scopes?.take(layers.image, in: layers.rect, of: document.size, renderer) { [weak self] in self?.needsDisplay = true }
+    }
+    /// The scopes mark the color under the pointer.
+    fileprivate func pointScopes(with event: NSEvent) {
+        guard session.scopes != nil || session.filterEdit?.kind == .cameraRaw, let document = session.document else { return }
+        let point = session.viewport.documentPoint(from: convert(event.locationInWindow, from: nil), documentSize: document.size)
+        // The scopes count the picture upright, and as Camera Raw makes it: on the side that shows it as it was they mark nothing.
+        let upright = session.cropTurn.map { point.applying($0.map.inverted()) } ?? point
+        session.scopes?.point(at: session.showsCameraRawBefore(at: point) ? nil : upright)
+        session.updateCameraRawReadout(at: point)
+    }
+    /// The same without a screen, for tests.
+    func feedScopes(size: CGSize) {
+        guard let renderer = GPUCanvasRenderer.shared, let document = session.document, gpuFrame(document, renderer: renderer, size: size) != nil else { return }
+        feedScopes(document, renderer)
     }
 
     /// Set `CompositorCPUCanvas` to draw every frame with Core Graphics, to compare the two.
@@ -3934,6 +3964,8 @@ extension CanvasView {
     /// document's edge — in screen pixels, `size` across. Nil when the Core Graphics canvas has to draw it.
     private func gpuFrame(_ document: CanvasDocument, renderer: GPUCanvasRenderer, size: CGSize) -> CIImage? {
         lastFrame = renderer.currentFrame
+        measuredLayers = nil
+        drewPaint = false
         let viewport = session.viewport
         let device = viewport.backingScale
         let pixels = renderBounds ?? CGRect(origin: .zero, size: document.size)
@@ -3985,6 +4017,10 @@ extension CanvasView {
             guard let whole = shown(document) else { return nil }
             layers = whole
         }
+        if session.scopes != nil, turn == nil, session.cameraRawCompare == nil, session.maskAloneLayer == nil, session.viewLayerIDs.isEmpty, pixels.size == document.size,
+           full.insetBy(dx: -1, dy: -1).contains(rect), !drewPaint, !showsHealingWash, session.filterEdit.map({ $0.preview && paintsOver($0) }) != true {
+            measuredLayers = (layers, rect)
+        }
         var picture = layers.cropped(to: rect)
         // Proof Colors: on white paper, through the CMYK profile and back, as printing would give it; Gamut Warning: what
         // it can't print as it is, gray, over the proof or the document's own colors (`CMYK`).
@@ -4008,6 +4044,15 @@ extension CanvasView {
         }
         if let turn { frame = frame.transformed(by: turn.turning(about: CGPoint(x: rect.midX, y: rect.midY))).composited(over: ground) }
         return frame.cropped(to: full)
+    }
+
+    /// Spot Healing darkens where it was painted until the healing is there.
+    private var showsHealingWash: Bool { session.healing != nil || session.brushStroke.map { $0.settings.healing && !$0.isMask } == true }
+
+    /// Whether what Camera Raw's panel paints is in the frame rather than its grade: as its preview was made, whatever is
+    /// switched on by now. A layer's is painted here, as it is switched on.
+    private func paintsOver(_ edit: FilterEdit) -> Bool {
+        edit.isPainted || session.adjustmentEditingID != nil && edit.showsCameraRawView
     }
 
     /// The layers composited as `drawLayers` composites them, over nothing. Nil when a layer needs the Core Graphics
@@ -4054,6 +4099,7 @@ extension CanvasView {
             drawnRaws.insert(layer.id)
             guard let shown = raws.shown(layer, adjustment, over: below, prints: prints, images: kept, clippedTo: base, isRecolored: recoloredAbove(layer) || blendsEdges(layer, adjustment),
                                          placement: placement, session: session) else { return nil }
+            if raws.showedPaint { drewPaint = true }
             note(shown.print)
             return shown.image
         }
@@ -4376,9 +4422,10 @@ extension CanvasView {
             let colorPreview = session.colorPreviewLayer(for: displayedLayer, transform: transform)
             if displayedAsset != nil,
                let effects = session.effectsPreviews.preview(for: colorPreview ?? displayedLayer, mask: mask, transform: transform,
-                    maskPlacement: session.displayedMaskPlacement(for: layer), followsPreview: colorPreview != nil, sharpens: true, completion: { [weak self] in
+                    maskPlacement: session.displayedMaskPlacement(for: layer), followsPreview: colorPreview != nil, isPainted: session.filterEdit?.paintsOver(layer.id) == true, sharpens: true, completion: { [weak self] in
                         self?.needsDisplay = true
                     }) {
+                if session.effectsPreviews.isPainted(layer.id) { drewPaint = true }
                 let grown = effects.placement ?? LayerEffectsRenderer.placed(transform, image: effects.image, inset: effects.inset)
                 guard let image = placement.place(effects.image, transform: grown) else { unsupported = true; return nil }
                 if printing { ownPrint = "effects \(layer.id) \(name(effects.image)) \(grown) \(opacity)" }
@@ -4642,5 +4689,17 @@ extension CanvasView {
         }
         isDrawn = true
         return result
+    }
+}
+
+/// Follows the pointer over the canvas for the scopes, the View menu's and Camera Raw's, whatever the tool, and while their
+/// panel is the key window.
+final class ScopePointerTracker: NSResponder {
+    fileprivate(set) weak var canvas: CanvasView?
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) { canvas?.pointScopes(with: event) }
+    override func mouseExited(with event: NSEvent) {
+        canvas?.session.scopes?.point(at: nil)
+        canvas?.session.clearCameraRawReadout()
     }
 }

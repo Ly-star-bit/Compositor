@@ -19,6 +19,8 @@ import CoreImage
     private(set) var image: CGImage?
     /// Where the surface was last drawn, so what it holds can be handed on when the stroke ends.
     var placement: LayerTransform?
+    /// Whether the stroke is Spot Healing's, which darkens what it's painted over until that is healed.
+    var isPainted = false
     private var maskStroke: MaskStroke?
 
     /// A mask being painted: its stroke's tiles, where they land in this surface's grid, and the mask as the stroke

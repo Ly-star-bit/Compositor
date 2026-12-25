@@ -58,11 +58,17 @@ extension EditorSession {
         finishPanelEdit()
     }
 
+    /// The layers an open panel shows its result in, with the picture's own hidden: Select and Mask's, over red, black or white.
+    var viewLayerIDs: Set<UUID> {
+        guard case .refineEdge(let edit) = panelEdit else { return [] }
+        return edit.viewLayerIDs
+    }
+
     /// The layers the Layers panel lists: all but the ones an open panel shows its result in.
     var listedLayers: [ImageLayer] {
         guard let layers = document?.layers else { return [] }
-        guard case .refineEdge(let edit) = panelEdit, !edit.viewLayerIDs.isEmpty else { return layers }
-        return layers.filter { !edit.viewLayerIDs.contains($0.id) }
+        let views = viewLayerIDs
+        return views.isEmpty ? layers : layers.filter { !views.contains($0.id) }
     }
 
     var panelEditStart: PanelEditStart? {

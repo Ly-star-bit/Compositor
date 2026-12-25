@@ -6,6 +6,8 @@ Only histogram/vectorscope sampling changes: every second pixel in both directio
 
 ## Method
 
+The vectorscope of this time was a wheel of hue and saturation. It has since become one of Cb and Cr, joined by a waveform and an RGB parade. Each is counted only while it's shown, from every pixel of a photo up to 2.4 megapixels and from about 600,000 to 1,400,000 pixels of a larger one; only the histogram is still sampled as described here, and pictures up to 250,000 pixels are read whole. The benchmark now times the histogram alone, so its scope times can't be compared with these tables.
+
 Deterministic opaque RGBA fixtures contain gradients and seeded color noise, at 2, 4, 6, 24 and 48 megapixels. These are synthetic images, not a representative photo corpus. Each variant uses the same source, settings and cached brightness measurement. Light uses Exposure +0.5, Contrast +15 and Highlights −20. The heavier 24 MP case additionally uses Shadows +25 and Clarity +15.
 
 Scope timing includes both RGB histogram and vectorscope construction. Preview timing measures `CameraRawScope.preview`, including image filtering and scope generation. It excludes fixture creation, initial brightness measurement, UI event queueing, canvas composition, texture upload and display presentation. These are warmed render timings, not input-to-screen latency.

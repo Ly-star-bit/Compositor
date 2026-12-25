@@ -10,6 +10,7 @@
 #import "Rendering/LensProfilePixels.h"
 #import "Rendering/PatchPixels.h"
 #import "Rendering/AdjustPixels.h"
+#import "Rendering/ScopePixels.h"
 #import "Rendering/DitherPixels.h"
 #import "Rendering/DeepPixels.h"
 #import "Rendering/RetouchPixels.h"

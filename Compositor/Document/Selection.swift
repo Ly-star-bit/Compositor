@@ -170,7 +170,7 @@ extension CGPath {
     }
 }
 
-extension DocumentSelection {
+nonisolated extension DocumentSelection {
     /// Four Gaussian standard deviations retain the visible falloff outside the outline.
     var coverageBounds: CGRect {
         path.boundingBoxOfPath.insetBy(dx: -ceil(feather * 2), dy: -ceil(feather * 2))

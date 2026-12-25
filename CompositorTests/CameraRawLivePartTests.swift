@@ -419,10 +419,13 @@ import Testing
     }
 
     /// A frame of the filter's quick pictures reads nothing that a slider's next step changes: AppKit draws a view again when
-    /// what it read changes, and that frame, of the picture there is already, would hold up the next picture's.
-    @Test(arguments: [1, 0.6]) func aFrameDoesNotReadTheSliders(zoom: CGFloat) async throws {
+    /// what it read changes, and that frame, of the picture there is already, would hold up the next picture's. Nor when all of
+    /// the photo is in view and the View menu's scopes count it.
+    @Test(arguments: [1, 0.6, 0.3]) func aFrameDoesNotReadTheSliders(zoom: CGFloat) async throws {
         guard hasGPU else { return }
-        let open = try await opened(zoom: zoom), edit = open.edit, isRead = Mutex(false)
+        let open = try await opened(zoom: zoom), edit = open.edit, isRead = Mutex(false), scopes = DocumentScopes()
+        scopes.follow(open.session)
+        defer { scopes.stop() }
         press(edit)
         try change(open.session) { $0.clarity = 40 }
         try await wait(edit)

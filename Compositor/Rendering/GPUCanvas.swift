@@ -502,6 +502,26 @@ import QuartzCore
         return pixels.makeImage()
     }
 
+    /// `part` of `image`, `width` × `height` pixels large, for `done` once the GPU has made it: nothing waits for that. `done` is
+    /// called off the main thread, with nil when it can't be made.
+    func read(_ image: CIImage, _ part: CGRect, width: Int, height: Int, then done: @escaping @Sendable (CGImage?) -> Void) {
+        guard part.width > 0, part.height > 0, let texture = texture(width: width, height: height, mask: false) else { return done(nil) }
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let small = image.cropped(to: part).transformed(by: CGAffineTransform(translationX: -part.minX, y: -part.minY))
+            .transformed(by: CGAffineTransform(scaleX: bounds.width / part.width, y: bounds.height / part.height)).cropped(to: bounds)
+        // In Core Image's own commands, as for `keep`.
+        let target = CIRenderDestination(mtlTexture: texture, commandBuffer: nil)
+        target.colorSpace = space
+        guard let task = try? context.startTask(toRender: small.composited(over: CIImage.clear.cropped(to: bounds)), from: bounds, to: target, at: .zero) else { return done(nil) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard (try? task.waitUntilCompleted()) != nil, let pixels = try? BrushRaster.context(width: width, height: height, mask: false),
+                  let data = pixels.data else { return done(nil) }
+            texture.getBytes(data, bytesPerRow: pixels.bytesPerRow, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            rgba_clamp_premultiplied(data.assumingMemoryBound(to: UInt8.self), width * height)
+            done(pixels.makeImage())
+        }
+    }
+
     /// `image` with up to just under half an 8-bit level of noise added to each color channel, fixed in place (so it
     /// doesn't crawl from frame to frame), and alpha untouched.
     static func dithered(_ image: CIImage) -> CIImage {
