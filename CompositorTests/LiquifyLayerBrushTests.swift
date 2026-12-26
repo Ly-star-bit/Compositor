@@ -187,12 +187,12 @@ import Testing
         await #expect(throws: (any Error).self) { _ = try await ProjectStore.shared.load(from: url) }
     }
 
-    /// The mouse on the canvas, not the session's methods.
+    /// The mouse on the Liquify window's canvas, not the session's methods.
     @Test func draggingOnTheCanvasBrushesTheLayer() async throws {
         guard MetalWarp.pipelines != nil else { return }
         let session = try photo(liquify: true)
         let plain = try await export(session)
-        let view = CanvasView(session: session)
+        let view = CanvasView(session: session, allowsLiquifyLayerBrush: true)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 800), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.contentView = view

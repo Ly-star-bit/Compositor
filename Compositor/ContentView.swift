@@ -16,12 +16,22 @@ struct ContentView: View {
     @State private var filterPanel = FloatingPanelController(name: "filterPanel", sharing: "editPanel")
     @State private var effectsPanel = FloatingPanelController(name: "effectsPanel", sharing: "editPanel")
     @State private var isDropTargeted = false
+    /// Clears the error banner after a few seconds.
+    @State private var errorDismissTask: Task<Void, Never>?
     /// The window's width, so the tab strip can use the toolbar's free space.
     @State private var windowWidth: CGFloat = 1180
     /// A layer dragged from this canvas's own tab has nowhere to go, so the canvas doesn't light up for it.
     private var acceptsDrop: Bool {
         guard let workspace = applicationDelegate?.workspace else { return true }
         return workspace.canReceiveDrag(into: workspace.current.id)
+    }
+
+    /// The window's title: the active tab's name, including an imported photo's or an artboard's, not only a saved
+    /// project's file name.
+    private var documentTitle: String {
+        if let workspace = applicationDelegate?.workspace,
+           let tab = workspace.tabs.first(where: { $0.session === session }) { return tab.title }
+        return session.projectURL?.deletingPathExtension().lastPathComponent ?? DefaultName.untitled
     }
     // Extracted from `body`: as one expression the type checker times out (Xcode 26.1).
     @ViewBuilder private var toolHeaders: some View {
@@ -169,7 +179,7 @@ struct ContentView: View {
         // The toolbar itself is hidden and shown by the window (see `toggleCanvasOnly`), which lays its buttons out
         // again properly; hidden here instead, it came back with the tabs over the window buttons.
         .ignoresSafeArea(.container, edges: session.canvasOnly ? .top : [])
-        .navigationTitle(session.projectURL?.deletingPathExtension().lastPathComponent ?? DefaultName.untitled)
+        .navigationTitle(documentTitle)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button { requestNewCanvas() } label: {
@@ -291,9 +301,24 @@ struct ContentView: View {
                 // No buttons: SwiftUI's own single OK, which clears the error through the binding. A button of ours got a
                 // second OK beside it.
             } message: { Text(session.importError ?? "") }
-        .alert("Couldn’t paint", isPresented: Binding(get: { session.brushError != nil },
-            set: { if !$0 { session.brushError = nil } })) {
-            } message: { Text(session.brushError ?? "") }
+        .overlay(alignment: .bottom) {
+            if let message = session.brushError {
+                BrushErrorBanner(message: message) { session.brushError = nil }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 34)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: session.brushError)
+        .onChange(of: session.brushError) { _, message in
+            errorDismissTask?.cancel()
+            guard let message else { return }
+            errorDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(7))
+                guard !Task.isCancelled else { return }
+                if session.brushError == message { session.brushError = nil }
+            }
+        }
         .alert("This project is over the size limit", isPresented: Binding(get: { session.sizeWarning != nil },
             set: { if !$0 { session.sizeWarning = nil } })) {
             } message: { Text(session.sizeWarning ?? "") }
@@ -308,6 +333,31 @@ struct ContentView: View {
     private var welcome: some View {
         NewCanvasSheet(session: session,
             onOpen: { Task { await applicationDelegate?.projects.open() } })
+    }
+}
+
+/// A non-blocking banner over the bottom of the editor for what went wrong: a brush that couldn't paint, a selection
+/// that couldn't be made, a text box over the limit. It goes when dismissed or after a few seconds.
+struct BrushErrorBanner: View {
+    let message: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                .padding(.top, 1)
+            Text(message).font(.callout).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(action: dismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Dismiss")
+                .help("Dismiss")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(maxWidth: 560)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
     }
 }
 

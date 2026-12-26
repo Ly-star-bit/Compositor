@@ -23,6 +23,37 @@ extension EditorSession {
         return shownSnapshot(of: document.layers.filter { kept.contains($0.id) }, onCanvas: onCanvas)
     }
 
+    /// The picture as it shows with `id` and the layers below it, and nothing above: what a new liquify layer placed
+    /// just over `id` will reshape.
+    func snapshot(through id: UUID, onCanvas: Bool = false) -> ProjectSnapshot? {
+        guard let document else { return nil }
+        let entries = LayerHierarchy.entries(document.layers.map(\.hierarchyRecord))
+        guard let at = entries.firstIndex(where: { $0.layer.id == id }) else { return nil }
+        var kept = Set(entries[0...at].map(\.layer.id))
+        kept.formUnion(document.layers.filter(\.isGroup).map(\.id))
+        var sources = document.layers.filter { kept.contains($0.id) }.compactMap(\.maskSourceID)
+        while let source = sources.popLast() {
+            guard kept.insert(source).inserted else { continue }
+            if let next = document.layers.first(where: { $0.id == source })?.maskSourceID { sources.append(next) }
+        }
+        return shownSnapshot(of: document.layers.filter { kept.contains($0.id) }, onCanvas: onCanvas)
+    }
+
+    /// The liquify layer Liquify's window would edit now: the active one, or the nearest shown one above the active
+    /// layer, so a click on the photo beneath a liquify layer opens that layer instead of changing the photo's pixels.
+    func liquifyWorkspaceTarget() -> UUID? {
+        guard let document, let active = activeLayer else { return nil }
+        if !isMaskSelected, active.isLiquifyLayer { return active.id }
+        let entries = LayerHierarchy.entries(document.layers.map(\.hierarchyRecord))
+        guard let at = entries.firstIndex(where: { $0.layer.id == active.id }) else { return nil }
+        let visible = document.effectiveVisibleIDs
+        for entry in entries[(at + 1)...] {
+            guard entry.layer.adjustment?.kind == .liquify, entry.layer.maskSourceID == nil, visible.contains(entry.layer.id) else { continue }
+            return entry.layer.id
+        }
+        return nil
+    }
+
     /// Liquify's brush down on the active liquify layer.
     func beginLiquifyLayerStroke(at point: CGPoint, pressure: CGFloat?) {
         guard canEditLayers, brushStroke == nil, warpStroke == nil, let active = activeLayer, let document,
@@ -96,8 +127,9 @@ extension EditorSession {
                 // The freeze mask goes on from the session before, if it was this layer's, here, on this canvas.
                 let mask = earlier.flatMap { $0.placed(layer, transform: transform, canvas: size) ? $0.freezeMask : nil }
                 if let mask { stroke.gpu?.adopt(freezeMask: mask) }
+                // The layer's own pixels stay as they are; its blank asset's image tells whether anything replaced them.
                 let session = LiquifySession(layerID: layer.id, transform: transform, canvas: size, original: picture,
-                                             warp: stroke.gpu, layerImage: nil)
+                                             warp: stroke.gpu, layerImage: active.asset?.image)
                 session.field = settings.brush
                 session.warps = (settings.face, settings.body)
                 // One started from settings that have changed since is for this stroke alone.

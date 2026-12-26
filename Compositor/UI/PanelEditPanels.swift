@@ -49,6 +49,7 @@ struct PanelSlider: View {
                 .frame(width: labelWidth, alignment: .leading)
                 .scrubbable(sensitivity: 1 / step, value: rounded, range: range)
             AppSlider(value: rounded, in: range)
+                .accessibilityLabel(title)
             TextField(title, value: rounded, format: .number.precision(.fractionLength(0...decimals)))
                 .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                 .arrowSteps(ArrowStep.step(in: range), value: { value }, change: { rounded.wrappedValue = $0 })

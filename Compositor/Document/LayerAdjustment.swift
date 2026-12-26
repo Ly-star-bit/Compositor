@@ -393,6 +393,8 @@ extension EditorSession {
         if let parent = layer.parentID { collapsedGroupIDs.remove(parent) }
         activeLayerID = layer.id
         endEdit()
+        // A new Liquify layer is worked on with the Liquify brush at once; its sliders come from the Filter menu.
+        if kind == .liquify { selectLiquify(brushSettings.liquify) }
         // Invert has nothing to set, so the new layer just applies rather than opening an editor.
         if opensEditor, adjustment.opensEditor { adjustmentEditingID = layer.id }
     }

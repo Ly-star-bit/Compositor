@@ -230,6 +230,45 @@ struct AutosaveTests {
         #expect(copies().count == 1)
     }
 
+    /// Crashes on separate runs of the same unsaved photo leave one recovered entry, not a list of look-alikes.
+    @Test func repeatedCrashesOfTheSamePhotoAreOfferedOnce() async throws {
+        defer { cleanUp() }
+        let source = folder.appendingPathComponent("Photo.jpg")
+        try Data("photo".utf8).write(to: source)
+        for round in 0..<3 {
+            do {
+                let workspace = try run()
+                let session = workspace.current.session
+                session.createDocument(width: 40, height: 30)
+                session.insert(try image(seed: round + 1))
+                session.sourceImageURL = source
+                workspace.current.defaultName = "Photo"
+                await workspace.autosave!.copyChanged()
+            }
+        }
+        #expect(copies().count == 3)
+        do {
+            let workspace = try run()
+            await workspace.autosave!.findLeftBehind()
+            #expect(workspace.autosave!.recovered.count == 1 && workspace.autosave!.recovered.first?.record.name == "Photo")
+            #expect(copies().count == 1, "the older copies of the same photo are cleared away")
+        }
+        // A different unsaved document is still offered beside it.
+        do {
+            let other = try run()
+            let session = other.current.session
+            session.createDocument(width: 40, height: 30)
+            session.insert(try image(seed: 9))
+            other.current.defaultName = "Other"
+            await other.autosave!.copyChanged()
+        }
+        do {
+            let next = try run()
+            await next.autosave!.findLeftBehind()
+            #expect(Set(next.autosave!.recovered.map(\.record.name)) == ["Photo", "Other"])
+        }
+    }
+
     /// Several tabs, one of them clean, and a document that was never saved.
     @Test func everyTabWithUnsavedWorkIsCopied() async throws {
         defer { cleanUp() }

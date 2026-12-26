@@ -62,27 +62,48 @@ struct CameraRawSlider: View {
     var value: Double
     var range: ClosedRange<Double>
     var track: CameraRawSliderTrack
+    var label: LocalizedStringResource
     var help: LocalizedStringResource
     var onChange: (Double) -> Void
     var onReset: () -> Void
+    @FocusState private var focused: Bool
 
     var body: some View {
         let origin = range.lowerBound < 0 && range.upperBound > 0 ? SliderGeometry.fraction(of: 0, in: range) : 0
         RawTrack(fraction: SliderGeometry.fraction(of: value, in: range), origin: origin,
                  colors: track.colors?.map { Color(nsColor: $0) },
+                 onBegin: { focused = true },
                  onChange: { fraction in onChange(range.lowerBound + fraction * (range.upperBound - range.lowerBound)) },
                  onReset: onReset)
             .help(help)
-            .accessibilityLabel(help)
-            .accessibilityValue(Text(String(format: "%.0f", value)))
-            .accessibilityAdjustableAction { direction in
-                let nudge = (range.upperBound - range.lowerBound) / 20
-                switch direction {
-                case .increment: onChange(min(range.upperBound, value + nudge))
-                case .decrement: onChange(max(range.lowerBound, value - nudge))
-                @unknown default: break
-                }
-            }
+            .focusable()
+            .focused($focused)
+            .onKeyPress(.leftArrow) { adjust(.decrement); return .handled }
+            .onKeyPress(.downArrow) { adjust(.decrement); return .handled }
+            .onKeyPress(.rightArrow) { adjust(.increment); return .handled }
+            .onKeyPress(.upArrow) { adjust(.increment); return .handled }
+            .accessibilityLabel(label)
+            .accessibilityValue(Text(spokenValue))
+            .accessibilityAdjustableAction { direction in adjust(direction) }
+    }
+
+    private func adjust(_ direction: AccessibilityAdjustmentDirection) {
+        let nudge = max(0.01, (range.upperBound - range.lowerBound) / 100)
+        let next: Double
+        switch direction {
+        case .increment: next = min(range.upperBound, value + nudge)
+        case .decrement: next = max(range.lowerBound, value - nudge)
+        @unknown default: return
+        }
+        guard next != value else { return }
+        onChange(next)
+    }
+
+    private var spokenValue: String {
+        let span = range.upperBound - range.lowerBound
+        let delta = max(0.01, span / 100)
+        let decimals = delta >= 1 ? 0 : delta >= 0.1 ? 1 : 2
+        return String(format: "%.\(decimals)f", value)
     }
 }
 
@@ -93,6 +114,7 @@ struct RawTrack: View {
     /// Where the fill starts, as a fraction of the track: zero's place on a two-way slider, else its left end.
     let origin: Double
     let colors: [Color]?
+    var onBegin: (() -> Void)? = nil
     let onChange: (Double) -> Void
     let onReset: (() -> Void)?
     @Environment(\.isEnabled) private var isEnabled
@@ -152,6 +174,7 @@ struct RawTrack: View {
                     }
                     lastKnobPress = onKnob ? Date() : nil
                     grab = onKnob ? drag.startLocation.x - x : 0
+                    onBegin?()
                 }
                 guard !resetting, let grab else { return }
                 onChange(Self.fraction(atX: drag.location.x - grab, width: width))
@@ -214,7 +237,7 @@ struct RawSliderRow: View {
                 RawValueField(title: title, value: value, range: range, decimals: decimals, moved: value != defaultValue, set: set)
                     .help(help)
             }
-            CameraRawSlider(value: value, range: range, track: track, help: help,
+            CameraRawSlider(value: value, range: range, track: track, label: title, help: help,
                             onChange: { raw in
                                 if let drag { drag(raw) } else { set((raw * step).rounded() / step) }
                             },

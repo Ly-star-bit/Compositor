@@ -3,7 +3,9 @@ import SwiftUI
 
 struct EditorCanvas: NSViewRepresentable {
     let session: EditorSession
-    func makeNSView(context: Context) -> CanvasView { CanvasView(session: session) }
+    /// The Liquify window's own canvas brushes a liquify layer; the document's canvas opens the window instead.
+    var allowsLiquifyLayerBrush = false
+    func makeNSView(context: Context) -> CanvasView { CanvasView(session: session, allowsLiquifyLayerBrush: allowsLiquifyLayerBrush) }
     func updateNSView(_ view: CanvasView, context: Context) {
         view.consumeFocusRequest(session.canvasFocusRequest)
         _ = session.showsTransformControls // observed here so ⌘H redraws the transform box at once
@@ -822,8 +824,10 @@ final class CanvasView: NSView {
         window?.contentView.map(find)
     }
 
-    init(session: EditorSession) {
+    let allowsLiquifyLayerBrush: Bool
+    init(session: EditorSession, allowsLiquifyLayerBrush: Bool = false) {
         self.session = session
+        self.allowsLiquifyLayerBrush = allowsLiquifyLayerBrush
         transformOverlay = TransformOverlay(session: session)
         super.init(frame: .zero)
         session.refreshCanvasPreview = { [weak self] in
@@ -1780,6 +1784,7 @@ final class CanvasView: NSView {
     /// Face-Aware Liquify's faces, outlined over the picture where the sliders have moved them.
     private func drawFaceOverlay(document: CanvasDocument, context: CGContext) {
         guard let edit = session.filterEdit, edit.kind == .faceLiquify, edit.showsFaceOverlay, !edit.faces.isEmpty else { return }
+        if let id = session.activeLayerID, document.compareHidden.contains(id) { return }
         let viewport = session.viewport
         let origin = viewport.viewPoint(from: .zero, documentSize: document.size)
         let across = viewport.viewPoint(from: CGPoint(x: 1, y: 0), documentSize: document.size)
@@ -1860,6 +1865,7 @@ final class CanvasView: NSView {
     /// pixels (a straight grid before anything has).
     private func drawLiquifyOverlays(document: CanvasDocument, context: CGContext) {
         guard session.tool == .blur, session.blurMode == .liquify else { return }
+        if let id = session.activeLayerID, document.compareHidden.contains(id) { return }
         // The red shows whenever the mask belongs to this layer; the mesh bends only while the session goes on.
         let masked = session.liquifyMaskSession
         let red = masked?.frozenOverlay.map { ($0, masked?.frozenOverlayRect ?? .zero) }
@@ -1871,7 +1877,30 @@ final class CanvasView: NSView {
         let down = viewport.viewPoint(from: CGPoint(x: 0, y: 1), documentSize: document.size)
         let toView = CGAffineTransform(a: across.x - origin.x, b: across.y - origin.y, c: down.x - origin.x, d: down.y - origin.y,
                                        tx: origin.x, ty: origin.y)
-        let mesh = session.showsLiquifyMesh ? session.currentLiquifySession?.mesh ?? Self.straightMesh(document.size) : nil
+        let mesh: (columns: Int, rows: Int, points: [CGPoint])?
+        if session.showsLiquifyMesh {
+            if let layer = session.activeLayer, layer.isLiquifyLayer,
+               let settings = session.displayedAdjustment(for: layer)?.liquifySettings {
+                let straight = Self.straightMesh(document.size)
+                var bent = settings.mesh(over: document.size) ?? straight
+                // A stroke still under the brush lives on the GPU until it ends: add what it moves onto the layer's mesh.
+                if session.warpStroke != nil, let live = session.currentLiquifySession?.mesh,
+                   live.columns == bent.columns, live.rows == bent.rows, live.points.count == bent.points.count {
+                    let held = settings.brushMesh(over: document.size) ?? straight
+                    if held.columns == live.columns, held.rows == live.rows, held.points.count == live.points.count {
+                        for index in bent.points.indices {
+                            bent.points[index].x += live.points[index].x - held.points[index].x
+                            bent.points[index].y += live.points[index].y - held.points[index].y
+                        }
+                    }
+                }
+                mesh = bent
+            } else {
+                mesh = session.currentLiquifySession?.mesh ?? Self.straightMesh(document.size)
+            }
+        } else {
+            mesh = nil
+        }
         Self.drawLiquifyOverlays(in: context, toView: toView, red: red, mesh: mesh)
     }
 
@@ -2597,6 +2626,19 @@ final class CanvasView: NSView {
             cursorLockWindow?.disableCursorRects()
             NSCursor.closedHand.set()
         } else if session.tool.isBrushTool, let document = session.document {
+            // Non-destructive Liquify lives in its own window: on the document's canvas, Liquify opens it for the
+            // active liquify layer, or the shown one above, rather than pushing its own pixels.
+            if session.tool == .blur, session.blurMode == .liquify, !allowsLiquifyLayerBrush, !session.isMaskSelected,
+               let target = session.liquifyWorkspaceTarget() {
+                LiquifyWorkspace.open(editing: target, on: session)
+                return
+            }
+            // Drawing in the Liquify window while its Before view is up goes back to the After view first.
+            if allowsLiquifyLayerBrush, session.tool == .blur, session.blurMode == .liquify,
+               session.document?.compareHidden.isEmpty == false {
+                session.document?.compareHidden = []
+                session.brushRevision += 1
+            }
             let pixel = session.viewport.documentPoint(from: point, documentSize: document.size)
             // Option-click with Clone Stamp sets where it copies from (with the other brushes it samples a color).
             if session.tool == .cloneStamp, event.modifierFlags.contains(.option) {

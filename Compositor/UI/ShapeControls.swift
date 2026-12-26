@@ -53,6 +53,7 @@ struct ShapeControls: View {
                                           set: { strokeWidth.wrappedValue = $0.rounded() }), in: 0...50,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         .frame(width: 100)
+                        .accessibilityLabel("Stroke Width")
                     TextField("Width", value: strokeWidth, format: .number.precision(.fractionLength(0)))
                         .frame(width: 48).textFieldStyle(.roundedBorder)
                         .arrowSteps(value: { session.displayedStrokeWidth },
@@ -69,6 +70,7 @@ struct ShapeControls: View {
                                           set: { lineWidth.wrappedValue = $0.rounded() }), in: 1...50,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         .frame(width: 100)
+                        .accessibilityLabel("Line Width")
                     TextField("Width", value: lineWidth, format: .number.precision(.fractionLength(0)))
                         .frame(width: 48).textFieldStyle(.roundedBorder)
                         .arrowSteps(value: { session.displayedLineWidth },
@@ -107,6 +109,7 @@ struct ShapeControls: View {
                                           set: { cornerRadius.wrappedValue = $0.rounded() }), in: 0...200,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         .frame(width: 100)
+                        .accessibilityLabel("Corner Radius")
                     TextField("Radius", value: cornerRadius, format: .number.precision(.fractionLength(0)))
                         .frame(width: 48).textFieldStyle(.roundedBorder)
                         .arrowSteps(value: { session.displayedCornerRadius },

@@ -489,7 +489,7 @@ struct CameraRawGradingControls: View {
                 .font(.caption2.monospacedDigit())
                 .help("Hue and saturation of this wheel.")
             // A slider asks for 120 on its own, which put three columns past the panel's edge.
-            CameraRawSlider(value: wheel.luminance, range: -100...100, track: .plain, help: "Brightness added by this wheel.",
+            CameraRawSlider(value: wheel.luminance, range: -100...100, track: .plain, label: "Luminance", help: "Brightness added by this wheel.",
                             onChange: { value in update { $0.grading[keyPath: key].luminance = value } },
                             onReset: { update { $0.grading[keyPath: key].luminance = 0 } })
                 .frame(width: 96)

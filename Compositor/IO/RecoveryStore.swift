@@ -273,7 +273,36 @@ actor RecoveryStore {
             }
             removeIfEmpty(id)
         }
-        return found.sorted { $0.record.date > $1.record.date }
+        // Copies left by several runs of the same unsaved photo or project repeat one another in the list: only the
+        // newest is offered, and the older ones it supersedes go. Copies with no known source are each kept.
+        var newest: [String: RecoveredCopy] = [:]
+        var offered: [RecoveredCopy] = []
+        for copy in found.sorted(by: { $0.record.date > $1.record.date }) {
+            if let key = Self.identity(of: copy.record) {
+                if newest[key] != nil {
+                    try? delete(copy)
+                    continue
+                }
+                newest[key] = copy
+            }
+            offered.append(copy)
+        }
+        return offered
+    }
+
+    /// What makes two recovery copies the same unsaved document: the project file it was saved to, or the photo it
+    /// began as. Nil when neither is known, so different untitled documents are never folded together.
+    private static func identity(of record: RecoveryRecord) -> String? {
+        if let original = record.original {
+            return "project:\(original.standardizedFileURL.path)|\(record.width)x\(record.height)"
+        }
+        guard let source = record.source else { return nil }
+        let url = source.standardizedFileURL, path = url.path
+        // A photo the app copied into its own temporary folder gets a new path each time it is opened.
+        if path.contains("/Data/tmp/") || path.contains("/TemporaryItems/") || path.contains("/var/folders/") {
+            return "photo-temp:\(url.lastPathComponent)|\(record.name)|\(record.width)x\(record.height)"
+        }
+        return "photo:\(path)|\(record.width)x\(record.height)"
     }
 
     private func newestCopy(in home: URL, tab: UUID, run: UUID) -> RecoveredCopy? {

@@ -96,7 +96,13 @@ struct ToolRailStack: View {
     private func isSelected(_ tool: NavigationTool) -> Bool { session.tool == tool && !(tool == .blur && liquifying) }
 
     private var liquifyButton: some View {
-        Button { session.selectLiquify(session.brushSettings.liquify) } label: {
+        Button {
+            if session.activeLayer?.isLiquifyLayer == true, !session.isMaskSelected, let id = session.activeLayerID {
+                LiquifyWorkspace.open(editing: id, on: session)
+            } else {
+                session.selectLiquify(session.brushSettings.liquify)
+            }
+        } label: {
             Image(systemName: "hand.draw").font(.system(size: 17))
                 .frame(width: ToolRailLayout.buttonSize, height: ToolRailLayout.buttonSize)
                 .background(liquifying ? CompositorAppearance.ink.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))

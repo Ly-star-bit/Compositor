@@ -7,11 +7,23 @@ import UniformTypeIdentifiers
 @MainActor enum RetouchPanels {
     private static let portrait = FloatingPanelController(name: "PortraitRetouch")
     private static let ai = FloatingPanelController(name: "AIPanel")
+    private static let frequency = FloatingPanelController(name: "FrequencyPreview")
 
     // Each has a close button: neither has a Cancel or Done to close it by, as the edit dialogs do.
     static func showPortrait(_ workspace: ProjectWorkspace) {
         portrait.show(title: String(localized: "Portrait Retouch"), content: PortraitRetouchPanel(workspace: workspace),
                       showsCloseButton: true)
+    }
+
+    /// Frequency Separation's radius dialog, from the Retouch menu: a live preview of the low and high layers before
+    /// the two are made, around the largest face of the photo in front.
+    static func showFrequencyPreview(_ workspace: ProjectWorkspace) {
+        let session = workspace.current.session
+        guard session.canBuildPortraitRetouch, session.retouchPhotoLayer?.asset?.image != nil else { NSSound.beep(); return }
+        let model = FrequencyPreviewModel(session: session, auto: true, radius: 5)
+        frequency.show(title: String(localized: "Frequency Separation Preview"),
+                       content: FrequencyPreviewDialog(model: model, session: session, close: { frequency.close() }),
+                       placement: .besideOthers, showsCloseButton: true)
     }
 
     static func showAI(_ workspace: ProjectWorkspace) {
@@ -21,6 +33,7 @@ import UniformTypeIdentifiers
     /// Whether `window` is one of these panels: ⌘W closes the panel then, as it does Settings, not the project behind it.
     static func contains(_ window: NSWindow) -> Bool {
         window.identifier == portrait.identifier || window.identifier == ai.identifier
+            || window.identifier == frequency.identifier
     }
 }
 
@@ -32,6 +45,8 @@ struct PortraitRetouchPanel: View {
     @State private var options = PortraitRetouchOptions.daily
     @State private var autoFrequency = true
     @State private var frequencyRadius = 5.0
+    /// Frequency Separation's radius with a live preview of the two layers it will make.
+    @State private var frequencyPreview: FrequencyPreviewModel?
     /// The blemish size to go to when Auto is switched off.
     @State private var smoothingRadius = 15.0
     /// Setting up, the tools for working on what's set up, or looks: one at a time, as together they ran past the bottom
@@ -117,22 +132,17 @@ struct PortraitRetouchPanel: View {
                     .accessibilityAddTraits(page == tab ? .isSelected : [])
                 }
             }
-            // The pages lie one over another, so changing page doesn't resize the panel.
-            ZStack(alignment: .topLeading) {
-                autoPage(session)
-                    .opacity(page == .auto ? 1 : 0).disabled(page != .auto).accessibilityHidden(page != .auto)
-                proPage(session)
-                    .opacity(page == .pro ? 1 : 0).disabled(page != .pro).accessibilityHidden(page != .pro)
-                recipesPage(session)
-                    .opacity(page == .recipes ? 1 : 0).disabled(page != .recipes).accessibilityHidden(page != .recipes)
-                makeupPage(session)
-                    .opacity(page == .makeup ? 1 : 0).disabled(page != .makeup).accessibilityHidden(page != .makeup)
-                setUp(session)
-                    .opacity(page == .setUp ? 1 : 0).disabled(page != .setUp).accessibilityHidden(page != .setUp)
-                tools(session)
-                    .opacity(page == .tools ? 1 : 0).disabled(page != .tools).accessibilityHidden(page != .tools)
-                looks(session)
-                    .opacity(page == .looks ? 1 : 0).disabled(page != .looks).accessibilityHidden(page != .looks)
+            // Only the page shown is built: seven pages at once made opening the panel wait on all of them.
+            Group {
+                switch page {
+                case .auto: autoPage(session)
+                case .pro: proPage(session)
+                case .recipes: recipesPage(session)
+                case .makeup: makeupPage(session)
+                case .setUp: setUp(session)
+                case .tools: tools(session)
+                case .looks: looks(session)
+                }
             }
             .frame(height: Self.pageHeight, alignment: .top)
             HoldToCompare(session: session)
@@ -150,6 +160,14 @@ struct PortraitRetouchPanel: View {
         .task(id: faceSearch(session)) {
             guard faceSearch(session) != nil, session.portraitPeople == nil, (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
             await session.findPortraitFaces()
+        }
+        .sheet(item: $frequencyPreview) { model in
+            FrequencyPreviewSheet(model: model) { radius, auto in
+                frequencyPreview = nil
+                createFrequency(in: session, radius: radius, auto: auto)
+            } onCancel: {
+                frequencyPreview = nil
+            }
         }
     }
 
@@ -183,6 +201,7 @@ struct PortraitRetouchPanel: View {
                             tuning = editing
                             if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
                         }
+                        .accessibilityLabel("Strength")
                         number(autoEdits.strength, 0...100, unit: "%")
                     }
                     .help("How far every part goes; changing it needs no recalculation")
@@ -302,6 +321,7 @@ struct PortraitRetouchPanel: View {
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
             }
+            .accessibilityLabel(Text(title))
             .disabled(!isOn.wrappedValue)
             number(amount, 0...100, unit: "%").disabled(!isOn.wrappedValue)
         }
@@ -330,6 +350,7 @@ struct PortraitRetouchPanel: View {
                                 tuning = editing
                                 if editing { session.beginEdit(String(localized: "Auto Portrait Faces")) } else { session.endEdit() }
                             }
+                            .accessibilityLabel(Text("Face \(index + 1)"))
                             number(share, 0...100, unit: "%")
                         }
                     }
@@ -407,6 +428,7 @@ struct PortraitRetouchPanel: View {
             Text(title.localized).font(.caption).lineLimit(1).frame(width: 118, alignment: .leading)
             let share = Binding(get: { value }, set: change)
             AppSlider(value: share, in: 0...100, step: 5, reset: reset)
+                .accessibilityLabel(Text(title))
             number(share, 0...100, unit: "%")
         }
     }
@@ -455,6 +477,7 @@ struct PortraitRetouchPanel: View {
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
             }
+            .accessibilityLabel(Text(title))
             number(value, range, unit: unit)
         }
     }
@@ -520,6 +543,7 @@ struct PortraitRetouchPanel: View {
                                     tuning = editing
                                     if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
                                 }
+                                .accessibilityLabel("Lightness")
                                 number(makeupEdits.hairLift, 0...60)
                             }
                             .disabled(!makeup.hair.isOn)
@@ -576,6 +600,7 @@ struct PortraitRetouchPanel: View {
                     tuning = editing
                     if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
                 }
+                .accessibilityLabel("Strength")
                 number(amount, 0...100, unit: "%")
             }
             .disabled(!makeup[keyPath: item].isOn)
@@ -899,6 +924,14 @@ struct PortraitRetouchPanel: View {
                                        note: "Low frequency for tone and color, high frequency for texture and blemishes (Linear Light)") {
                             radiusRow("Radius", auto: $autoFrequency, value: $frequencyRadius, range: 0.5...200,
                                       help: "The blur that splits them; Auto takes a 200th of the face’s width")
+                            Button {
+                                frequencyPreview = FrequencyPreviewModel(session: session, auto: autoFrequency, radius: frequencyRadius)
+                            } label: {
+                                Label("Preview…", systemImage: "eye")
+                            }
+                            .controlSize(.small)
+                            .disabled(session.retouchPhotoLayer?.asset?.image == nil)
+                            .help("Drag the radius and see the low and high layers before they are made")
                         }
                         Divider()
                         PanelSwitchRow(isOn: $options.skinSmoothing, symbol: "sparkles", tint: .pink, title: "Skin Smoothing",
@@ -1043,18 +1076,18 @@ struct PortraitRetouchPanel: View {
                 }
                 .disabled(session.document == nil)
                 .help("To freeze what shouldn’t move, as with Photoshop’s Freeze Mask, select what should first: everything outside the selection stays where it is")
-                Button { session.beginFilter(.faceLiquify) } label: {
+                Button { LiquifyWorkspace.openFilter(.faceLiquify, on: session) } label: {
                     Label("Face-Aware Liquify…", systemImage: "face.smiling").frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
                 .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
-                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
-                Button { session.beginFilter(.bodyLiquify) } label: {
+                .disabled(!session.canBeginFilter(.faceLiquify) || session.filterEdit != nil || session.hueSaturation != nil)
+                Button { LiquifyWorkspace.openFilter(.bodyLiquify, on: session) } label: {
                     Label("Body Liquify…", systemImage: "figure.stand").frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
                 .help("Finds the body and slims the waist, shoulders, arms and legs, lengthens the legs and shrinks the head with sliders")
-                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
+                .disabled(!session.canBeginFilter(.bodyLiquify) || session.filterEdit != nil || session.hueSaturation != nil)
             }
             PanelCard("Background Blur", symbol: "camera.aperture") {
                 let blurred = session.hasBackgroundBlur
@@ -1065,6 +1098,7 @@ struct PortraitRetouchPanel: View {
                     AppSlider(value: $state.blur.amount, in: 5...100, step: 1, reset: BackgroundBlurSettings().amount) { editing in
                         if !editing { reblur() }
                     }
+                    .accessibilityLabel("Strength")
                     number(Binding(get: { state.blur.amount }, set: { state.blur.amount = $0; reblur() }), 5...100)
                 }
                 Toggle("Blur farther things more", isOn: $state.blur.usesDepth).toggleStyle(.checkbox)
@@ -1186,6 +1220,7 @@ struct PortraitRetouchPanel: View {
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Portrait Looks")) } else { session.endEdit() }
             }
+            .accessibilityLabel(Text(title))
             number(value, ColorLookSettings.range, unit: "%")
         }
         .help(help)
@@ -1215,6 +1250,27 @@ struct PortraitRetouchPanel: View {
         }
     }
 
+    /// Makes only the low and high frequency layers, at the radius chosen in the preview dialog.
+    private func createFrequency(in session: EditorSession, radius: Double, auto: Bool) {
+        autoFrequency = auto
+        frequencyRadius = radius
+        var options = PortraitRetouchOptions()
+        options.frequencySeparation = true
+        options.skinSmoothing = false
+        options.neutralGray = false
+        options.dualCurves = false
+        options.inspection = false
+        options.frequencyRadius = auto ? nil : radius
+        options.smoothing = state.smoothing
+        Task {
+            await session.buildPortraitRetouch(options)
+            if session.brushError == nil {
+                state.read(session)
+                page = .tools
+            }
+        }
+    }
+
     private func radiusRow(_ title: LocalizedStringKey, auto: Binding<Bool>, value: Binding<Double>,
                            range: ClosedRange<Double>, help: LocalizedStringKey) -> some View {
         HStack(spacing: 8) {
@@ -1235,6 +1291,7 @@ struct PortraitRetouchPanel: View {
         HStack(spacing: 8) {
             Text(title).frame(width: 84, alignment: .leading)
             AppSlider(value: value, in: range, step: 1, reset: reset) { editing in if !editing { onRelease() } }
+                .accessibilityLabel(Text(title))
             number(Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; onRelease() }), range, unit: unit)
         }
         .help(help)
@@ -1524,5 +1581,214 @@ private struct HoldToCompare: View {
             }
             .help("Hold to see the photo without the adjustment and retouch layers, or hold \\ over the canvas. Nothing in the project changes")
             .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// Frequency Separation's radius with a live preview: the photo's low and high layers on a small crop around the largest
+/// face (or the middle), worked out again as the radius moves, before the two layers are made.
+@MainActor final class FrequencyPreviewModel: ObservableObject, Identifiable {
+    let id = UUID()
+    @Published private(set) var radius: Double
+    @Published private(set) var low: CGImage?
+    @Published private(set) var high: CGImage?
+    @Published private(set) var autoRadius: Double?
+    @Published private(set) var isManual: Bool
+    @Published private(set) var isPreparing = true
+    @Published private(set) var error: String?
+    let range: ClosedRange<Double> = 0.5...200
+    private var previewSource: CGImage?
+    private var renderTask: Task<Void, Never>?
+    private var previewToken = 0
+
+    init(session: EditorSession, auto: Bool, radius: Double) {
+        let image = session.retouchPhotoLayer?.asset?.image
+        let width = image?.width ?? 1, height = image?.height ?? 1
+        let start = auto ? PortraitPixels.frequencyRadius(faceWidth: nil, width: width, height: height) : radius
+        self.radius = min(200, max(0.5, start))
+        self.isManual = !auto
+        guard let image else {
+            isPreparing = false
+            error = String(localized: "Frequency separation and skin smoothing work from a layer with pixels. Select the photo’s layer and try again.")
+            return
+        }
+        previewSource = image.cropping(to: Self.crop(width: image.width, height: image.height, around: nil))
+        Task { [weak self] in await self?.prepareFace(image) }
+        render()
+    }
+
+    /// Looks for the largest face so the preview can show it, and gives Auto its radius from that face.
+    private func prepareFace(_ image: CGImage) async {
+        let width = image.width, height = image.height
+        let found: (face: CGRect?, width: CGFloat?) = await Task.detached(priority: .userInitiated) {
+            let factor = min(1, 1024 / CGFloat(max(width, height)))
+            let small = (factor < 1 ? (try? PortraitPixels.scaled(image, by: factor)) : image) ?? image
+            let face = PortraitPixels.faces(in: small).first.map {
+                CGRect(x: $0.minX / factor, y: $0.minY / factor, width: $0.width / factor, height: $0.height / factor)
+            }
+            return (face, face.map(\.width))
+        }.value
+        guard !Task.isCancelled else { return }
+        let auto = PortraitPixels.frequencyRadius(faceWidth: found.width, width: width, height: height)
+        autoRadius = auto
+        if !isManual {
+            radius = auto
+            render()
+        }
+        if let face = found.face, let cropped = image.cropping(to: Self.crop(width: width, height: height, around: face)) {
+            previewSource = cropped
+            render()
+        }
+        isPreparing = false
+    }
+
+    func changeRadius(to value: Double) {
+        let clamped = min(range.upperBound, max(range.lowerBound, value))
+        guard clamped != radius || !isManual else { return }
+        isManual = true
+        radius = clamped
+        render()
+    }
+
+    func resetToAuto() {
+        guard let autoRadius else { return }
+        isManual = false
+        radius = autoRadius
+        render()
+    }
+
+    /// Works out the two previews off the main thread; a drag's earlier renders are dropped when newer ones arrive.
+    private func render() {
+        renderTask?.cancel()
+        guard let image = previewSource else { return }
+        let radius = self.radius
+        previewToken += 1
+        let token = previewToken
+        renderTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(25))
+            guard !Task.isCancelled else { return }
+            let rendered = await Task.detached(priority: .userInitiated) {
+                Result { try PortraitPixels.frequencySeparation(image, deep: nil, radius: radius) }
+            }.value
+            guard !Task.isCancelled, let self, self.previewToken == token else { return }
+            switch rendered {
+            case .success(let pair):
+                low = pair.low
+                high = pair.high
+                error = nil
+            case .failure(let failure):
+                error = failure.localizedDescription
+            }
+        }
+    }
+
+    /// A crop about the largest face, at the photo's own pixels, no bigger than 480 by 320.
+    private nonisolated static func crop(width: Int, height: Int, around face: CGRect?) -> CGRect {
+        let cropWidth = min(width, 480), cropHeight = min(height, max(1, cropWidth * 2 / 3))
+        let center = face.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: CGFloat(width) / 2, y: CGFloat(height) / 2)
+        let x = min(max(0, (center.x - CGFloat(cropWidth) / 2).rounded()), CGFloat(width - cropWidth))
+        let y = min(max(0, (center.y - CGFloat(cropHeight) / 2).rounded()), CGFloat(height - cropHeight))
+        return CGRect(x: x, y: y, width: CGFloat(cropWidth), height: CGFloat(cropHeight))
+    }
+}
+
+/// The sheet shown before Frequency Separation is made: the low and high layers on a crop of the photo, following the
+/// radius slider, and a button that makes the pair at that radius.
+private struct FrequencyPreviewSheet: View {
+    @ObservedObject var model: FrequencyPreviewModel
+    var showsHeading = true
+    let onConfirm: (Double, Bool) -> Void
+    let onCancel: () -> Void
+
+    private var radius: Binding<Double> {
+        Binding(get: { model.radius }, set: { model.changeRadius(to: $0) })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if showsHeading {
+                Text("Frequency Separation Preview").font(.headline)
+            }
+            HStack(spacing: 10) {
+                previewCard("Low Frequency", detail: "Tone and color", image: model.low)
+                previewCard("High Frequency", detail: "Texture (Linear Light)", image: model.high)
+            }
+            HStack(spacing: 8) {
+                Text("Radius").frame(width: 54, alignment: .leading)
+                AppSlider(value: radius, in: model.range, step: 0.5, reset: model.autoRadius)
+                    .accessibilityLabel("Radius")
+                TextField("Radius", value: radius, format: .number.precision(.fractionLength(0...1)))
+                    .frame(width: 58).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                    .unitSuffix("px")
+                Text(String(format: "σ %.1f px", model.radius)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                if model.autoRadius != nil {
+                    Button("Auto") { model.resetToAuto() }
+                        .controlSize(.small)
+                        .disabled(!model.isManual)
+                        .help("Use the radius for the largest face (a 200th of its width)")
+                }
+            }
+            if model.isPreparing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Preparing preview…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let error = model.error {
+                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { onCancel() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Create Layers") { onConfirm(model.radius, !model.isManual) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.low == nil || model.high == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 570)
+    }
+
+    @ViewBuilder private func previewCard(_ title: LocalizedStringKey, detail: LocalizedStringKey, image: CGImage?) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ZStack {
+                Rectangle().fill(.quaternary)
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable().interpolation(.medium).aspectRatio(contentMode: .fill)
+                } else if model.isPreparing {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .frame(width: 250, height: 166)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Text(title).font(.caption.weight(.semibold))
+            Text(detail).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The Retouch menu's Frequency Separation dialog: makes the pair of layers at the radius chosen in the preview.
+private struct FrequencyPreviewDialog: View {
+    @ObservedObject var model: FrequencyPreviewModel
+    let session: EditorSession
+    let close: () -> Void
+
+    var body: some View {
+        FrequencyPreviewSheet(model: model, showsHeading: false) { radius, auto in
+            close()
+            var options = PortraitRetouchOptions()
+            options.frequencySeparation = true
+            options.skinSmoothing = false
+            options.neutralGray = false
+            options.dualCurves = false
+            options.inspection = false
+            options.frequencyRadius = auto ? nil : radius
+            Task { await session.buildPortraitRetouch(options) }
+        } onCancel: {
+            close()
+        }
+        .padding(.top, PanelTitleBar.standardHeight)
     }
 }

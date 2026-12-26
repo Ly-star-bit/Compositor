@@ -12,6 +12,8 @@ struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFlo
     var reset: Value?
     var onEditingChanged: (Bool) -> Void = { _ in }
 
+    @FocusState private var focused: Bool
+
     init(value: Binding<Value>, in range: ClosedRange<Value>, step: Value? = nil, reset: Value? = nil,
          onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
         _value = value
@@ -24,20 +26,41 @@ struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFlo
     var body: some View {
         SliderTrackView(fraction: SliderGeometry.fraction(of: Double(value), in: Double(range.lowerBound)...Double(range.upperBound)),
                         colors: nil,
-                        onBegin: { onEditingChanged(true) },
+                        onBegin: { focused = true; onEditingChanged(true) },
                         onChange: { fraction in value = snapped(fraction) },
                         onEnd: { onEditingChanged(false) },
                         // Begun and ended as a drag is, so it's undone in one step.
                         onReset: reset.map { reset in { onEditingChanged(true); value = reset; onEditingChanged(false) } })
-            .accessibilityValue(Text(String(format: "%.0f", Double(value))))
-            .accessibilityAdjustableAction { direction in
-                let nudge = step ?? (range.upperBound - range.lowerBound) / 20
-                switch direction {
-                case .increment: value = min(range.upperBound, value + nudge)
-                case .decrement: value = max(range.lowerBound, value - nudge)
-                @unknown default: break
-                }
-            }
+            .focusable()
+            .focused($focused)
+            .onKeyPress(.leftArrow) { adjust(.decrement); return .handled }
+            .onKeyPress(.downArrow) { adjust(.decrement); return .handled }
+            .onKeyPress(.rightArrow) { adjust(.increment); return .handled }
+            .onKeyPress(.upArrow) { adjust(.increment); return .handled }
+            .accessibilityValue(Text(spokenValue))
+            .accessibilityAdjustableAction { direction in adjust(direction) }
+    }
+
+    /// One step for a VoiceOver adjustment or an arrow key; a drag's begin and end keep it one undo step.
+    private func adjust(_ direction: AccessibilityAdjustmentDirection) {
+        let nudge = step ?? (range.upperBound - range.lowerBound) / 100
+        let next: Value
+        switch direction {
+        case .increment: next = min(range.upperBound, value + nudge)
+        case .decrement: next = max(range.lowerBound, value - nudge)
+        @unknown default: return
+        }
+        guard next != value else { return }
+        onEditingChanged(true)
+        value = next
+        onEditingChanged(false)
+    }
+
+    private var spokenValue: String {
+        let span = Double(range.upperBound - range.lowerBound)
+        let delta = step.map { Double($0) } ?? span / 100
+        let decimals = delta >= 1 ? 0 : delta >= 0.1 ? 1 : 2
+        return String(format: "%.\(decimals)f", Double(value))
     }
 
     private func snapped(_ fraction: Double) -> Value {

@@ -77,6 +77,7 @@ struct BrushControls: View {
                         Group {
                             Text("Hardness").scrubbable(sensitivity: 0.01, value: $session.brushSettings.hardness, range: 0...1)
                             AppSlider(value: $session.brushSettings.hardness, in: 0...1).frame(width: 100)
+                                .accessibilityLabel("Hardness")
                             TextField("Hardness", value: Binding<Double>(get: { Double(session.brushSettings.hardness * 100) },
                                                                          set: { session.brushSettings.hardness = $0.isFinite ? CGFloat(min(1, max(0, $0 / 100))) : 1 }),
                                       format: .number.precision(.fractionLength(0)))
@@ -90,6 +91,7 @@ struct BrushControls: View {
                     Text(session.tool == .blur ? "Strength" : "Opacity")
                         .scrubbable(sensitivity: 0.01, value: $session.brushSettings.opacity, range: 0.01...1)
                     AppSlider(value: $session.brushSettings.opacity, in: 0.01...1).frame(width: 100)
+                        .accessibilityLabel(Text(session.tool == .blur ? String(localized: "Strength") : String(localized: "Opacity")))
                     TextField("Opacity", value: Binding<Double>(get: { Double(session.brushSettings.opacity * 100) },
                                                                 set: { session.brushSettings.opacity = $0.isFinite ? CGFloat(min(100, max(1, $0)) / 100) : 1 }),
                               format: .number.precision(.fractionLength(0)))
@@ -122,6 +124,7 @@ struct BrushControls: View {
                         // The slider covers everyday radii; typing or scrubbing reaches up to 50.
                         AppSlider(value: Binding(get: { min(20, session.brushSettings.blurRadius) },
                                               set: { session.brushSettings.blurRadius = $0 }), in: 0.5...20).frame(width: 100)
+                            .accessibilityLabel("Radius")
                         TextField("Radius", value: Binding<Double>(get: { Double(session.brushSettings.blurRadius) },
                                                                    set: { session.brushSettings.blurRadius = $0.isFinite ? CGFloat(min(50, max(0.5, $0))) : 5 }),
                                   format: .number.precision(.fractionLength(0...1)))
@@ -135,6 +138,7 @@ struct BrushControls: View {
                         Text("Smoothing")
                             .scrubbable(sensitivity: 1, value: $session.brushSettings.smoothing, range: 0...100)
                         AppSlider(value: $session.brushSettings.smoothing, in: 0...100).frame(width: 100)
+                            .accessibilityLabel("Smoothing")
                         TextField("Smoothing", value: Binding<Double>(get: { Double(session.brushSettings.smoothing) },
                                                                       set: { session.brushSettings.smoothing = $0.isFinite ? CGFloat(min(100, max(0, $0))) : 0 }),
                                   format: .number.precision(.fractionLength(0)))
@@ -227,9 +231,9 @@ struct LiquifyBarTools: View {
             .padding(2)
             .background(CompositorAppearance.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .help("Push moves pixels along with the brush, Push Left to the side of its way · Reconstruct puts them back, Smooth evens out kinks · Twirl turns them, Bloat swells them out from its center and Pucker draws them in, while the button is held · Freeze Mask holds still what it paints red; so does a selection, everything outside it")
-            Button { session.beginFilter(.faceLiquify) } label: { Label("Face-Aware Liquify…", systemImage: "face.smiling") }
+            Button { LiquifyWorkspace.openFilter(.faceLiquify, on: session) } label: { Label("Face-Aware Liquify…", systemImage: "face.smiling") }
                 .fixedSize()
-                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
+                .disabled(!session.canBeginFilter(.faceLiquify) || session.filterEdit != nil || session.hueSaturation != nil)
                 .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
             Toggle(isOn: Binding(get: { session.showsLiquifyMesh }, set: { session.setLiquifyMesh($0) })) {
                 Image(systemName: "squareshape.split.3x3")

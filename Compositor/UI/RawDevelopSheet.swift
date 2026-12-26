@@ -126,6 +126,7 @@ struct RawDevelopSheet: View {
         return HStack(spacing: 10) {
             Text(title).frame(width: 110, alignment: .leading)
             AppSlider(value: value, in: range, reset: asShot[keyPath: key]).frame(width: 300)
+                .accessibilityLabel(title)
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
                 TypedNumberField(title: title, value: shown,

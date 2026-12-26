@@ -683,6 +683,8 @@ final class EditorSession {
     @ObservationIgnored var liquifySession: LiquifySession?
     /// Liquify › Show Mesh.
     var showsLiquifyMesh = false
+    /// The non-destructive Liquify window is open on this document: its canvas and edits wait until it closes.
+    var isLiquifyWorkspaceOpen = false
 
     var canTransform: Bool {
         guard canEditLayers else { return false }
@@ -1058,7 +1060,7 @@ final class EditorSession {
     var isModified: Bool { history.isModified }
     var canUseHistory: Bool {
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && !transformPhase.isActive && !showsConversionSheet
+        return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && !transformPhase.isActive && !showsConversionSheet && !isLiquifyWorkspaceOpen
     }
     var canUndo: Bool { transformPhase.canStepBack || (healing != nil && brushStroke == nil) || (canUseHistory && (history.canUndo || gradientEdit != nil)) }
     var canRedo: Bool { canUseHistory && history.canRedo }
@@ -1120,7 +1122,7 @@ final class EditorSession {
     var layersLookEditable: Bool {
         selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && hasDocument && !showsBusy
             && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil
-            && !transformPhase.isPersistent && cropRect == nil && gradientEdit == nil
+            && !transformPhase.isPersistent && cropRect == nil && gradientEdit == nil && !isLiquifyWorkspaceOpen
             && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
     }
     var canEditLayers: Bool { !transformPhase.isActive && canEditLayersOnceTransformCommitted }
@@ -1128,11 +1130,12 @@ final class EditorSession {
     /// stop it.
     var canEditLayersOnceTransformCommitted: Bool {
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && hasDocument && brushStroke == nil && warpStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
+        return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && hasDocument && brushStroke == nil && warpStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil && !isLiquifyWorkspaceOpen
     }
 
     /// The title of the panel over the canvas that holds up everything else until its OK or Cancel; nil with none open.
     var openPanelTitle: String? {
+        if isLiquifyWorkspaceOpen { return String(localized: "Liquify") }
         if let colorPicker { return colorPicker.target.title }
         if let selectionAmountOperation { return (selectionAmountOperation.rawValue + " Selection").localized }
         if colorRange != nil { return String(localized: "Color Range") }
