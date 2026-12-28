@@ -36,10 +36,8 @@ struct ColorPaletteControls: View {
     private var pickerPanel: ColorPickerPanelController { .shared }
     private let swatchSize = CGSize(width: 24, height: 24)
     private let swatchOffset = CGSize(width: 12, height: 12)
-    /// The gap above them, the swatches, the two small buttons and the gap between them (see `ToolRailLayout.height`).
-    static let height: CGFloat = topGap + 36 + 4 + 20
-    /// Besides the tools' own spacing, so the swatches stand clear of the last tool.
-    private static let topGap: CGFloat = 8
+    /// The swatches, the two small buttons and the gap between them (see `ToolRailLayout.height`).
+    static let height: CGFloat = 36 + 4 + 20
     var body: some View {
         // The buttons' click areas reach well past their small icons, so the gaps here are tight to make up for it.
         VStack(spacing: 4) {
@@ -75,7 +73,6 @@ struct ColorPaletteControls: View {
                 .accessibilityLabel("Swap colors")
             }
         }
-        .padding(.top, Self.topGap)
         // While a picker is open the swatches can be sampled into it, even where the palette itself can't change.
         .disabled(!session.canEditPalette && session.colorPicker == nil)
         .popover(isPresented: Binding(get: { choosingMaskBackground != nil }, set: { if !$0 { choosingMaskBackground = nil } })) {
