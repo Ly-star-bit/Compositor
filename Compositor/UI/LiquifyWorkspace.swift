@@ -132,6 +132,10 @@ final class LiquifyWorkspaceController {
     var isCommitting = false
     @ObservationIgnored private var didStartInitialFilter = false
     @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private var heldBeforeFrom: Bool?
+    /// The sheet window, for key events held over it.
+    var window: NSWindow { sheetWindow }
+    var isHoldingBefore: Bool { heldBeforeFrom != nil }
 
     init(source: EditorSession, temp: EditorSession, targetID: UUID?, anchorID: UUID?, anchorParentID: UUID?,
          startingWith: FilterKind?, parent: NSWindow) {
@@ -167,6 +171,8 @@ final class LiquifyWorkspaceController {
     func openFilter(_ kind: FilterKind) async {
         guard !isCommitting, temp.filterEdit == nil, temp.adjustmentEditingID == nil else { return }
         guard kind == .faceLiquify || kind == .bodyLiquify else { return }
+        // The face and body panels work on the Liquify layer, which the Before view hides.
+        if temp.document?.compareHidden.isEmpty == false { showBefore(false) }
         temp.brushError = nil
         temp.beginFilter(kind)
         guard let id = temp.adjustmentEditingID, temp.filterEdit == nil else { return }
@@ -182,6 +188,20 @@ final class LiquifyWorkspaceController {
         guard let id = temp.activeLayerID ?? temp.document?.layers.first(where: { $0.isLiquifyLayer })?.id else { return }
         temp.document?.compareHidden = before ? [id] : []
         temp.brushRevision += 1
+    }
+
+    /// Held: shows the picture before Liquify while the button or backslash stays down, then puts it back as it was.
+    func beginHoldingBefore() {
+        guard heldBeforeFrom == nil else { return }
+        let was = temp.document?.compareHidden.isEmpty == false
+        heldBeforeFrom = was
+        if !was { showBefore(true) }
+    }
+
+    func endHoldingBefore() {
+        guard let was = heldBeforeFrom else { return }
+        heldBeforeFrom = nil
+        showBefore(was)
     }
 
     /// Puts the window's Liquify layer, and any face or body panel still open, into the document as one undo step.
@@ -252,9 +272,56 @@ struct LiquifyWorkspaceView: View {
     let controller: LiquifyWorkspaceController
     @Bindable var session: EditorSession
     @State private var errorDismissTask: Task<Void, Never>?
+    @State private var keyMonitor: Any?
+    @State private var eyePressed = false
+    @State private var eyeHolding = false
+    @State private var eyeHoldTask: Task<Void, Never>?
 
     /// True while the eye is crossed out: the picture is shown as it was before Liquify.
     private var showsBefore: Bool { session.document?.compareHidden.isEmpty == false }
+
+    private var eyeButton: some View {
+        Image(systemName: showsBefore ? "eye.slash" : "eye")
+            .font(.system(size: 13, weight: .medium))
+            .frame(width: 26, height: 22)
+            .background(showsBefore ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(showsBefore ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.12))
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !eyePressed else { return }
+                    eyePressed = true
+                    eyeHolding = false
+                    eyeHoldTask?.cancel()
+                    eyeHoldTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled else { return }
+                        eyeHolding = true
+                        controller.beginHoldingBefore()
+                    }
+                }
+                .onEnded { _ in
+                    eyePressed = false
+                    eyeHoldTask?.cancel()
+                    eyeHoldTask = nil
+                    if eyeHolding {
+                        eyeHolding = false
+                        controller.endHoldingBefore()
+                    } else {
+                        controller.showBefore(!showsBefore)
+                    }
+                })
+            .help("Show the picture before or after Liquify · hold to compare, or hold the backslash key")
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(Text("Before and After"))
+            .accessibilityValue(Text(showsBefore ? "Before Liquify" : "After Liquify"))
+            .accessibilityAction { controller.showBefore(!showsBefore) }
+    }
 
     private var readyToCommit: Bool {
         guard !controller.isCommitting else { return false }
@@ -279,6 +346,15 @@ struct LiquifyWorkspaceView: View {
             await controller.beginInitialFilterIfNeeded()
             session.canvasFocusRequest += 1
         }
+        .onAppear { installKeyMonitor() }
+        .onDisappear {
+            removeKeyMonitor()
+            eyeHoldTask?.cancel()
+            controller.endHoldingBefore()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            controller.endHoldingBefore()
+        }
         .onChange(of: session.brushError) { _, message in
             errorDismissTask?.cancel()
             guard let message else { return }
@@ -300,32 +376,18 @@ struct LiquifyWorkspaceView: View {
                 .foregroundStyle(Color.accentColor)
             Text("Saved as a Liquify adjustment layer")
                 .font(.caption).foregroundStyle(.secondary)
-            Button { controller.showBefore(!showsBefore) } label: {
-                Image(systemName: showsBefore ? "eye.slash" : "eye")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Show the picture before or after Liquify")
-            .accessibilityLabel(Text("Before and After"))
-            .accessibilityValue(Text(showsBefore ? "Before Liquify" : "After Liquify"))
-            .disabled(controller.isCommitting)
+            eyeButton
+                .disabled(controller.isCommitting)
             Spacer()
             if controller.isCommitting { ProgressView().controlSize(.small) }
-            if session.filterEdit == nil && session.adjustmentEditingID == nil {
+            // The face or body panel has its own Cancel and OK: only those show while it is open, so there is never
+            // two pairs with different meanings (the window's own pair would close the whole window).
+            if session.filterEdit == nil {
                 Button("Cancel") { controller.cancel() }
                     .configuredNativeShortcut(.escape)
                     .disabled(controller.isCommitting)
                 Button("OK") { Task { await controller.commit() } }
                     .configuredNativeShortcut(.return)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!readyToCommit)
-            } else {
-                // The face or body panel has its own Return and Escape; the window's buttons stay clickable only.
-                Button("Cancel") { controller.cancel() }
-                    .disabled(controller.isCommitting)
-                Button("OK") { Task { await controller.commit() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(!readyToCommit)
             }
@@ -378,6 +440,9 @@ struct LiquifyWorkspaceView: View {
     }
 
     private var hint: String {
+        if showsBefore {
+            return String(localized: "Viewing before Liquify · click the eye to return to after · drawing switches back to after")
+        }
         var parts: [String] = []
         if session.selection != nil { parts.append(String(localized: "Outside the selection is frozen")) }
         parts.append(String(localized: "Drag on the picture to liquify · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 strength · Space to pan"))
@@ -451,6 +516,30 @@ struct LiquifyWorkspaceView: View {
             }
             .padding(18)
         }
+    }
+
+    /// The backslash held over the Liquify window shows the picture before Liquify, and let go, as it is; the same key
+    /// Camera Raw's panel uses. Ignored while typing in a field or with a modifier key.
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            guard let window = event.window, window === controller.window else { return event }
+            guard event.keyCode == CameraRawCompare.keyCode else { return event }
+            if event.type == .keyUp {
+                guard controller.isHoldingBefore else { return event }
+                controller.endHoldingBefore()
+                return nil
+            }
+            guard event.type == .keyDown, !(event.window?.firstResponder is NSText),
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
+            if !event.isARepeat { controller.beginHoldingBefore() }
+            return nil
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
     }
 
     private func sectionTitle(_ title: LocalizedStringKey) -> some View {

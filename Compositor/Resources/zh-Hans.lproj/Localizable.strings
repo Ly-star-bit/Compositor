@@ -3160,4 +3160,5 @@
 "The layer to put Liquify over is no longer in the document." = "要放置液化图层的原始图层已不在文档中。";
 "Before Liquify" = "液化前";
 "After Liquify" = "液化后";
-"Show the picture before or after Liquify" = "切换查看液化前的原图或液化后的效果图";
+"Show the picture before or after Liquify · hold to compare, or hold the backslash key" = "切换查看液化前的原图或液化后的效果图 · 按住可临时对比，或按住反斜杠键";
+"Viewing before Liquify · click the eye to return to after · drawing switches back to after" = "正在查看液化前 · 点击小眼睛回到液化后 · 开始绘制会自动切回";

@@ -89,7 +89,7 @@ struct ContentView: View {
 
     @ViewBuilder private var editorStack: some View {
         VStack(spacing: 0) {
-            if !session.canvasOnly { toolHeaders }
+            if !session.canvasOnly, session.hasDocument { toolHeaders }
             HStack(spacing: 0) {
                 if !session.canvasOnly {
                     ToolRail(session: session)
