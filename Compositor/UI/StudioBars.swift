@@ -1,50 +1,55 @@
 import SwiftUI
 
-/// The column's pages, over it in the title bar: the layers, Camera Raw or the dialog that is open, and the portrait panel.
-struct StudioPages: View {
+/// Over the column, in the title bar: the name of the dialog in it, and the two panels that are windows of their own.
+struct StudioColumnBar: View {
     let session: EditorSession
     let workspace: ProjectWorkspace?
 
-    private enum Tab: Hashable { case layers, edit, portrait }
-    private var column: StudioColumn { .shared }
-    private var tab: Tab { column.edit != nil ? .edit : column.page == .portrait ? .portrait : .layers }
-
     var body: some View {
-        StudioSegments(selection: Binding(get: { tab }, set: choose), options: [.layers, .edit, .portrait], height: 30) { tab in
-            HStack(spacing: 6) {
-                switch tab {
-                case .layers:
-                    Image(systemName: "square.3.layers.3d").font(.system(size: 12))
-                    Text("Layers")
-                case .edit:
-                    Image(systemName: isCameraRaw ? "camera.aperture" : "slider.horizontal.3").font(.system(size: 12))
-                    // The dialog that is open, by its name; with none, what is behind the page.
-                    Text(isCameraRaw ? "Camera Raw" : column.edit?.title ?? "Camera Raw")
-                case .portrait:
-                    Image(systemName: "person.crop.square").font(.system(size: 12))
-                    Text("Portrait")
-                }
-            }
+        // Beside a dialog's long name the signs alone.
+        ViewThatFits(in: .horizontal) {
+            row(isCompact: false)
+            row(isCompact: true)
         }
-        .environment(\.isOnFrame, true)
-        .accessibilityLabel("Panels")
+        .padding(.leading, columnMargin)
     }
 
-    private var isCameraRaw: Bool { column.edit == nil || session.filterEdit?.kind == .cameraRaw }
-
-    /// Nothing leaves a dialog but its OK or Cancel, as everywhere else in the window: the bar under the photo says so.
-    private func choose(_ tab: Tab) {
-        guard column.edit == nil else { session.sayPanelIsOpen(); return }
-        switch tab {
-        case .layers: column.showLayers()
-        case .edit: session.openCameraRaw()
-        case .portrait: if let workspace { RetouchPanels.showPortrait(workspace) }
+    private func row(isCompact: Bool) -> some View {
+        HStack(spacing: 6) {
+            ZStack(alignment: .leading) {
+                // What the buttons leave still drags the window, as beside the tabs.
+                TitleBarDragArea().frame(minWidth: 6, idealWidth: 6, maxWidth: .infinity)
+                if let edit = StudioColumn.shared.edit {
+                    Text(edit.title).font(PanelText.heading).foregroundStyle(CompositorAppearance.ink.opacity(0.92)).lineLimit(1)
+                        .accessibilityAddTraits(.isHeader).allowsHitTesting(false)
+                }
+            }
+            button("Camera Raw", symbol: "camera.aperture", isOn: session.filterEdit?.kind == .cameraRaw, isCompact: isCompact) { session.openCameraRaw() }
+                .help("Open Camera Raw on the selected layer")
+            if let workspace {
+                let isShown = RetouchPanels.isPortraitShown
+                button("Portrait", symbol: "person.crop.square", isOn: isShown, isCompact: isCompact) {
+                    if isShown { RetouchPanels.closePortrait() } else { RetouchPanels.showPortrait(workspace) }
+                }
+                .help(isShown ? "Close the Portrait Retouch panel" : "Open the Portrait Retouch panel")
+            }
         }
+        .frame(height: 30)
+    }
+
+    private func button(_ title: LocalizedStringKey, symbol: String, isOn: Bool, isCompact: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            let label = Label(title, systemImage: symbol)
+            // Said outright: in a title bar a label is its sign alone otherwise.
+            if isCompact { label.labelStyle(.iconOnly) } else { label.labelStyle(.titleAndIcon) }
+        }
+        .buttonStyle(StudioButtonStyle(on: isOn)).controlSize(.large).fixedSize()
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
 extension EditorSession {
-    /// Camera Raw from its page: the settings of the Camera Raw layer that is selected, or the filter on the layer's pixels.
+    /// Camera Raw from its button: the settings of the Camera Raw layer that is selected, or the filter on the layer's pixels.
     func openCameraRaw() {
         guard !sayPanelIsOpen() else { return }
         if activeLayer?.adjustment?.kind == .cameraRaw, layersLookEditable { adjustmentEditingID = activeLayerID; return }
@@ -124,16 +129,14 @@ private struct ZoomNumber: View {
     }
 }
 
-/// Before and after, under the photo they are of: Camera Raw's divider and its hold while that is open, else the hold that
-/// hides the adjustment and retouch layers, in a project that has any.
+/// Before and after, under the photo they are of: the hold that hides the adjustment and retouch layers, in a project that has
+/// any. Camera Raw has its own in its panel.
 struct StudioCompare: View {
     let session: EditorSession
     /// Under a narrow canvas: signs alone.
     var isCompact = false
     var body: some View {
-        if let edit = session.filterEdit {
-            if edit.kind == .cameraRaw { CameraRawCompareBar(session: session, isCompact: isCompact).fixedSize() }
-        } else if session.canCompare || session.isComparing {
+        if session.filterEdit == nil, session.canCompare || session.isComparing {
             HoldToCompare(session: session, isCompact: isCompact).fixedSize()
         }
     }
@@ -142,7 +145,7 @@ struct StudioCompare: View {
 /// What a button held to compare says; `isCompact`, only its sign.
 struct HoldToCompareLabel: View {
     let held: Bool
-    let isCompact: Bool
+    var isCompact = false
     var body: some View {
         let label = Label(held ? "Showing Original" : "Hold to Compare", systemImage: "eye")
         if isCompact { label.labelStyle(.iconOnly) } else { label }

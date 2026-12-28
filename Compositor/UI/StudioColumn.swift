@@ -1,21 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// The column at the window's right, where everything that adjusts the photo is: the layers, the portrait panel, and the
-/// dialog that is open until its OK or Cancel. One for the app, as there is one window: which project is in front makes no
-/// difference to it, and a panel keeps its page and what is under way in it while the projects or the pages change.
+/// The column at the window's right: the layers, and over them the dialog that is open until its OK or Cancel. One for the app,
+/// as there is one window: which project is in front makes no difference to it. Camera Raw and the portrait panel aren't in it:
+/// they are windows, to be moved where the person likes.
 @MainActor @Observable final class StudioColumn {
     static let shared = StudioColumn()
 
-    enum Page { case layers, portrait }
-    /// How tall a panel is in the column: as tall as its contents, with the layers under it, or all there is.
-    enum Fit { case contents, all }
-
-    /// A panel handed to the column, its view kept by it: taken out of the window and put back, it is as it was left.
+    /// A dialog handed to the column, its view kept by it: taken out of the window and put back, it is as it was left.
     @MainActor @Observable final class Panel: Identifiable {
         let identifier: NSUserInterfaceItemIdentifier
         let title: String
-        let fit: Fit
         /// What its contents take, once they have been laid out.
         fileprivate(set) var height: CGFloat?
         @ObservationIgnored fileprivate(set) var view = NSView()
@@ -23,28 +18,16 @@ import SwiftUI
         @ObservationIgnored fileprivate(set) weak var holder: StudioPanelHolder?
         nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
 
-        fileprivate init(identifier: NSUserInterfaceItemIdentifier, title: String, fit: Fit) {
+        fileprivate init(identifier: NSUserInterfaceItemIdentifier, title: String) {
             self.identifier = identifier
             self.title = title
-            self.fit = fit
         }
     }
 
-    /// The page to go back to when a dialog closes.
-    private(set) var page = Page.layers
     /// The dialog that is open.
     private(set) var edit: Panel?
-    private(set) var portrait: Panel?
-    /// In an editor's window, while there is one: without it panels open in windows of their own.
+    /// In an editor's window, while there is one: without it dialogs open in windows of their own.
     @ObservationIgnored fileprivate weak var place: NSView?
-
-    /// The portrait panel was asked for in Canvas Only, which is the photo by itself until then.
-    var showsPortraitAlone = false
-
-    /// What the column shows over the layers.
-    var shown: Panel? { edit ?? (page == .portrait ? portrait : nil) }
-    /// The same in Canvas Only, where it's there for nothing else.
-    func shown(canvasOnly: Bool) -> Panel? { canvasOnly && !showsPortraitAlone ? edit : shown }
     var window: NSWindow? { place?.window }
 
     /// The column's width, and how far it can be dragged: any narrower and the sliders have no travel left.
@@ -54,26 +37,23 @@ import SwiftUI
     /// `wanted` brought into range, and in a small window no wider than leaves the photo and the tool's options as much.
     static func width(_ wanted: Double, in window: Double) -> Double { min(widths.upperBound, max(widths.lowerBound, min(wanted, window - 420))) }
 
-    private static func panel(_ identifier: NSUserInterfaceItemIdentifier, title: String, fit: Fit, content: some View) -> Panel {
-        let panel = Panel(identifier: identifier, title: title, fit: fit)
-        let content = content.environment(\.isInColumn, true).roundedControls().toggleStyle(.studio)
-        let host: NSHostingView<AnyView>
-        switch fit {
-        case .all: host = NSHostingView(rootView: AnyView(content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)))
-        case .contents: host = NSHostingView(rootView: AnyView(ColumnContents(panel: panel, content: content)))
-        }
+    /// Opens a dialog in the column. False without a column to open it in.
+    func open(_ identifier: NSUserInterfaceItemIdentifier, title: String, content: some View) -> Bool {
+        guard window != nil else { return false }
+        let panel = Panel(identifier: identifier, title: title)
+        let host = NSHostingView(rootView: ColumnContents(panel: panel, content: content.environment(\.isInColumn, true).roundedControls().toggleStyle(.studio)))
         // It fills the room it's given. Measured by AppKit in its constraint pass it would throw (see `FloatingPanelController`).
         host.sizingOptions = []
         panel.view = host
-        return panel
-    }
-
-    /// Opens a dialog in the column. False without a column to open it in.
-    func open(_ identifier: NSUserInterfaceItemIdentifier, title: String, fit: Fit, content: some View) -> Bool {
-        guard window != nil else { return false }
-        edit = Self.panel(identifier, title: title, fit: fit, content: content)
+        edit = panel
+        takeKeyboard()
         watchKeys()
         return true
+    }
+
+    /// The keyboard may be in a panel's window, whose button opened the dialog: Return, Escape and what is typed are the dialog's.
+    private func takeKeyboard() {
+        if let window, window.isVisible, !window.isKeyWindow, window.attachedSheet == nil { window.makeKey() }
     }
 
     @ObservationIgnored private var keyMonitor: Any?
@@ -95,9 +75,9 @@ import SwiftUI
         return NSEvent.pressedMouseButtons != 0
     }
 
-    /// Tab goes round in the panel the keyboard is in, as in a window of its own, and not on to the layers and the options bar.
+    /// Tab goes round in the dialog the keyboard is in, as in a window of its own, and not on to the layers and the options bar.
     func goesRound(_ event: NSEvent) -> Bool {
-        guard let holder = shown?.holder, event.window === holder.window, event.keyCode == 48,
+        guard let holder = edit?.holder, event.window === holder.window, event.keyCode == 48,
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
         guard holder.goRound(backward: event.modifierFlags.contains(.shift)) else { return false }
         // The sliders may not hear of the key: their monitor can come after this one.
@@ -116,42 +96,23 @@ import SwiftUI
     /// The dialog's project has left the window, its dialog closed or not.
     func closeEdit() { edit = nil }
 
-    func showLayers() { page = .layers }
-
-    /// The portrait panel's page, made the first time and kept from then on. False without a column.
-    func showPortrait(_ identifier: NSUserInterfaceItemIdentifier, title: String, content: () -> some View) -> Bool {
-        guard window != nil else { return false }
-        if portrait == nil { portrait = Self.panel(identifier, title: title, fit: .all, content: content()) }
-        page = .portrait
-        watchKeys()
-        return true
-    }
-
-    /// Gives a panel in the column the keyboard back where it had it, after a click on the canvas that was meant for it.
+    /// Gives the dialog in the column the keyboard back where it had it, after a click on the canvas that was meant for it.
     func refocus(_ identifier: NSUserInterfaceItemIdentifier) -> Bool {
-        guard let shown, shown.identifier == identifier, let holder = shown.holder, holder.window != nil else { return false }
+        guard let edit, edit.identifier == identifier, let holder = edit.holder, holder.window != nil else { return false }
+        takeKeyboard()
         holder.takeKeyboardBack()
         return true
     }
 
-    /// How the column's height is shared out: what the panel over the layers gets, and the layers. `folded` they are one line.
-    /// `contents` is what the panel takes, once it's known.
-    static func heights(in total: CGFloat, fit: Fit?, contents: CGFloat? = nil, folded: Bool = false) -> (panel: CGFloat, layers: CGFloat) {
-        guard let fit else { return (0, total) }
+    /// How the column's height is shared out under a dialog: what that gets, and the layers. `contents` is what it takes, once
+    /// that's known.
+    static func heights(in total: CGFloat, contents: CGFloat?) -> (panel: CGFloat, layers: CGFloat) {
         let room = max(0, total - Studio.gap)
-        switch fit {
-        case .all:
-            // Under half the column, so the panel it belongs to stays the larger.
-            let layers = folded ? foldedHeight : min(layersHeight, max(foldedHeight, room * 0.42))
-            return (max(0, room - layers), layers)
-        case .contents:
-            let wanted = min(contents ?? room * 0.5, max(0, room - foldedHeight)), rest = room - wanted
-            // A list with room for a row or two is no list: then the line.
-            return rest < leastLayersHeight ? (max(0, room - foldedHeight), foldedHeight) : (wanted, rest)
-        }
+        let wanted = min(contents ?? room * 0.5, max(0, room - foldedHeight)), rest = room - wanted
+        // A list with room for a row or two is no list: then they are one line.
+        return rest < leastLayersHeight ? (max(0, room - foldedHeight), foldedHeight) : (wanted, rest)
     }
     static let foldedHeight: CGFloat = 40
-    static let layersHeight: CGFloat = 316
     static let leastLayersHeight: CGFloat = 210
 }
 
@@ -198,21 +159,16 @@ private struct PanelFrame: ViewModifier {
 
 // MARK: In the window
 
-/// The column itself: the panel on show, and the layers under it, in full or folded to one line. In Canvas Only it is there
-/// only for a dialog, or the portrait panel when it's asked for there, without the layers.
+/// The column itself: the dialog that is open, and the layers under it, in full or as one line. In Canvas Only it is there only
+/// for a dialog, without the layers.
 struct StudioColumnView: View {
     let session: EditorSession
-    @AppStorage("studio.foldsLayersUnderEdit") private var foldsUnderEdit = true
-    @AppStorage("studio.foldsLayersUnderPortrait") private var foldsUnderPortrait = false
 
     var body: some View {
-        let column = StudioColumn.shared, panel = column.shown(canvasOnly: session.canvasOnly)
+        let panel = StudioColumn.shared.edit
         GeometryReader { proxy in
-            let folds = column.edit == nil ? $foldsUnderPortrait : $foldsUnderEdit
-            // A name to be typed is typed in the list.
-            let isFolded = folds.wrappedValue && session.renamingLayerID == nil
             let heights = session.canvasOnly ? (panel: proxy.size.height, layers: 0)
-                : StudioColumn.heights(in: proxy.size.height, fit: panel?.fit, contents: panel?.height, folded: isFolded)
+                : panel.map { StudioColumn.heights(in: proxy.size.height, contents: $0.height) } ?? (panel: 0, layers: proxy.size.height)
             VStack(spacing: Studio.gap) {
                 if let panel {
                     // One straight after another has a view of its own: in the first one's it would get no Return or Escape.
@@ -221,9 +177,9 @@ struct StudioColumnView: View {
                 if !session.canvasOnly {
                     let folded = panel != nil && heights.layers <= StudioColumn.foldedHeight
                     Group {
-                        if folded { LayersLine(session: session) { folds.wrappedValue = false }.disabled(panel?.fit == .contents) }
+                        if folded { LayersLine(session: session) }
                         else {
-                            LayersPanel(session: session, width: proxy.size.width, fold: panel?.fit == .all ? { folds.wrappedValue = true } : nil)
+                            LayersPanel(session: session, width: proxy.size.width)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.layersPanelFrame = $0 }
                                 .onDisappear { session.layersPanelFrame = .zero; session.layerControlsFrame = .zero }
                         }
@@ -235,35 +191,28 @@ struct StudioColumnView: View {
     }
 }
 
-/// The layers in one line, under a panel that needs the height: the layer in use, how it lies on the ones below, and the
-/// way back to the list.
+/// The layers in one line, under a dialog that needs the height: the layer in use, and how it lies on the ones below.
 private struct LayersLine: View {
     let session: EditorSession
-    let open: () -> Void
 
     var body: some View {
-        Button(action: open) {
-            HStack(spacing: 8) {
-                Text("Layers").font(PanelText.heading)
-                if let layer = session.activeLayer {
-                    LayerLinePicture(layer: layer).padding(.leading, 4)
-                    Text(layer.name).font(PanelText.row.weight(.medium)).foregroundStyle(CompositorAppearance.rowText).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    Text(verbatim: "\(layer.blendMode.rawValue.localized) · \(Int((layer.opacity * 100).rounded()))%")
-                        .font(PanelText.note.monospacedDigit()).foregroundStyle(CompositorAppearance.secondaryText).lineLimit(1).fixedSize()
-                } else { Spacer(minLength: 4) }
-                Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(width: 22)
-            }
-            .padding(.leading, columnMargin).padding(.trailing, 9).frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
+        HStack(spacing: 8) {
+            Text("Layers").font(PanelText.heading)
+            if let layer = session.activeLayer {
+                LayerLinePicture(layer: layer).padding(.leading, 4)
+                Text(layer.name).font(PanelText.row.weight(.medium)).foregroundStyle(CompositorAppearance.rowText).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text(verbatim: "\(layer.blendMode.rawValue.localized) · \(Int((layer.opacity * 100).rounded()))%")
+                    .font(PanelText.note.monospacedDigit()).foregroundStyle(CompositorAppearance.secondaryText).lineLimit(1).fixedSize()
+            } else { Spacer(minLength: 4) }
         }
-        .buttonStyle(.plain)
-        .help("Show the layers").accessibilityLabel("Show the layers").accessibilityIdentifier("unfoldLayers")
+        .padding(.horizontal, columnMargin).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
     }
 }
 
 /// Tells the column which window it is in, whether or not it's on show there, and gives the canvas the keyboard when nothing
-/// in that window has it any more: its field was in a panel that has closed, or on a page that isn't shown.
+/// in that window has it any more: its field was in a dialog that has closed.
 struct StudioColumnPlace: NSViewRepresentable {
     final class Marker: NSView {
         private var watch: NSKeyValueObservation?
@@ -320,7 +269,7 @@ final class StudioPanelHolder: NSView {
         panel.view.autoresizingMask = [.width, .height]
         addSubview(panel.view)
         // As a dialog's window has: the first field ready to type in, its number selected.
-        if panel.fit == .contents { DispatchQueue.main.async { [weak self] in self?.takeKeyboard(panel) } }
+        DispatchQueue.main.async { [weak self] in self?.takeKeyboard(panel) }
     }
 
     /// Only what it still has: a new window's holder may have the panel already.

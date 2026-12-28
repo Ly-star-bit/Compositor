@@ -12,6 +12,8 @@ enum FloatingPanelPlacement: Sendable {
     case automatic
     /// The same, but clear of the panels up already: two that were left open come back together, and neither covers the other.
     case besideOthers
+    /// On the canvas, against its right edge: clear of the column, for a panel whose own buttons open dialogs there.
+    case besideColumn
     /// Full height of the main document window, flush against its right edge.
     case dockedToMainWindowRight
 }
@@ -69,8 +71,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     /// `sizing` for one that can be made larger. `column` for a dialog that goes in the window's right column, where it covers
     /// none of the photo; without a column to go in it opens as the others do.
     func show(title: String, content: some View, placement: FloatingPanelPlacement = .automatic, showsCloseButton: Bool = false, sizing: Sizing? = nil,
-              column: StudioColumn.Fit? = nil) {
-        if let column, StudioColumn.shared.open(identifier, title: title, fit: column, content: content) { return }
+              column: Bool = false) {
+        if column, StudioColumn.shared.open(identifier, title: title, content: content) { return }
         self.placement = placement
         self.sizing = sizing
         let panel = self.panel ?? makePanel()
@@ -116,7 +118,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
                                                           y: saved.corner.y - size.height, width: size.width, height: size.height)))
             } else if let canvas = documentWindow().flatMap(Self.canvasRect) {
                 let size = panel.frame.size
-                var frame = NSRect(x: canvas.maxX - size.width / 2, y: canvas.midY - size.height / 2, width: size.width, height: size.height)
+                var frame = NSRect(x: canvas.maxX - (placement == .besideColumn ? size.width + 12 : size.width / 2), y: canvas.midY - size.height / 2, width: size.width, height: size.height)
                 if placement == .besideOthers {
                     frame = Self.beside(NSApp.windows.filter { $0 !== panel && $0.isVisible && $0 is NSPanel }.map(\.frame), frame)
                 }
@@ -127,6 +129,14 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         }
         panel.makeKeyAndOrderFront(nil)
         remember(panel)
+    }
+
+    /// Shows the panel once more as it was left: the page it was on, and what is under way in it. False when it hasn't been made yet.
+    func reopen() -> Bool {
+        guard let panel else { return false }
+        panel.setFrameOrigin(Self.onScreen(panel.frame))
+        panel.makeKeyAndOrderFront(nil)
+        return true
     }
 
     /// Makes one that can be larger hold `size` at least, growing down from its top left corner and no farther than its screen.
@@ -159,6 +169,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         dismissing = true
         panel.orderOut(nil)
         dismissing = false
+        // Its contents go with it: the next filter is in the column, and Camera Raw's sheet would follow that one unseen.
+        if placement == .dockedToMainWindowRight { panel.contentView = NSView() }
     }
 
     var isVisible: Bool { panel?.isVisible == true }

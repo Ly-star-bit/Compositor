@@ -3134,11 +3134,11 @@
 "in" = "英寸";
 "cm" = "厘米";
 "A project or a picture from this Mac" = "这台 Mac 上的项目或图片";
-"Show the layers" = "展开图层";
-"Fold the layers away" = "收起图层";
 "Camera Raw needs a layer with a picture on it. Select one first." = "Camera Raw 需要一个有画面的图层，请先选一个。";
-"Panels" = "面板";
 "Portrait" = "人像精修";
+"Open Camera Raw on the selected layer" = "用 Camera Raw 调整所选图层";
+"Open the Portrait Retouch panel" = "打开人像精修面板";
+"Close the Portrait Retouch panel" = "关闭人像精修面板";
 "More About This" = "详细说明";
 "Reuse Settings" = "沿用设置";
 "Put on settings applied before, in this document or to another photo." = "套用之前用过的设置：此文档上次用的，或另一张照片用的。";

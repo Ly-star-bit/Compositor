@@ -261,7 +261,7 @@ final class TitleBarDragView: NSView {
     }
 }
 
-private struct TitleBarDragArea: NSViewRepresentable {
+struct TitleBarDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> TitleBarDragView { TitleBarDragView(frame: .zero) }
     func updateNSView(_ view: TitleBarDragView, context: Context) {}
 }

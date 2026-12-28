@@ -102,7 +102,6 @@ extension EditorSession {
 /// empty search, or the close button, puts the title back.
 struct LayersHeader: View {
     @Bindable var session: EditorSession
-    var fold: (() -> Void)? = nil
     @State private var searching = false
     /// Whether the funnel's type-filter panel is open.
     @State private var isPresentingFilter = false
@@ -130,11 +129,6 @@ struct LayersHeader: View {
             .buttonStyle(.plain)
             .help("Show only some kinds of layer").accessibilityLabel("Filter the layer list")
             .popover(isPresented: $isPresentingFilter) { typeFilterPopover }
-            if let fold {
-                Button(action: fold) { Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                    .frame(width: 22, height: 26).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).help("Fold the layers away").accessibilityLabel("Fold the layers away")
-            }
         }
         // Taller than the search field, so the row keeps its height when the title turns into one.
         .frame(height: 34)

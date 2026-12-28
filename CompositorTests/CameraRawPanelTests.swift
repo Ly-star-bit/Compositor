@@ -3,14 +3,14 @@ import SwiftUI
 import Testing
 @testable import Compositor
 
-/// Camera Raw's panel as the column has it: nothing in it wider than the column at its narrowest, the clipping keys clear of
-/// what they lie over, and the menu that puts settings on again.
+/// Camera Raw's panel: nothing in it wider than its window, the clipping keys clear of what they lie over, and the menu that puts
+/// settings on again.
 @MainActor struct CameraRawPanelTests {
-    /// What the column leaves between its margins at its narrowest.
-    private static let room = StudioColumn.widths.lowerBound - 2 * columnMargin
+    /// What the window leaves between the panel's margins.
+    private static let room = FloatingPanelController.dockedWidth - 2 * 24
 
     private func fits(_ content: some View, _ name: Comment, sourceLocation: SourceLocation = #_sourceLocation) {
-        let host = NSHostingController(rootView: content.font(PanelText.row).environment(\.isInColumn, true).roundedControls().toggleStyle(.studio))
+        let host = NSHostingController(rootView: content.font(PanelText.row).roundedControls().toggleStyle(.studio))
         let width = host.sizeThatFits(in: NSSize(width: Self.room, height: 4000)).width
         #expect(width <= Self.room, name, sourceLocation: sourceLocation)
     }
@@ -28,7 +28,7 @@ import Testing
         session.updateFilter(settings, preview: false)
     }
 
-    @Test func everySectionFitsTheColumn() async throws {
+    @Test func everySectionFitsThePanel() async throws {
         let session = try panel(), edit = try #require(session.filterEdit)
         for page in CameraRawCurvePage.allCases {
             edit.cameraRawCurvePage = page
@@ -53,7 +53,7 @@ import Testing
         session.cancelFilter()
     }
 
-    @Test func everyKindOfMaskFitsTheColumn() async throws {
+    @Test func everyKindOfMaskFitsThePanel() async throws {
         let session = try await CameraRawMaskPanelTests.panel()
         fits(CameraRawMaskSection(session: session), "No mask")
         for kind in [CameraRawMaskSource.Kind.linear, .radial, .luminance] {
@@ -64,8 +64,17 @@ import Testing
         fits(CameraRawMaskSection(session: session), "Color, waiting for its click")
         session.pickCameraRawMaskColor(AdjustmentColor(red: 0.8, green: 0.1, blue: 0.1)); await session.settleCameraRawMask()
         fits(CameraRawMaskSection(session: session), "Color")
-        fits(FilterSheet(session: session).padding(.horizontal, -columnMargin), "The whole panel on a layer")
         session.cancelFilter()
+    }
+
+    /// The whole panel with its foot, whose OK is the last to fit: on the photo, and on a layer of its own. Measured without the
+    /// window's own width, which the panel has whatever is in it.
+    @Test func theFootFitsThePanel() async throws {
+        let filter = try panel(), layer = try await CameraRawMaskPanelTests.panel()
+        for (session, name) in [(filter, "a photo"), (layer, "a layer")] {
+            fits(FilterSheet(session: session).environment(\.isInColumn, true).padding(.horizontal, -columnMargin), "The panel on \(name)")
+            session.cancelFilter()
+        }
     }
 
     /// The keys are 14 high, 4 from the top: a white in the waveform's corner must not lie under one.

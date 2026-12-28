@@ -8,25 +8,24 @@ import UniformTypeIdentifiers
     private static let portrait = FloatingPanelController(name: "PortraitRetouch")
     private static let ai = FloatingPanelController(name: "AIPanel")
 
+    @Observable final class Shown { var portrait = false }
+    private static let shown = Shown()
+
     // Each has a close button: neither has a Cancel or Done to close it by, as the edit dialogs do.
-    // Portrait Retouch is a page of the window's right column. In Canvas Only it comes beside the photo, and goes when it's
-    // asked for again.
+    // Asked for again, Portrait Retouch comes back as it was left: on the same page, with a batch still at work in it.
     static func showPortrait(_ workspace: ProjectWorkspace) {
-        let title = String(localized: "Portrait Retouch"), session = workspace.current.session
-        if StudioColumn.shared.window != nil {
-            guard !session.sayPanelIsOpen() else { return }
-            portrait.close()
-            let column = StudioColumn.shared
-            guard !column.showsPortraitAlone else { column.showsPortraitAlone = false; return }
-            _ = column.showPortrait(portrait.identifier, title: title) { PortraitRetouchPanel(workspace: workspace) }
-            column.showsPortraitAlone = session.canvasOnly
-            return
-        }
-        portrait.show(title: title, content: PortraitRetouchPanel(workspace: workspace), showsCloseButton: true)
+        shown.portrait = true
+        guard !portrait.reopen() else { return }
+        portrait.onClose = { shown.portrait = false }
+        portrait.show(title: String(localized: "Portrait Retouch"), content: PortraitRetouchPanel(workspace: workspace), placement: .besideColumn, showsCloseButton: true)
     }
 
-    /// Open in a window of its own, rather than in the column.
-    static var isPortraitInWindow: Bool { portrait.isVisible }
+    static func closePortrait() {
+        shown.portrait = false
+        portrait.close()
+    }
+
+    static var isPortraitShown: Bool { shown.portrait }
 
     static func showAI(_ workspace: ProjectWorkspace) {
         ai.show(title: String(localized: "AI"), content: AIPanel(workspace: workspace), showsCloseButton: true)
@@ -43,7 +42,6 @@ import UniformTypeIdentifiers
 /// inspection views), and Liquify's tools.
 struct PortraitRetouchPanel: View {
     let workspace: ProjectWorkspace
-    @Environment(\.isInColumn) private var isInColumn
     @State private var options = PortraitRetouchOptions.daily
     @State private var autoFrequency = true
     @State private var frequencyRadius = 5.0
@@ -130,11 +128,8 @@ struct PortraitRetouchPanel: View {
                 case .looks: looks(session)
                 }
             }
-            .frame(height: isInColumn ? nil : Self.pageHeight, alignment: .top)
-            // What the column leaves, however little: a page taller than that would push the tabs out at the top.
-            .frame(minHeight: isInColumn ? 0 : nil, maxHeight: isInColumn ? .infinity : nil, alignment: .top)
-            // Beside the panel in the column it's under the photo, but for Canvas Only, which has no bar there.
-            if !isInColumn || session.canvasOnly { HoldToCompare(session: session) }
+            .frame(height: Self.pageHeight, alignment: .top)
+            HoldToCompare(session: session, hearsKey: true).id(ObjectIdentifier(session))
         }
         .panelFrame(width: 400, margin: 20)
         // The layers are what the sliders show: read again whenever the page changes, and when an undo, the Layers panel or
@@ -148,15 +143,11 @@ struct PortraitRetouchPanel: View {
         }
     }
 
-    /// The panel's own margin, and between a page's cards: in the column, where they have no ground, further apart.
-    private var pageMargin: CGFloat { isInColumn ? columnMargin : 20 }
-    private var cardSpacing: CGFloat { isInColumn ? 16 : 12 }
-
     /// A page with something at its foot: that stays in sight, and what is over it scrolls.
     private func pageWithFoot(@ViewBuilder _ content: () -> some View, @ViewBuilder foot: () -> some View) -> some View {
         let content = content()
         return VStack(alignment: .leading, spacing: 12) {
-            PanelScrollView(margin: pageMargin) { VStack(alignment: .leading, spacing: cardSpacing) { content } }
+            PanelScrollView(margin: 20) { VStack(alignment: .leading, spacing: 12) { content } }
             foot()
         }
     }
@@ -248,8 +239,8 @@ struct PortraitRetouchPanel: View {
     /// Each part on its own: how much of it, how it's shaped, and the brush to paint where it goes. They change the layers
     /// the Auto page made, as they're moved; a part that isn't there yet is made by turning it on there and redoing.
     private func proPage(_ session: EditorSession) -> some View {
-        PanelScrollView(margin: pageMargin) {
-            VStack(alignment: .leading, spacing: cardSpacing) {
+        PanelScrollView(margin: 20) {
+            VStack(alignment: .leading, spacing: 12) {
                 if !session.hasAutoPortrait {
                     PanelCard {
                         HStack(spacing: 8) {
@@ -640,8 +631,8 @@ struct PortraitRetouchPanel: View {
     private func recipesPage(_ session: EditorSession) -> some View {
         let recipes = store.all
         let chosen = recipes.first { $0.name == chosenRecipe } ?? recipes.first, kept = wholeLook(session)
-        return PanelScrollView(margin: pageMargin) {
-            VStack(alignment: .leading, spacing: cardSpacing) {
+        return PanelScrollView(margin: 20) {
+            VStack(alignment: .leading, spacing: 12) {
                 PanelCard("Recipes", symbol: "list.bullet.rectangle") {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(recipes, id: \.name) { recipe in
@@ -1028,7 +1019,7 @@ struct PortraitRetouchPanel: View {
         let built = RetouchBrush.allCases.contains { session.retouchLayer(for: $0) != nil }
         let liquifying = session.tool == .blur && session.blurMode == .liquify, painting = session.retouchBrush
         // It scrolls, as the Auto and Pro pages do: its cards are taller together than the page.
-        return PanelScrollView(margin: pageMargin) { VStack(alignment: .leading, spacing: cardSpacing) {
+        return PanelScrollView(margin: 20) { VStack(alignment: .leading, spacing: 12) {
             PanelCard("Brush", symbol: "paintbrush.pointed") {
                 if built {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1133,15 +1124,15 @@ struct PortraitRetouchPanel: View {
                 CompositorSegmentedPicker("Apply To", selection: $lookTarget, options: PortraitLookTarget.allCases) { Text($0.title) }
                     .buttonSizing(.flexible)
             }
-            // In a window, in line with the rows inside the card.
-            .padding(.horizontal, isInColumn ? 0 : 12)
+            // In line with the rows inside the card.
+            .padding(.horizontal, 12)
             PanelCard {
                 HStack(spacing: 8) {
                     Toggle(isOn: on) { Text(isPerson ? "A look on the person" : "A look on the background").font(PanelText.heading) }.toggleStyle(.studio)
                     Spacer(minLength: 0)
                     StudioInfo("Each part is a Color Lookup layer with its own mask: double-click it to change the look, or paint its mask.").flushTrailing()
                 }
-                VStack(alignment: .leading, spacing: isInColumn ? 6 : 10) {
+                VStack(alignment: .leading, spacing: 10) {
                     ColorLookBrowser(settings: look, source: session.retouchPhotoLayer?.asset?.image, isActive: page == .looks,
                                      protectsSkin: isPerson)
                         .id(lookTarget)
@@ -1545,14 +1536,19 @@ enum PortraitLookTarget: String, CaseIterable {
 struct HoldToCompare: View {
     let session: EditorSession
     var isCompact = false
+    /// In a window of its own, where the canvas doesn't hear the backslash.
+    var hearsKey = false
     @State private var held = false
+    @State private var keyMonitor: Any?
+    @State private var panel = PanelWindow()
 
     var body: some View {
+        let isHeld = held || session.isComparing
         HStack(spacing: 6) {
-            HoldToCompareLabel(held: held, isCompact: isCompact)
+            HoldToCompareLabel(held: isHeld, isCompact: isCompact)
         }
-            .holdButton(held: held, height: 26)
-            .opacity(session.canCompare || held ? 1 : 0.45)
+            .holdButton(held: isHeld, height: 26)
+            .opacity(session.canCompare || isHeld ? 1 : 0.45)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in
                     guard !held, session.canCompare else { return }
@@ -1563,7 +1559,17 @@ struct HoldToCompare: View {
                     held = false
                     session.endCompare()
                 })
+            .background { if hearsKey { PanelWindowReader(panel: panel) } }
+            .onAppear {
+                guard hearsKey, keyMonitor == nil else { return }
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [session, panel] event in
+                    if event.type == .keyDown { guard let window = event.window, window === panel.window else { return event } }
+                    return session.holdsCompare(event, typing: event.window?.firstResponder is NSText) ? nil : event
+                }
+            }
             .onDisappear {
+                if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+                keyMonitor = nil
                 held = false
                 session.endCompare()
             }

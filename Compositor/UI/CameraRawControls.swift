@@ -19,7 +19,6 @@ struct CameraRawControls: View {
     @AppStorage("cameraRaw.scopeZoom") private var storedZoom = 1
     @AppStorage(ScopeGraph.skinLineKey) private var showsSkinLine = true
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isInColumn) private var isInColumn
     private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
 
     private var settings: FilterSettings { session.filterEdit?.settings ?? FilterSettings() }
@@ -30,10 +29,9 @@ struct CameraRawControls: View {
             // The histogram changes with every preview: nothing else in the panel need be made again for it.
             OnItsOwn { histogram }
             CameraRawPresetBar(session: session)
-            // Under the photo, unless Canvas Only has taken that bar away.
-            if session.canvasOnly { CameraRawCompareBar(session: session) }
+            CameraRawCompareBar(session: session)
             CameraRawLayerBar(session: session)
-            PanelScrollView(margin: isInColumn ? columnMargin : 20) {
+            PanelScrollView(margin: 20) {
                 VStack(alignment: .leading, spacing: 0) {
                     CameraRawMaskSection(session: session)
                     // A layer has no pixels of its own for Geometry to move.

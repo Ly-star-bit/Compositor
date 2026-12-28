@@ -17,7 +17,7 @@ struct ContentView: View {
     @State private var effectsPanel = FloatingPanelController(name: "effectsPanel", sharing: "editPanel")
     @State private var isDropTargeted = false
     /// The window's width, so the tab strip can use the toolbar's free space. Until it's known, the least there is: a strip
-    /// too wide at first has the toolbar put itself and the column's pages in a menu.
+    /// too wide at first has the toolbar put itself and what is over the column in a menu.
     @State private var windowWidth: CGFloat = 800
     /// What was dragged, as far as this window has room for it.
     private var shownColumnWidth: Binding<Double> {
@@ -83,7 +83,7 @@ struct ContentView: View {
     @ViewBuilder private var editorStack: some View {
         HStack(spacing: 0) {
             table
-            if !session.canvasOnly || StudioColumn.shared.shown(canvasOnly: true) != nil {
+            if !session.canvasOnly || StudioColumn.shared.edit != nil {
                 PanelResizeEdge(width: shownColumnWidth, range: StudioColumn.widths)
                 StudioColumnView(session: session)
                     .frame(width: shownColumnWidth.wrappedValue)
@@ -92,7 +92,6 @@ struct ContentView: View {
             }
         }
         .modifier(WidthReader(width: $windowWidth))
-        .onChange(of: session.canvasOnly) { StudioColumn.shared.showsPortraitAlone = false }
     }
 
     /// All but the column: the tool's options over the rail and the canvas, and the bar with the zoom under the canvas.
@@ -198,11 +197,11 @@ struct ContentView: View {
             } else {
                 ToolbarItem(placement: .navigation) { newCanvasButton }.sharedBackgroundVisibility(.hidden)
             }
-            // Absorb all remaining navigation-toolbar width before the column's pages.
+            // Absorb all remaining navigation-toolbar width before what is over the column.
             // Without this spacer, the growing tab strip pushes the primary actions left.
             ToolbarSpacer(.flexible, placement: .navigation)
             ToolbarItem(placement: .primaryAction) {
-                StudioPages(session: session, workspace: applicationDelegate?.workspace)
+                StudioColumnBar(session: session, workspace: applicationDelegate?.workspace)
                     .frame(width: shownColumnWidth.wrappedValue)
             }
             .sharedBackgroundVisibility(.hidden)
@@ -217,27 +216,27 @@ struct ContentView: View {
             if closed { levelsPanel.close() }
             else {
                 levelsPanel.onClose = { session.cancelLevels() }
-                levelsPanel.show(title: String(localized: "Levels"), content: LevelsSheet(session: session), column: .contents)
+                levelsPanel.show(title: String(localized: "Levels"), content: LevelsSheet(session: session), column: true)
             }
         }
         .onChange(of: session.colorRange == nil) { _, closed in
             if closed { colorRangePanel.close() }
             else {
                 colorRangePanel.onClose = { session.cancelColorRange() }
-                colorRangePanel.show(title: String(localized: "Color Range"), content: ColorRangeSheet(session: session), column: .contents)
+                colorRangePanel.show(title: String(localized: "Color Range"), content: ColorRangeSheet(session: session), column: true)
             }
         }
         .onChange(of: session.hueSaturation == nil) { _, closed in
             if closed { adjustmentPanel.close() }
             else {
                 adjustmentPanel.onClose = { session.cancelHueSaturation() }
-                adjustmentPanel.show(title: String(localized: "Hue/Saturation"), content: HueSaturationSheet(session: session), column: .contents)
+                adjustmentPanel.show(title: String(localized: "Hue/Saturation"), content: HueSaturationSheet(session: session), column: true)
             }
         }
         .onChange(of: session.effectsEditing) { _, selection in
             if let selection {
                 effectsPanel.onClose = { session.finishEffectsEditing(commit: false) }
-                effectsPanel.show(title: selection.kind.rawValue.localized, content: EffectsSheet(session: session, kind: selection.kind), column: .contents)
+                effectsPanel.show(title: selection.kind.rawValue.localized, content: EffectsSheet(session: session, kind: selection.kind), column: true)
             } else { effectsPanel.close() }
         }
         .background { EffectsEditingWatcher(session: session); AdjustmentOpener(session: session) }
@@ -246,7 +245,7 @@ struct ContentView: View {
             if let operation {
                 selectionAmountPanel.onClose = { session.selectionAmountOperation = nil }
                 selectionAmountPanel.show(title: (operation.rawValue + " Selection").localized,
-                    content: SelectionAmountSheet(session: session, operation: operation), column: .contents)
+                    content: SelectionAmountSheet(session: session, operation: operation), column: true)
             } else { selectionAmountPanel.close() }
         }
         // Last Filter applies without the panel.
@@ -256,7 +255,7 @@ struct ContentView: View {
                 filterPanel.onClose = { session.cancelFilter() }
                 let isCameraRaw = session.filterEdit?.kind == .cameraRaw
                 filterPanel.show(title: session.filterEdit?.kind.rawValue.localized ?? String(localized: "Filter"), content: FilterSheet(session: session),
-                                 placement: isCameraRaw ? .dockedToMainWindowRight : .automatic, column: isCameraRaw ? .all : .contents)
+                                 placement: isCameraRaw ? .dockedToMainWindowRight : .automatic, column: !isCameraRaw)
             }
         }
         .onChange(of: session.hasDocument) { _, open in
@@ -650,15 +649,19 @@ extension View {
     var value: () -> Double = { 0 }
     var change: (Double) -> Void = { _ in }
     private var monitor: Any?
+    /// The field's: one in another window keeps its focus there, and its keys are its own.
+    private weak var window: NSWindow?
 
     /// Takes Up and Down while the field holds focus: one step, or ten with Shift.
     func listen(step: Double) {
         guard monitor == nil else { return }
+        window = NSApp.keyWindow
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             // Only while a field really is being edited: a field left behind (its tool bar swapped out, say) must not
             // keep taking Up and Down from the canvas, where they nudge the layer.
             // Nor from a slider used since.
             guard let self, self.editing, event.keyCode == 126 || event.keyCode == 125, SliderArrows.current == nil,
+                  self.window == nil || event.window === self.window,
                   NSApp.keyWindow?.firstResponder is NSTextView else { return event }
             let amount = step * (event.modifierFlags.contains(.shift) ? 10 : 1)
             self.change(self.value() + (event.keyCode == 126 ? amount : -amount))

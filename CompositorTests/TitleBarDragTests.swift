@@ -38,6 +38,23 @@ struct TitleBarDragTests {
         #expect(window.dragCount == 1)
     }
 
+    /// What the two buttons over the column leave drags the window too.
+    @Test func theSpaceOverTheColumnDragsTheWindow() async throws {
+        let workspace = ProjectWorkspace()
+        let hosting = NSHostingView(rootView: StudioColumnBar(session: workspace.current.session, workspace: workspace).roundedControls())
+        hosting.sizingOptions = []
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 480, height: 34), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.contentView = nil }
+        for width in [480, 350, 340] {
+            window.setContentSize(NSSize(width: width, height: 34))
+            for _ in 0..<10 { window.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+            let dragArea = try #require(find(TitleBarDragView.self, in: hosting))
+            #expect(dragArea.convert(dragArea.bounds, to: hosting).width > CGFloat(width) - 260, "\(width)")
+        }
+    }
+
     /// However many tabs there are, the button for another is after them and in sight.
     @Test func theButtonForAnotherTabStaysInSight() async throws {
         let workspace = ProjectWorkspace()

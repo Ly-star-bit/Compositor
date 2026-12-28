@@ -3,18 +3,16 @@ import SwiftUI
 import Testing
 @testable import Compositor
 
-/// The Portrait Retouch panel laid out in the window's right column. Nothing is put on the screen.
+/// The Portrait Retouch panel laid out as its window has it. Nothing is put on the screen.
 @MainActor struct PortraitPanelTests {
     private func scrolls(in view: NSView) -> [NSScrollView] {
         (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
     }
 
-    /// The panel as the column has it, in a window never shown.
-    private func window(_ workspace: ProjectWorkspace, page: PortraitPanelPage = .auto, height: CGFloat = 700) -> (NSWindow, NSView) {
-        let host = NSHostingView(rootView: PortraitRetouchPanel(workspace: workspace, page: page).environment(\.isInColumn, true)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
-        host.sizingOptions = []
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: StudioColumn.width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+    /// The panel at its own size, in a window never shown.
+    private func window(_ workspace: ProjectWorkspace, page: PortraitPanelPage = .auto) -> (NSWindow, NSView) {
+        let host = NSHostingView(rootView: PortraitRetouchPanel(workspace: workspace, page: page).roundedControls().toggleStyle(.studio))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         return (window, host)
@@ -28,22 +26,50 @@ import Testing
         }
     }
 
-    /// However little height the column has left, every page lies between the tabs and the panel's foot, and scrolls there:
-    /// one that is taller would push the tabs out of sight.
-    @Test(arguments: [900, 420, 230] as [CGFloat]) func everyPageStaysUnderTheTabs(_ height: CGFloat) async throws {
+    /// The window is sized once, as it opens: every page is as tall as the first, lies between the tabs and the panel's foot, and
+    /// scrolls there.
+    @Test func everyPageStaysUnderTheTabs() async throws {
         let workspace = ProjectWorkspace()
         workspace.current.session.createDocument(width: 60, height: 40)
         for page in PortraitPanelPage.allCases {
-            let (window, host) = window(workspace, page: page, height: height)
+            let (window, host) = window(workspace, page: page)
+            #expect(host.fittingSize.width == 400 && host.fittingSize.height < 700, "\(page.rawValue): \(host.fittingSize), on a laptop's screen")
             try await until(window) { !scrolls(in: host).isEmpty }
             let frames = scrolls(in: host).map { $0.convert($0.bounds, to: host) }
             // The page on show alone: its own, and what scrolls in it.
             #expect(!frames.isEmpty && frames.count <= 2, "\(page.rawValue)")
             for frame in frames {
-                #expect(frame.minY >= columnMargin + 24 && frame.maxY <= height && frame.height > 0, "\(page.rawValue): \(frame) in \(height)")
+                #expect(frame.minY >= 20 + 28 && frame.maxY <= 20 + 28 + 12 + PortraitRetouchPanel.pageHeight && frame.height > 0, "\(page.rawValue): \(frame)")
             }
             window.contentView = nil
         }
+    }
+
+    /// Nothing on a page is wider than its cards: it would be cut off at the window's edge. Measured without the window's own width,
+    /// which the panel has whatever is in it: what the column's narrower margins, and cards without any, leave.
+    @Test func everyPageFitsThePanel() {
+        let workspace = ProjectWorkspace(), room: CGFloat = 400 - 2 * 20 - 2 * 12 + 2 * columnMargin
+        workspace.current.session.createDocument(width: 60, height: 40)
+        for page in PortraitPanelPage.allCases {
+            let panel = PortraitRetouchPanel(workspace: workspace, page: page).environment(\.isInColumn, true).roundedControls().toggleStyle(.studio)
+            #expect(NSHostingController(rootView: panel).sizeThatFits(in: NSSize(width: room, height: 4000)).width <= room, "\(page.rawValue)")
+        }
+    }
+
+    /// The backslash the button shows works with the keyboard in the panel's window, but not while a number is being typed.
+    @Test func theBackslashComparesFromThePanel() throws {
+        let session = EditorSession()
+        session.createDocument(width: 60, height: 40)
+        session.addBlankLayer()
+        session.addAdjustment(.curves, opensEditor: false)
+        #expect(session.canCompare)
+        func key(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                          characters: "\\", charactersIgnoringModifiers: "\\", isARepeat: false, keyCode: 42))
+        }
+        #expect(try !session.holdsCompare(key(.keyDown), typing: true) && !session.holdsCompare(key(.keyDown, .command)) && !session.holdsCompare(key(.keyUp)))
+        #expect(try session.holdsCompare(key(.keyDown)) && session.isComparing)
+        #expect(try session.holdsCompare(key(.keyUp), typing: true) && !session.isComparing)
     }
 
     @MainActor @Observable final class Pages {

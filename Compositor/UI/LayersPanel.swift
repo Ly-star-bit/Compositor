@@ -7,14 +7,12 @@ struct LayersPanel: View {
     /// The least is what the footer takes: its icons can't shrink, and a footer wider than the panel pushed everything in
     /// it out past both edges.
     static let widths: ClosedRange<Double> = 261...372
-    /// Folds the panel to one line, where it lies under another.
-    var fold: (() -> Void)? = nil
     /// Between the blend and opacity controls and the first layer.
     private static let listGap: CGFloat = 6
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            LayersHeader(session: session, fold: fold)
+            LayersHeader(session: session)
             LayerAppearanceControls(session: session, layerID: session.activeLayerID)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.layerControlsFrame = $0 }
                 // A layer drag that left the list and comes back over the controls is the list's again.

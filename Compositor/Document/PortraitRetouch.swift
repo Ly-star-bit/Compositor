@@ -520,6 +520,19 @@ extension EditorSession {
         document?.compareHidden = []
     }
 
+    /// The backslash as a panel hears it: held down it compares, as over the canvas, and let go it's back. Whether it was that.
+    func holdsCompare(_ event: NSEvent, typing: Bool = false) -> Bool {
+        guard event.keyCode == CameraRawCompare.keyCode else { return false }
+        if event.type == .keyUp {
+            guard isComparing else { return false }
+            endCompare()
+            return true
+        }
+        guard event.type == .keyDown, !typing, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty, canCompare || isComparing else { return false }
+        if !event.isARepeat { beginCompare() }
+        return true
+    }
+
     /// The layer a portrait retouch works from: the active layer when it holds pixels; with one of a retouch's own layers
     /// active, the photo that retouch lies on; otherwise the lowest layer that holds a picture, not the plain color put under it.
     var retouchPhotoLayer: ImageLayer? {

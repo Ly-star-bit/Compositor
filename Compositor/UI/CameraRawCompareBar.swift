@@ -5,7 +5,6 @@ import SwiftUI
 /// All of it is the canvas's (`CameraRawCompare`): nothing here changes the settings or what OK makes.
 struct CameraRawCompareBar: View {
     @Bindable var session: EditorSession
-    var isCompact = false
     @State private var keyMonitor: Any?
     @State private var panel = PanelWindow()
 
@@ -39,7 +38,7 @@ struct CameraRawCompareBar: View {
     private var holdButton: some View {
         let held = edit?.compare.showsBefore == true
         return HStack(spacing: 6) {
-            HoldToCompareLabel(held: held, isCompact: isCompact)
+            HoldToCompareLabel(held: held)
         }
             .holdButton(held: held, height: 26)
             .gesture(DragGesture(minimumDistance: 0)
@@ -63,18 +62,18 @@ struct CameraRawCompareBar: View {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
     }
+}
 
-    /// The window the panel is in, held weakly for the key monitor.
-    private final class PanelWindow { weak var window: NSWindow? }
+/// The window a panel is in, held weakly for its key monitor.
+final class PanelWindow { weak var window: NSWindow? }
 
-    private struct PanelWindowReader: NSViewRepresentable {
-        let panel: PanelWindow
-        final class Reader: NSView {
-            var panel: PanelWindow?
-            override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); panel?.window = window }
-            override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        }
-        func makeNSView(context: Context) -> Reader { let view = Reader(); view.panel = panel; return view }
-        func updateNSView(_ view: Reader, context: Context) { panel.window = view.window }
+struct PanelWindowReader: NSViewRepresentable {
+    let panel: PanelWindow
+    final class Reader: NSView {
+        var panel: PanelWindow?
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); panel?.window = window }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
+    func makeNSView(context: Context) -> Reader { let view = Reader(); view.panel = panel; return view }
+    func updateNSView(_ view: Reader, context: Context) { panel.window = view.window }
 }

@@ -11,10 +11,10 @@ struct PanelEditPanels: ViewModifier {
             guard !closed, let edit = session.panelEdit else { panel.close(); return }
             panel.onClose = { session.cancelPanelEdit() }
             switch edit {
-            case .matchColor(let edit): panel.show(title: String(localized: "Match Color"), content: MatchColorSheet(session: session, edit: edit), column: .contents)
-            case .refineEdge(let edit): panel.show(title: String(localized: "Select and Mask"), content: RefineEdgeSheet(session: session, edit: edit), column: .contents)
-            case .strayHairs(let edit): panel.show(title: String(localized: "Remove Stray Hairs"), content: StrayHairsSheet(session: session, edit: edit), column: .contents)
-            case .frequency(let model): panel.show(title: String(localized: "Frequency Separation"), content: FrequencyPreviewSheet(session: session, model: model), column: .contents)
+            case .matchColor(let edit): panel.show(title: String(localized: "Match Color"), content: MatchColorSheet(session: session, edit: edit), column: true)
+            case .refineEdge(let edit): panel.show(title: String(localized: "Select and Mask"), content: RefineEdgeSheet(session: session, edit: edit), column: true)
+            case .strayHairs(let edit): panel.show(title: String(localized: "Remove Stray Hairs"), content: StrayHairsSheet(session: session, edit: edit), column: true)
+            case .frequency(let model): panel.show(title: String(localized: "Frequency Separation"), content: FrequencyPreviewSheet(session: session, model: model), column: true)
             }
         }
     }

@@ -247,8 +247,7 @@ struct FilterSheet: View {
             if showsPreview, session.selection != nil {
                 Text(isCameraRaw ? "Changes the selected pixels" : "Limited to the selection").noteStyle()
             }
-            // Camera Raw's foot has a button more: where the column is too narrow for their full width, all are a little narrower.
-            if isCameraRaw { ViewThatFits(in: .horizontal) { foot(isTight: false); foot(isTight: true) } } else { foot(isTight: false).rowGap() }
+            if isCameraRaw { foot } else { foot.rowGap() }
         }
         // The scope's name lies as far under the edge as the rows do from the sides; its row is taller than it is.
         .padding(.top, isCameraRaw ? -8 : 0)
@@ -273,10 +272,10 @@ struct FilterSheet: View {
 
     // MARK: The foot
 
-    private func foot(isTight: Bool) -> some View {
+    private var foot: some View {
         PanelFooter {
             if isCameraRaw {
-                // Nor is there room beside the buttons for what it is busy with: that takes Preview's place.
+                // Its foot has a button more, and no room beside them for what it is busy with: that takes Preview's place.
                 if showsPreview { previewToggle.opacity(status == nil ? 1 : 0).overlay(alignment: .leading) { progress } } else { progress }
             } else if showsPreview { previewToggle }
             if let about { StudioInfo(about) }
@@ -286,9 +285,9 @@ struct FilterSheet: View {
                 Text(status).font(PanelText.note).foregroundStyle(CompositorAppearance.secondaryText)
                     .lineLimit(1).minimumScaleFactor(0.8).help(status)
             }
-            cancelButton(isTight: isTight)
-            if isCameraRaw, showsPreview { CameraRawAsLayerButton(session: session, isTight: isTight).fixedSize() }
-            Button { Task { await session.commitFilter() } } label: { Text("OK").footerTitle().padding(.horizontal, isTight ? -3 : 0) }
+            cancelButton
+            if isCameraRaw, showsPreview { CameraRawAsLayerButton(session: session).fixedSize() }
+            Button { Task { await session.commitFilter() } } label: { Text("OK").footerTitle() }
                 .configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
                 .disabled(edit?.kind.isAutomatic == true && (edit?.preparing == true || edit?.previewError != nil) || volumetricWaiting)
                 .help(isCameraRaw && showsPreview ? "Changes the layer’s pixels" : "")
@@ -309,8 +308,8 @@ struct FilterSheet: View {
             .fixedSize()
     }
 
-    private func cancelButton(isTight: Bool) -> some View {
-        Button { session.cancelFilter() } label: { Text("Cancel").footerTitle().padding(.horizontal, isTight ? -3 : 0) }
+    private var cancelButton: some View {
+        Button { session.cancelFilter() } label: { Text("Cancel").footerTitle() }
             .configuredNativeShortcut(.escape).fixedSize()
     }
 

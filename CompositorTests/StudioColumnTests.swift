@@ -3,21 +3,27 @@ import SwiftUI
 import Testing
 @testable import Compositor
 
-/// The window's right column: its pages, the dialogs in it, and who the keyboard is for. Nothing is put on the screen.
+/// The window's right column: the dialogs in it, who the keyboard is for, and the two panels that are windows of their own beside
+/// it. Nothing is put on the screen.
 @MainActor @Suite(.serialized) struct StudioColumnTests {
+    /// Said to be on the screen when a test asks for it, and counts how often it is given the keyboard.
+    @MainActor private final class EditorWindow: NSWindow {
+        var isSaidToBeVisible = false, keyed = 0
+        override var isVisible: Bool { isSaidToBeVisible || super.isVisible }
+        override func makeKey() { keyed += 1 }
+    }
+
     /// The editor in a window, as the app has it.
     @MainActor private final class Editor {
         let delegate = CompositorApplicationDelegate()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         var workspace: ProjectWorkspace { delegate.workspace }
         var session: EditorSession { workspace.current.session }
         var column: StudioColumn { .shared }
 
-        init(foldsLayers: Bool = false) async throws {
+        init() async throws {
             window.isReleasedWhenClosed = false
-            let defaults = HeldDefaults()
-            defaults.set(foldsLayers, forKey: "studio.foldsLayersUnderPortrait")
-            let host = NSHostingView(rootView: ProjectWorkspaceView(applicationDelegate: delegate).roundedControls().defaultAppStorage(foldsLayers ? defaults : .standard))
+            let host = NSHostingView(rootView: ProjectWorkspaceView(applicationDelegate: delegate).roundedControls())
             host.sizingOptions = []
             window.contentView = host
             session.createDocument(width: 60, height: 40)
@@ -64,7 +70,7 @@ import Testing
         }
 
         func close() async throws {
-            StudioColumn.shared.showLayers()
+            RetouchPanels.closePortrait()
             window.contentView = nil
             for _ in 0..<5 { try await Task.sleep(for: .milliseconds(10)) }
         }
@@ -72,20 +78,14 @@ import Testing
 
     @Test func theHeightIsSharedOut() {
         typealias Column = StudioColumn
-        #expect(Column.heights(in: 800, fit: nil) == (0, 800))
-        // Camera Raw takes all but the line the layers fold to; unfolded, they have a list's height.
-        #expect(Column.heights(in: 800, fit: .all, folded: true) == (800 - Studio.gap - Column.foldedHeight, Column.foldedHeight))
-        #expect(Column.heights(in: 800, fit: .all, folded: false).layers == Column.layersHeight)
         // A dialog is as tall as its contents, and the layers have the rest, unless that is too little for a list.
-        #expect(Column.heights(in: 800, fit: .contents, contents: 300) == (300, 800 - Studio.gap - 300))
-        #expect(Column.heights(in: 800, fit: .contents, contents: 700) == (800 - Studio.gap - Column.foldedHeight, Column.foldedHeight))
+        #expect(Column.heights(in: 800, contents: 300) == (300, 800 - Studio.gap - 300))
+        #expect(Column.heights(in: 800, contents: 700) == (800 - Studio.gap - Column.foldedHeight, Column.foldedHeight))
         for total in stride(from: 0, through: 1400, by: 35) as StrideThrough<CGFloat> {
-            for (fit, contents) in [(Column.Fit.all, nil), (.contents, nil), (.contents, 180), (.contents, 2000)] as [(Column.Fit, CGFloat?)] {
-                for folded in [true, false] {
-                    let heights = Column.heights(in: total, fit: fit, contents: contents, folded: folded)
-                    #expect(heights.panel >= 0 && heights.layers >= 0)
-                    #expect(heights.panel + heights.layers <= max(total, Column.foldedHeight + Studio.gap), "\(total) \(fit) \(folded)")
-                }
+            for contents in [nil, 180, 2000] as [CGFloat?] {
+                let heights = Column.heights(in: total, contents: contents)
+                #expect(heights.panel >= 0 && heights.layers >= 0)
+                #expect(heights.panel + heights.layers <= max(total, Column.foldedHeight + Studio.gap), "\(total)")
             }
         }
     }
@@ -167,6 +167,20 @@ import Testing
         try await editor.close()
     }
 
+    /// Asked for from the portrait panel's window, a dialog has the keyboard from there, and gets it back after a click meant for it.
+    @Test func aDialogTakesTheKeyboardFromAnotherWindow() async throws {
+        let editor = try await Editor(), session = editor.session
+        editor.window.isSaidToBeVisible = true
+        session.beginFilter(.gaussianBlur)
+        try await editor.until { editor.column.edit?.holder?.hasKeyboard == true }
+        #expect(editor.window.keyed == 1)
+        FloatingPanelController.refocus(NSUserInterfaceItemIdentifier("filterPanel"))
+        #expect(editor.window.keyed == 2)
+        session.cancelFilter()
+        editor.window.isSaidToBeVisible = false
+        try await editor.close()
+    }
+
     /// Tab goes round in the dialog, forward and back, and not on to the layers and the options bar.
     @Test func tabStaysInTheDialog() async throws {
         let editor = try await Editor(), session = editor.session
@@ -186,16 +200,14 @@ import Testing
         try await editor.close()
     }
 
-    /// The field that had the keyboard went with its page: the tools' keys work again without a click on the canvas.
+    /// The field that had the keyboard went with its dialog: the tools' keys work again without a click on the canvas.
     @Test func theCanvasHasTheKeyboardWhenNothingElseHas() async throws {
         let editor = try await Editor(), column = editor.column
-        RetouchPanels.showPortrait(editor.workspace)
-        try await editor.until { column.portrait?.holder != nil }
-        try await editor.rest()
-        let field = try #require(column.portrait.flatMap { Editor.field(in: $0.view) })
-        #expect(editor.window.makeFirstResponder(field) && column.portrait?.holder?.hasKeyboard == true)
-        column.showLayers()
+        editor.session.beginFilter(.gaussianBlur)
+        try await editor.until { column.edit?.holder?.hasKeyboard == true }
+        column.closeEdit()
         try await editor.until { editor.window.firstResponder === editor.canvas }
+        editor.session.cancelFilter()
         try await editor.close()
     }
 
@@ -216,21 +228,6 @@ import Testing
             #expect(session.transformEdit == nil && session.effectsEditing != nil && editor.column.edit != nil)
         }
         session.finishEffectsEditing(commit: false)
-        try await editor.close()
-    }
-
-    /// A layer's name is typed in the list: folded away under the portrait panel, it opens for it and folds again.
-    @Test func theLayersUnfoldForAName() async throws {
-        let editor = try await Editor(foldsLayers: true), session = editor.session
-        RetouchPanels.showPortrait(editor.workspace)
-        try await editor.until { editor.column.portrait?.holder != nil }
-        try await editor.rest()
-        func list(_ view: NSView) -> NSTableView? { view as? NSTableView ?? view.subviews.lazy.compactMap(list).first }
-        #expect(editor.window.contentView.flatMap(list) == nil, "one line")
-        session.renamingLayerID = session.activeLayerID
-        try await editor.until { editor.window.firstResponder is NSText }
-        #expect(editor.window.contentView.flatMap(list) != nil)
-        session.renamingLayerID = nil
         try await editor.close()
     }
 
@@ -298,54 +295,62 @@ import Testing
         #expect(StudioColumn.width(480, in: 600) == 340)
     }
 
-    @Test func theColumnsPagesKeepTheirPanels() async throws {
-        let editor = try await Editor(), column = editor.column
-        RetouchPanels.showPortrait(editor.workspace)
-        try await editor.until { column.portrait?.holder != nil }
-        let view = try #require(column.portrait?.view)
-        // A dialog over it, then back; the layers, then back; another project in front: the very same panel each time.
-        editor.session.beginFilter(.gaussianBlur)
-        try await editor.until { column.edit?.holder != nil }
-        #expect(column.shown?.id == column.edit?.id && view.window == nil)
-        #expect(!RetouchPanels.isPortraitInWindow)
-        RetouchPanels.showPortrait(editor.workspace)
-        #expect(column.edit != nil && !RetouchPanels.isPortraitInWindow, "nothing leaves a dialog but its OK or Cancel")
-        editor.session.cancelFilter()
-        try await editor.until { column.edit == nil && view.window === editor.window }
-        column.showLayers()
-        try await editor.until { view.window == nil }
-        RetouchPanels.showPortrait(editor.workspace)
-        try await editor.until { view.window === editor.window }
-        editor.workspace.newCanvas()
+    private func window(named name: String) -> NSPanel? { NSApp.windows.first { $0.identifier?.rawValue == name && $0.contentView is NSHostingView<AnyView> } as? NSPanel }
+
+    /// Camera Raw is a window of its own, over the window's right edge: the column keeps the layers, and the canvas its width.
+    @Test func cameraRawIsAWindowOfItsOwn() async throws {
+        let editor = try await Editor(), session = editor.session, width = editor.canvas?.frame.width
+        session.beginFilter(.cameraRaw)
+        try await editor.until { self.window(named: "filterPanel") != nil }
         try await editor.rest()
-        try await editor.until { view.window === editor.window && column.portrait?.holder?.window === editor.window }
-        #expect(column.portrait?.view === view && column.shown?.id == column.portrait?.id)
+        let panel = try #require(window(named: "filterPanel"))
+        #expect(editor.column.edit == nil && editor.canvas?.frame.width == width)
+        #expect(panel.title == FilterKind.cameraRaw.rawValue.localized && panel.isMovable)
+        // Its own keys: Escape is Cancel there.
+        panel.layoutIfNeeded()
+        // Off the screen, as without a GUI, it isn't closed, and keeps its contents.
+        let isUp = panel.isVisible
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                                                   context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        #expect(!editor.column.sendsPast(escape) && panel.performKeyEquivalent(with: escape))
+        try await editor.until { session.filterEdit == nil && (!isUp || self.window(named: "filterPanel") == nil) }
+        // The dialogs after it are in the column as ever, though they share its controller.
+        session.beginFilter(.gaussianBlur)
+        try await editor.until { editor.column.edit?.holder != nil }
+        session.cancelFilter()
+        try await editor.until { editor.column.edit == nil }
+        // And from a Camera Raw layer.
+        session.addAdjustment(.cameraRaw)
+        try await editor.until { session.filterEdit != nil }
+        try await editor.rest()
+        #expect(session.editsCameraRawLayer && editor.column.edit == nil)
+        session.cancelFilter()
         try await editor.close()
     }
 
-    /// Canvas Only is the photo by itself, until the portrait panel is asked for there: then the same panel is beside it, without
-    /// the layers, and goes again when it's asked for once more.
-    @Test func canvasOnlyShowsThePortraitPanelWhenAsked() async throws {
+    /// The portrait panel is a window too, which comes back as it was left, whatever is in the column.
+    @Test func thePortraitPanelIsAWindowThatKeepsWhatIsInIt() async throws {
         let editor = try await Editor(), column = editor.column
         RetouchPanels.showPortrait(editor.workspace)
-        try await editor.until { column.portrait?.holder != nil }
-        let view = try #require(column.portrait?.view)
+        let panel = try #require(window(named: "PortraitRetouch")), view = try #require(panel.contentView)
+        #expect(RetouchPanels.isPortraitShown && column.edit == nil && RetouchPanels.contains(panel))
+        editor.session.beginFilter(.gaussianBlur)
+        try await editor.until { column.edit?.holder != nil }
+        #expect(RetouchPanels.isPortraitShown)
+        editor.session.cancelFilter()
+        try await editor.until { column.edit == nil }
+        // Closed by its own button, by ⌘W, or by the button over the column.
+        panel.close()
+        #expect(!RetouchPanels.isPortraitShown)
+        RetouchPanels.showPortrait(editor.workspace)
+        #expect(RetouchPanels.isPortraitShown && panel.contentView === view)
+        RetouchPanels.closePortrait()
+        #expect(!RetouchPanels.isPortraitShown)
+        // In Canvas Only the photo keeps the whole window.
         editor.session.canvasOnly = true
-        try await editor.until { view.window == nil && editor.canvas?.frame.width == editor.window.contentView?.frame.width }
         RetouchPanels.showPortrait(editor.workspace)
-        try await editor.until { view.window === editor.window }
-        RetouchPanels.showPortrait(editor.workspace)
-        try await editor.until { view.window == nil }
-        RetouchPanels.showPortrait(editor.workspace)
-        try await editor.until { view.window === editor.window }
-        #expect(column.portrait?.view === view && !RetouchPanels.isPortraitInWindow)
-        func list(_ view: NSView) -> NSTableView? { view as? NSTableView ?? view.subviews.lazy.compactMap(list).first }
-        #expect(editor.window.contentView.flatMap(list) == nil)
-        editor.session.canvasOnly = false
-        try await editor.until { editor.window.contentView.flatMap(list) != nil }
-        #expect(column.portrait?.holder?.window === editor.window)
-        editor.session.canvasOnly = true
-        try await editor.until { view.window == nil }
+        try await editor.until { editor.canvas?.frame.width == editor.window.contentView?.frame.width }
+        #expect(RetouchPanels.isPortraitShown && panel.contentView === view)
         editor.session.canvasOnly = false
         try await editor.close()
     }
@@ -367,8 +372,8 @@ import Testing
         try await editor.close()
     }
 
-    /// The Camera Raw page opens on the layer's picture, its mask selected or not, and says so when the layer is hidden.
-    @Test func theCameraRawPageMeansThePicture() throws {
+    /// The Camera Raw button opens on the layer's picture, its mask selected or not, and says so when the layer is hidden.
+    @Test func theCameraRawButtonMeansThePicture() throws {
         let session = try photo()
         session.addMask()
         #expect(session.isMaskSelected)
@@ -416,7 +421,7 @@ import Testing
 
     @Test func everyFilterFitsTheColumn() async throws {
         let editor = try await Editor(), session = editor.session
-        for kind in FilterKind.allCases where !kind.isAutomatic {
+        for kind in FilterKind.allCases where !kind.isAutomatic && kind != .cameraRaw {
             session.beginFilter(kind)
             guard session.filterEdit != nil else { continue }
             #expect(width(FilterSheet(session: session)) <= StudioColumn.widths.lowerBound, "\(kind.rawValue)")
@@ -437,9 +442,6 @@ import Testing
             session.addEffect(kind)
             #expect(width(EffectsSheet(session: session, kind: kind)) <= narrowest, "\(kind.rawValue)")
             session.finishEffectsEditing(commit: false)
-        }
-        for page in PortraitPanelPage.allCases {
-            #expect(width(PortraitRetouchPanel(workspace: editor.workspace, page: page)) <= narrowest, "Portrait, \(page.rawValue)")
         }
         #expect(width(ColorRangeSheet(session: session)) <= narrowest && width(SelectionAmountSheet(session: session, operation: .feather)) <= narrowest)
         try await editor.close()
