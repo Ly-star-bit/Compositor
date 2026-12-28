@@ -23,6 +23,7 @@ struct ColorRangeSheet: View {
                 Text("Fuzziness").panelRowName(quiet: fuzziness.wrappedValue == 0)
                     .scrubbable(sensitivity: 1, value: fuzziness, range: ColorRangeEdit.fuzzinessRange)
                 AppSlider(value: fuzziness, in: ColorRangeEdit.fuzzinessRange, origin: 0)
+                    .accessibilityLabel("Fuzziness")
                 TextField("Fuzziness", value: fuzziness, format: .number.precision(.fractionLength(0)))
                     .sliderField(quiet: fuzziness.wrappedValue == 0)
                     .arrowSteps(value: { fuzziness.wrappedValue }, change: {

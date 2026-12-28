@@ -128,7 +128,7 @@ enum ShortcutMenu: String, CaseIterable {
             command("Background Blur"),
             command("Remove Stray Hairs"),
         ]
-        case .liquify: return LiquifyMode.allCases.map { command($0.shortcutTitle, shown: $0.rawValue) } + [
+        case .liquify: return [command("Liquify Window", shown: "Liquify")] + LiquifyMode.allCases.map { command($0.shortcutTitle, shown: $0.rawValue) } + [
             command("Liquify Restore All", shown: "Restore All"),
             command("Liquify Thaw All", shown: "Thaw All"),
             command("Liquify Show Mesh", shown: "Show Mesh"),

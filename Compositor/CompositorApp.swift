@@ -10,13 +10,17 @@ struct CompositorApp: App {
     @AppStorage(HistoryPanels.visibleKey) private var showsHistory = false
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
-        Button(kind.title + "…") { session.beginFilter(kind) }
+        Button(kind.title + "…") { LiquifyWorkspace.openFilter(kind, on: session) }
             .assignableShortcut(kind.rawValue)
             .disabled(!session.canBeginFilter(kind))
     }
-    /// Filter › Liquify: the Liquify tool in each of its modes, and the commands that act on what it has done.
+    /// Filter › Liquify: the Liquify window, the Liquify tool in each of its modes, and the commands that act on what
+    /// it has done.
     private var liquifyMenu: some View {
         Menu("Liquify") {
+            Button(AdjustmentKind.liquify.title + "…") { LiquifyWorkspace.openForActive(on: session) }
+                .assignableShortcut("Liquify Window").disabled(session.activeLayer?.isGroup == true)
+            Divider()
             ForEach(LiquifyMode.allCases, id: \.self) { mode in
                 Button(mode.title) { session.selectLiquify(mode) }.assignableShortcut(mode.shortcutTitle)
             }
@@ -47,6 +51,8 @@ struct CompositorApp: App {
             .windowToolbarStyle(.unifiedCompact(showsTitle: false))
             .commands {
                 CommandGroup(replacing: .undoRedo) {
+                    // The Liquify window undoes its own strokes and settings.
+                    let session = LiquifyWorkspace.session(over: self.session)
                     // Dialog text fields keep native text undo; document history
                     // is unavailable while an import or modal edit is active.
                     if session.textDraft != nil || session.levels != nil || session.isProjectBusy || session.showsNewDocument || session.showsImporter || session.renamingLayerID != nil {
@@ -505,18 +511,23 @@ struct CompositorApp: App {
                         if !filterLayers.isEmpty {
                             Divider()
                             ForEach(filterLayers, id: \.self) { kind in
-                                Button(kind.title + "…") { session.addAdjustment(kind) }
+                                Button(kind == .cameraRaw ? String(localized: "Camera Raw Adjustment Layer…") : kind.title + "…") {
+                                    session.addAdjustment(kind)
+                                }
                                     .assignableShortcut(kind.shortcutTitle)
                             }
                         }
                         Divider()
-                        Button(AdjustmentKind.liquify.title) { session.addAdjustment(.liquify) }
+                        Button(AdjustmentKind.liquify.title + "…") { LiquifyWorkspace.openNew(on: session) }
                             .assignableShortcut(AdjustmentKind.liquify.shortcutTitle)
                     }.disabled(!session.canEditLayers || !session.hasDocument)
                     Button("Edit Adjustment…") {
-                        session.adjustmentEditingID = session.activeLayerID
-                    }.assignableShortcut("Edit Adjustment").disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil
-                        || session.activeLayer?.adjustment?.kind == .liquify && session.activeLayer?.adjustment?.opensEditor != true)
+                        if session.activeLayer?.adjustment?.kind == .liquify, let id = session.activeLayerID {
+                            LiquifyWorkspace.open(editing: id, on: session)
+                        } else {
+                            session.adjustmentEditingID = session.activeLayerID
+                        }
+                    }.assignableShortcut("Edit Adjustment").disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
                     Divider()
                     Button(session.canTransformSelection ? "Free Transform Selection" : "Free Transform") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)
@@ -609,9 +620,9 @@ struct CompositorApp: App {
                     Button("AI Panel…") { RetouchPanels.showAI(applicationDelegate.workspace) }
                         .assignableShortcut("AI Panel")
                     Divider()
-                    Button("Frequency Separation") { buildRetouch { $0.frequencySeparation = true } }
+                    Button("Frequency Separation…") { session.beginFrequencyPreview() }
                         .assignableShortcut("Frequency Separation")
-                        .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
+                        .disabled(!session.canPreviewFrequencies)
                     Button("Skin Smoothing") { buildRetouch { $0.skinSmoothing = true } }
                         .assignableShortcut("Skin Smoothing")
                         .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)

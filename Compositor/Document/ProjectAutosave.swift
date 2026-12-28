@@ -111,7 +111,8 @@ final class ProjectAutosave {
     private func canCopy(_ tab: ProjectTab) -> Bool {
         guard let workspace else { return false }
         return !pointerIsDown() && !workspace.isManaging && !tab.controller.isWriting
-            && [tab.session, workspace.current.session].allSatisfy { $0.isBetweenEdits || $0.restsInCameraRawPanel }
+            // The Liquify window works on a picture of its own: the document is at rest under it.
+            && [tab.session, workspace.current.session].allSatisfy { $0.isBetweenEdits || $0.restsInCameraRawPanel || $0.isLiquifyWorkspaceOpen }
     }
 
     private func write(_ tab: ProjectTab) async {
@@ -237,13 +238,19 @@ final class ProjectAutosave {
             // Should that fail, the copy stays where it is and is offered again next time.
             if (try? await store.adopt(copy, as: tab.id)) != nil { copied[tab.id] = Held(tab.session) }
             return nil
-        } catch { return error.localizedDescription }
+        } catch {
+            // Those before it may still open, and another version of the app may open it: each has a row from now on.
+            var alone = copy
+            alone.earlier = []
+            recovered = recovered.flatMap { $0.id == copy.id ? [alone] + ($0.next.map { [$0] } ?? []) : [$0] }
+            return error.localizedDescription
+        }
     }
 
     func delete(_ copy: RecoveredCopy) async -> String? {
         do {
             try await store.delete(copy)
-            recovered = recovered.filter { $0.id != copy.id }
+            recovered = recovered.flatMap { $0.id == copy.id ? $0.next.map { [$0] } ?? [] : [$0] }
             return nil
         } catch { return error.localizedDescription }
     }

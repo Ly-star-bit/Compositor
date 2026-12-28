@@ -99,7 +99,10 @@ import SwiftUI
     func goesRound(_ event: NSEvent) -> Bool {
         guard let holder = shown?.holder, event.window === holder.window, event.keyCode == 48,
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
-        return holder.goRound(backward: event.modifierFlags.contains(.shift))
+        guard holder.goRound(backward: event.modifierFlags.contains(.shift)) else { return false }
+        // The sliders may not hear of the key: their monitor can come after this one.
+        SliderArrows.current?.giveUp()
+        return true
     }
 
     /// Closes the dialog in the column, if it's this one, and gives the canvas the keyboard it had.

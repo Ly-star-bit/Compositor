@@ -89,13 +89,16 @@ struct LayersFooter: View {
                 .help("New adjustment layer").accessibilityLabel("New adjustment layer")
                 .disabled(!session.layersLookEditable)
             let filters = FilterMenuSettings.shared.visibleAdjustments
-            if !filters.isEmpty {
-                FooterMenu(systemName: "checkerboard.rectangle", items: filters.map { kind in
-                    (kind.rawValue.localized, { @MainActor in session.addAdjustment(kind) })
-                })
-                    .help("New filter layer").accessibilityLabel("New filter layer")
-                    .disabled(!session.layersLookEditable)
+            // Liquify opens its non-destructive window, so it leads the list beside the filter layers it sits with
+            // in the Filter menu.
+            let filterItems: [(title: String, action: @MainActor () -> Void)] = [
+                (AdjustmentKind.liquify.title + "…", { @MainActor in LiquifyWorkspace.openNew(on: session) })
+            ] + filters.map { kind in
+                (kind.rawValue.localized, { @MainActor in session.addAdjustment(kind) })
             }
+            FooterMenu(systemName: "checkerboard.rectangle", items: filterItems)
+                .help("New filter layer").accessibilityLabel("New filter layer")
+                .disabled(!session.layersLookEditable)
             FooterMenu(systemName: "sparkles", items: LayerEffectKind.allCases.map { kind in
                 (kind.title + "…", { session.addEffect(kind) })
             })

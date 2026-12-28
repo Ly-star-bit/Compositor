@@ -25,7 +25,7 @@ extension EditorSession {
         let source = ProjectSnapshot(manifest: manifest, images: snapshot.images, masks: snapshot.masks,
                                      animations: snapshot.animations)
         do {
-            let layer: ImageLayer
+            var layer: ImageLayer
             if original.kind == .cameraRaw, let input = try await cameraRawInput(under: id) {
                 layer = ImageLayer(asset: input.asset, origin: input.frame.origin)
             } else {
@@ -43,7 +43,8 @@ extension EditorSession {
                 if original.liquifySettings == nil { original.liquifySettings = LiquifyLayerSettings(canvas: canvas) }
                 // Opened from the Filter menu, the panel asked for; opened from the layer, what it holds.
                 let warps = original.liquifySettings
-                guard let kind = liquifyKind ?? (warps?.face != nil ? .faceLiquify : warps?.body != nil ? .bodyLiquify : nil),
+                let kind = liquifyKind ?? (warps?.face != nil ? .faceLiquify : warps?.body != nil ? .bodyLiquify : nil)
+                guard let kind,
                       let edit = try liquifyEdit(for: original, of: manifest.layers[index], on: layer, kind: kind, canvas: canvas) else {
                     adjustmentEditingID = nil
                     return

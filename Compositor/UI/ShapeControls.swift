@@ -63,6 +63,7 @@ struct ShapeControls: View {
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         // Its end is where the radius's is.
                         .barSlider(listed: 100)
+                        .accessibilityLabel("Stroke Width")
                     StudioBarField(38, ideal: 48, unit: "px") {
                         TextField("Width", value: strokeWidth, format: .number.precision(.fractionLength(0)))
                             .arrowSteps(value: { session.displayedStrokeWidth },
@@ -83,6 +84,7 @@ struct ShapeControls: View {
                                           set: { lineWidth.wrappedValue = $0.rounded() }), in: 1...50,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         .barSlider()
+                        .accessibilityLabel("Line Width")
                     StudioBarField(38, ideal: 48, unit: "px") {
                         TextField("Width", value: lineWidth, format: .number.precision(.fractionLength(0)))
                             .arrowSteps(value: { session.displayedLineWidth },
@@ -130,6 +132,7 @@ struct ShapeControls: View {
                                           set: { cornerRadius.wrappedValue = $0.rounded() }), in: 0...200,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         .barSlider()
+                        .accessibilityLabel("Corner Radius")
                     StudioBarField(38, ideal: 48, unit: "px") {
                         TextField("Radius", value: cornerRadius, format: .number.precision(.fractionLength(0)))
                             .arrowSteps(value: { session.displayedCornerRadius },

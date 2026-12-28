@@ -117,6 +117,18 @@ import Testing
         try await editor.close()
     }
 
+    /// Frequency Separation's first number has the keyboard as it opens, and Auto is still on.
+    @Test func theKeyboardInTheRadiusLeavesAutoOn() async throws {
+        let editor = try await Editor(), session = editor.session
+        session.beginFrequencyPreview()
+        guard case .frequency(let model) = session.panelEdit else { Issue.record("it didn't open"); return }
+        try await editor.until { editor.column.edit?.holder != nil && !model.isPreparing }
+        try await editor.rest()
+        #expect(editor.window.firstResponder is NSText && !model.isManual && model.radius == model.autoRadius)
+        session.cancelPanelEdit()
+        try await editor.close()
+    }
+
     /// A stroke, an outline or typing somewhere else has its own Escape and Return: neither closes the dialog, with what was set
     /// in it lost.
     @Test func theKeysAreNotTheDialogsWhileSomethingElseHasThem() async throws {
@@ -232,6 +244,7 @@ import Testing
         "Refine Edge": { if $0.canRefineEdge { $0.beginRefineEdge() } },
         "Remove Stray Hairs": { if $0.canRemoveStrayHairs { $0.beginRemoveStrayHairs() } },
         "Match Color": { if $0.canMatchColor { $0.beginMatchColor() } },
+        "Frequency Separation": { $0.beginFrequencyPreview() },
         "Stroke": { $0.addEffect(.stroke) },
         "Curves layer": { if $0.canEditLayers { $0.addAdjustment(.curves) } }
     ]
@@ -259,6 +272,9 @@ import Testing
                 await session.beginAdjustmentEditing(id)
                 #expect(isOpen() == before, "an adjustment layer over \(first)")
             }
+            session.notice = nil
+            LiquifyWorkspace.openNew(on: session)
+            #expect(session.notice != nil && !session.isLiquifyWorkspaceOpen, "Liquify's window over \(first)")
             session.cancelFilter(); session.cancelLevels(); session.cancelHueSaturation(); session.cancelColorRange()
             session.cancelPanelEdit(); session.finishEffectsEditing(commit: false)
         }

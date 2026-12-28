@@ -617,32 +617,121 @@ extension EditorSession {
     /// with the faces and sliders it holds, or what is found there now.
     func liquifyEdit(for original: LayerAdjustment, of record: ProjectLayerRecord, on layer: ImageLayer, kind: FilterKind,
                      canvas: CGSize) throws -> FilterEdit? {
-        guard var liquify = original.liquifySettings, let image = layer.asset?.image else { return nil }
+        var layer = layer
+        guard var liquify = original.liquifySettings, var image = layer.asset?.image else { return nil }
         liquify.placement = liquify.placement(record.transform)
         let toDocument = liquify.placed(over: canvas), toCells = toDocument.inverted()
+        // The picture the panel works on keeps the Liquify brush's moves (and the other kind of warp): faces and bodies
+        // are looked for where hand pushes left them, and the sliders reshape that picture.
+        let sourceImage = image
+        var beneath = liquify
+        if kind == .faceLiquify { beneath.setFace(nil) } else { beneath.setBody(nil) }
+        var baked = false
+        var placed = original
+        placed.liquifySettings = beneath
+        if beneath.drawn != nil, let warped = try? placed.liquify(image, region: nil, document: canvas) {
+            image = warped
+            baked = beneath.brush != nil
+            layer.asset = ImportedImage(image: warped, thumbnail: try PixelAdjust.thumbnail(of: warped), name: "Adjustment input")
+        }
+        // The layer draws the brush over the face or body warp: what the brush moves is looked for on the pushed
+        // picture, and stored one brush move back where the warp applies; the outlines show where it now appears.
+        let brush = baked ? liquify.brush : nil
+        let moves = brush?.values ?? []
+        func move(atCell point: CGPoint) -> (x: CGFloat, y: CGFloat) {
+            guard let brush, moves.count == brush.columns * brush.rows * 2 else { return (0, 0) }
+            var vx: Float = 0, vy: Float = 0
+            moves.withUnsafeBufferPointer { buffer in
+                guard let base = buffer.baseAddress else { return }
+                warp_grid_sample(base, Int32(brush.columns), Int32(brush.rows), Float(point.x), Float(point.y), &vx, &vy)
+            }
+            return (CGFloat(vx), CGFloat(vy))
+        }
+        /// A point seen on the pushed picture, where the warp is stored for it.
+        func storedCell(fromVisual point: CGPoint) -> CGPoint {
+            let cell = point.applying(toCells)
+            let shift = move(atCell: cell)
+            return CGPoint(x: cell.x + shift.x, y: cell.y + shift.y)
+        }
+        /// Where a stored warp point shows now, with the brush over it.
+        func shownPoint(fromCell cell: CGPoint) -> CGPoint {
+            var visual = cell
+            for _ in 0..<2 {
+                let shift = move(atCell: visual)
+                visual = CGPoint(x: cell.x - shift.x, y: cell.y - shift.y)
+            }
+            return visual.applying(toDocument)
+        }
         var settings = FilterSettings()
         var faces: [FaceLandmarks] = [], bodies: [BodyPose] = []
+        var shownFaces: [FaceLandmarks] = [], shownBodies: [BodyPose] = []
         if kind == .faceLiquify {
-            if let stored = liquify.face {
+            if let stored = liquify.face, brush == nil {
                 faces = stored.faces
                 settings.faceLiquify.faces = stored.adjustments
+                shownFaces = faces.map { $0.mapped { shownPoint(fromCell: $0) } }
             } else {
-                faces = try FaceLiquify.detect(in: image).map { $0.mapped { $0.applying(toCells) } }
-                guard !faces.isEmpty else {
-                    brushError = String(localized: "No face found under this layer. The faces in the picture below should be large enough to see clearly, and not turned far away.")
-                    return nil
+                var found = try FaceLiquify.detect(in: image)
+                var onSource = false
+                // A push strong enough to hide the face from the detector still opens on the faces it had before it.
+                if found.isEmpty, baked, image !== sourceImage {
+                    found = try FaceLiquify.detect(in: sourceImage)
+                    onSource = !found.isEmpty
                 }
-                settings.faceLiquify = FaceLiquifySettings(faces: faces.count)
+                if found.isEmpty, let stored = liquify.face {
+                    faces = stored.faces
+                    settings.faceLiquify.faces = stored.adjustments
+                    shownFaces = faces.map { $0.mapped { shownPoint(fromCell: $0) } }
+                } else {
+                    guard !found.isEmpty else {
+                        brushError = String(localized: "No face found under this layer. The faces in the picture below should be large enough to see clearly, and not turned far away.")
+                        return nil
+                    }
+                    if onSource {
+                        faces = found.map { $0.mapped { $0.applying(toCells) } }
+                        shownFaces = faces.map { $0.mapped { shownPoint(fromCell: $0) } }
+                    } else {
+                        shownFaces = found
+                        faces = found.map { $0.mapped { storedCell(fromVisual: $0) } }
+                    }
+                    if let stored = liquify.face {
+                        var fitted = FaceLiquifySettings(faces: stored.adjustments.count)
+                        fitted.faces = stored.adjustments
+                        settings.faceLiquify = fitted.fitted(to: faces.count)
+                    } else {
+                        settings.faceLiquify = FaceLiquifySettings(faces: faces.count)
+                    }
+                }
             }
         } else {
-            if let stored = liquify.body {
+            if let stored = liquify.body, brush == nil {
                 bodies = stored.bodies
                 settings.bodyLiquify = stored.adjustments
+                shownBodies = bodies.map { $0.mapped { shownPoint(fromCell: $0) } }
             } else {
-                bodies = try BodyLiquify.detect(in: image).map { $0.mapped { $0.applying(toCells) } }
-                guard !bodies.isEmpty else {
-                    brushError = String(localized: "No body found under this layer. The person in the picture below should show at least their shoulders or hips clearly.")
-                    return nil
+                var found = try BodyLiquify.detect(in: image)
+                var onSource = false
+                if found.isEmpty, baked, image !== sourceImage {
+                    found = try BodyLiquify.detect(in: sourceImage)
+                    onSource = !found.isEmpty
+                }
+                if found.isEmpty, let stored = liquify.body {
+                    bodies = stored.bodies
+                    settings.bodyLiquify = stored.adjustments
+                    shownBodies = bodies.map { $0.mapped { shownPoint(fromCell: $0) } }
+                } else {
+                    guard !found.isEmpty else {
+                        brushError = String(localized: "No body found under this layer. The person in the picture below should show at least their shoulders or hips clearly.")
+                        return nil
+                    }
+                    if onSource {
+                        bodies = found.map { $0.mapped { $0.applying(toCells) } }
+                        shownBodies = bodies.map { $0.mapped { shownPoint(fromCell: $0) } }
+                    } else {
+                        shownBodies = found
+                        bodies = found.map { $0.mapped { storedCell(fromVisual: $0) } }
+                    }
+                    settings.bodyLiquify = liquify.body?.adjustments ?? BodyAdjustments()
                 }
             }
         }
@@ -650,8 +739,8 @@ extension EditorSession {
         edit.liquifyFaces = faces
         edit.liquifyBodies = bodies
         // The panel and the canvas's outlines work on the picture's own pixels.
-        edit.faces = faces.map { $0.mapped { $0.applying(toDocument) } }
-        edit.bodies = bodies.map { $0.mapped { $0.applying(toDocument) } }
+        edit.faces = shownFaces
+        edit.bodies = shownBodies
         return edit
     }
 }
@@ -695,5 +784,46 @@ nonisolated enum WarpPixels {
                                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { throw ExportError.render }
         return result
+    }
+}
+
+/// Show Mesh on a Liquify layer: the grid bent by the layer's whole warp (face, body and brush moves), whether or not a
+/// brush session is still running.
+@MainActor extension LiquifyLayerSettings {
+    /// The mesh bent by every move the layer holds: its brush, face and body warps.
+    func mesh(over canvas: CGSize) -> (columns: Int, rows: Int, points: [CGPoint])? {
+        Self.mesh(of: drawn, placed: placed(over: canvas), over: canvas)
+    }
+
+    /// The mesh bent by the brush's moves alone, to tell what a stroke still on the GPU adds to `mesh(over:)`.
+    func brushMesh(over canvas: CGSize) -> (columns: Int, rows: Int, points: [CGPoint])? {
+        Self.mesh(of: brush, placed: placed(over: canvas), over: canvas)
+    }
+
+    private static func mesh(of field: LiquifyField?, placed cells: CGAffineTransform, over canvas: CGSize)
+        -> (columns: Int, rows: Int, points: [CGPoint])? {
+        guard let field, canvas.width > 1, canvas.height > 1 else { return nil }
+        let width = Int(canvas.width), height = Int(canvas.height)
+        let (step, columns, rows) = LiquifySession.meshGrid(canvas)
+        let toCell = cells.inverted()
+        let values = field.values
+        guard values.count == field.columns * field.rows * 2 else { return nil }
+        var points: [CGPoint] = []
+        points.reserveCapacity(columns * rows)
+        values.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let point = CGPoint(x: CGFloat(min(column * step, width - 1)), y: CGFloat(min(row * step, height - 1)))
+                    let cell = point.applying(toCell)
+                    var vx: Float = 0, vy: Float = 0
+                    warp_grid_sample(base, Int32(field.columns), Int32(field.rows), Float(cell.x), Float(cell.y), &vx, &vy)
+                    let dx = cells.a * CGFloat(vx) + cells.c * CGFloat(vy)
+                    let dy = cells.b * CGFloat(vx) + cells.d * CGFloat(vy)
+                    points.append(CGPoint(x: point.x - dx, y: point.y - dy))
+                }
+            }
+        }
+        return (columns, rows, points)
     }
 }

@@ -234,6 +234,7 @@ struct ExportAsSheet: View {
                             // Under a limit it's what was found, shown and not chosen.
                             AppSlider(value: export.isLimited ? .constant(foundQuality ?? export.quality) : $export.quality, in: 0...1, step: 0.01)
                                 .frame(width: format == .webp ? 155 : format == .jpeg ? 170 : 300).disabled(export.isLimited)
+                                .accessibilityLabel("Quality")
                             // WebP at 100% is lossless: every pixel kept, as in a PNG.
                             Text(export.isLimited ? foundQuality.map { "\(Int(($0 * 100).rounded()))%" } ?? "—"
                                  : format == .webp && export.quality >= 1 ? String(localized: "Lossless") : "\(Int((export.quality * 100).rounded()))%")

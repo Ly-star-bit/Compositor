@@ -157,6 +157,7 @@ struct EffectsSheet: View {
             // to the end of the slider until the user drags it again.
             AppSlider(value: Binding(get: { min(range.upperBound, max(range.lowerBound, value.wrappedValue)) },
                                   set: { value.wrappedValue = $0 }), in: range, origin: 0)
+                .accessibilityLabel(title)
             TextField(String(localized: title), value: Binding(get: { Double(value.wrappedValue) },
                                             set: setAmount),
                       format: .number.precision(.fractionLength(0)))

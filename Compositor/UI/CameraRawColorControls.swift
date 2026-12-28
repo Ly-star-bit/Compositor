@@ -535,7 +535,7 @@ struct CameraRawGradingControls: View {
             Text("\(Int(wheel.hue.rounded()))°  \(Int(wheel.saturation.rounded()))")
                 .font(PanelText.note.monospacedDigit()).foregroundStyle(wheel.saturation > 0 ? CompositorAppearance.rowText : CompositorAppearance.secondaryText)
                 .help("Hue and saturation of this wheel.")
-            CameraRawSlider(value: wheel.luminance, range: -100...100, track: .plain, help: "Brightness added by this wheel.", moved: wheel.luminance != 0,
+            CameraRawSlider(value: wheel.luminance, range: -100...100, track: .plain, label: "Luminance", help: "Brightness added by this wheel.", moved: wheel.luminance != 0,
                             onChange: { value in update { $0.grading[keyPath: key].luminance = value } },
                             onReset: { update { $0.grading[keyPath: key].luminance = 0 } })
         }

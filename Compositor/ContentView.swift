@@ -28,6 +28,14 @@ struct ContentView: View {
         guard let workspace = applicationDelegate?.workspace else { return true }
         return workspace.canReceiveDrag(into: workspace.current.id)
     }
+
+    /// The window's title: the active tab's name, including an imported photo's or an artboard's, not only a saved
+    /// project's file name.
+    private var documentTitle: String {
+        if let workspace = applicationDelegate?.workspace,
+           let tab = workspace.tabs.first(where: { $0.session === session }) { return tab.title }
+        return session.projectURL?.deletingPathExtension().lastPathComponent ?? DefaultName.untitled
+    }
     // Extracted from `body`: as one expression the type checker times out (Xcode 26.1).
     @ViewBuilder private var toolHeaders: some View {
         Group {
@@ -90,7 +98,7 @@ struct ContentView: View {
     /// All but the column: the tool's options over the rail and the canvas, and the bar with the zoom under the canvas.
     @ViewBuilder private var table: some View {
         VStack(spacing: 0) {
-            if !session.canvasOnly {
+            if !session.canvasOnly, session.hasDocument {
                 // Options with no room are behind the bar's "…": it never pushes the column out.
                 toolHeaders.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
             }
@@ -123,6 +131,7 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             }
                             if showsNavigator, !session.canvasOnly { NavigatorCorner(session: session) }
+                            BrushErrorNote(session: session)
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("editor")) } action: { canvasFrame = $0 }
                     }
@@ -175,7 +184,7 @@ struct ContentView: View {
         // The toolbar itself is hidden and shown by the window (see `toggleCanvasOnly`), which lays its buttons out
         // again properly; hidden here instead, it came back with the tabs over the window buttons.
         .ignoresSafeArea(.container, edges: session.canvasOnly ? .top : [])
-        .navigationTitle(session.projectURL?.deletingPathExtension().lastPathComponent ?? DefaultName.untitled)
+        .navigationTitle(documentTitle)
         .toolbar {
             if let workspace = applicationDelegate?.workspace {
                 ToolbarItem(placement: .navigation) {
@@ -273,9 +282,6 @@ struct ContentView: View {
                 // No buttons: SwiftUI's own single OK, which clears the error through the binding. A button of ours got a
                 // second OK beside it.
             } message: { Text(session.importError ?? "") }
-        .alert("Couldn’t paint", isPresented: Binding(get: { session.brushError != nil },
-            set: { if !$0 { session.brushError = nil } })) {
-            } message: { Text(session.brushError ?? "") }
         .alert("This project is over the size limit", isPresented: Binding(get: { session.sizeWarning != nil },
             set: { if !$0 { session.sizeWarning = nil } })) {
             } message: { Text(session.sizeWarning ?? "") }
@@ -301,6 +307,49 @@ struct ContentView: View {
     private var welcome: some View {
         NewCanvasSheet(session: session,
             onOpen: { Task { await applicationDelegate?.projects.open() } })
+    }
+}
+
+/// What went wrong, at the foot of the photo and in nobody's way: a brush that couldn't paint, a selection that couldn't be
+/// made, a text box over the limit. It goes when dismissed or after a few seconds. Apart from the window's own views, whose
+/// chain of modifiers is as long as the type checker takes.
+struct BrushErrorNote: View {
+    let session: EditorSession
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if let message = session.brushError {
+                note(message).padding(.horizontal, 24).padding(.bottom, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: session.brushError)
+        .task(id: session.brushError) {
+            guard session.brushError != nil else { return }
+            try? await Task.sleep(for: .seconds(7))
+            if !Task.isCancelled { session.brushError = nil }
+        }
+    }
+
+    private func note(_ message: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Studio.corner, style: .continuous)
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(CompositorAppearance.warning).padding(.top, 1)
+            Text(message).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Button { session.brushError = nil } label: {
+                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("Dismiss").accessibilityLabel("Dismiss")
+        }
+        .font(PanelText.row)
+        .padding(.leading, 14).padding(.trailing, 9).padding(.vertical, 9)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Studio.raised, in: shape)
+        .overlay { StudioEdge(shape: shape) }
+        .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+        .frame(maxWidth: 560)
     }
 }
 
@@ -608,7 +657,8 @@ extension View {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             // Only while a field really is being edited: a field left behind (its tool bar swapped out, say) must not
             // keep taking Up and Down from the canvas, where they nudge the layer.
-            guard let self, self.editing, event.keyCode == 126 || event.keyCode == 125,
+            // Nor from a slider used since.
+            guard let self, self.editing, event.keyCode == 126 || event.keyCode == 125, SliderArrows.current == nil,
                   NSApp.keyWindow?.firstResponder is NSTextView else { return event }
             let amount = step * (event.modifierFlags.contains(.shift) ? 10 : 1)
             self.change(self.value() + (event.keyCode == 126 ? amount : -amount))
@@ -675,7 +725,12 @@ extension View {
                 stepper.change = change
                 active ? stepper.listen(step: step) : stepper.stopListening()
             }
-            .onDisappear { stepper.stopListening() }
+            .onDisappear {
+                stepper.stopListening()
+                // Nor is what the field changes kept by a field that is gone.
+                stepper.value = { 0 }
+                stepper.change = { _ in }
+            }
     }
 }
 

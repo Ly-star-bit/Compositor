@@ -62,28 +62,43 @@ struct CameraRawSlider: View {
     var value: Double
     var range: ClosedRange<Double>
     var track: CameraRawSliderTrack
+    var label: LocalizedStringResource
     var help: LocalizedStringResource
     var moved = true
     var onChange: (Double) -> Void
     var onReset: () -> Void
+    @State var arrows = SliderArrows()
 
     var body: some View {
         let origin = range.lowerBound < 0 && range.upperBound > 0 ? SliderGeometry.fraction(of: 0, in: range) : 0
         RawTrack(fraction: SliderGeometry.fraction(of: value, in: range), origin: origin,
-                 colors: track.colors?.map { Color(nsColor: $0) }, moved: moved,
+                 colors: track.colors?.map { Color(nsColor: $0) }, moved: moved, hasArrows: arrows.isOn,
+                 onBegin: { arrows.take() },
                  onChange: { fraction in onChange(range.lowerBound + fraction * (range.upperBound - range.lowerBound)) },
-                 onReset: onReset)
+                 onReset: { arrows.take(); onReset() })
             .help(help)
-            .accessibilityLabel(help)
-            .accessibilityValue(Text(String(format: "%.0f", value)))
-            .accessibilityAdjustableAction { direction in
-                let nudge = (range.upperBound - range.lowerBound) / 20
-                switch direction {
-                case .increment: onChange(min(range.upperBound, value + nudge))
-                case .decrement: onChange(max(range.lowerBound, value - nudge))
-                @unknown default: break
-                }
-            }
+            .accessibilityLabel(label)
+            .accessibilityValue(Text(spokenValue))
+            .modifier(SliderKeys(arrows: arrows, adjust: adjust))
+    }
+
+    private func adjust(_ direction: AccessibilityAdjustmentDirection) {
+        let nudge = max(0.01, (range.upperBound - range.lowerBound) / 100)
+        let next: Double
+        switch direction {
+        case .increment: next = min(range.upperBound, value + nudge)
+        case .decrement: next = max(range.lowerBound, value - nudge)
+        @unknown default: return
+        }
+        guard next != value else { return }
+        onChange(next)
+    }
+
+    private var spokenValue: String {
+        let span = range.upperBound - range.lowerBound
+        let delta = max(0.01, span / 100)
+        let decimals = delta >= 1 ? 0 : delta >= 0.1 ? 1 : 2
+        return String(format: "%.\(decimals)f", value)
     }
 }
 
@@ -96,6 +111,8 @@ struct RawTrack: View {
     let colors: [Color]?
     /// Moved from its default, which lights the knob.
     var moved = true
+    var hasArrows = false
+    var onBegin: (() -> Void)? = nil
     let onChange: (Double) -> Void
     let onReset: (() -> Void)?
     @Environment(\.isEnabled) private var isEnabled
@@ -131,7 +148,7 @@ struct RawTrack: View {
                 if origin > 0, origin < 1 {
                     Rectangle().fill(CompositorAppearance.ink.opacity(0.36)).frame(width: 1, height: 7).offset(x: zero - 0.5, y: middle - 3.5)
                 }
-                SliderKnob(held: grab != nil, resting: !moved)
+                SliderKnob(held: grab != nil, resting: !moved, hasArrows: hasArrows)
                     .offset(x: x - Self.knob / 2, y: middle - Self.knob / 2)
             }
             .frame(width: width, height: proxy.size.height, alignment: .topLeading)
@@ -149,6 +166,7 @@ struct RawTrack: View {
                     }
                     lastKnobPress = onKnob ? Date() : nil
                     grab = onKnob ? drag.startLocation.x - x : 0
+                    onBegin?()
                 }
                 guard !resetting, let grab else { return }
                 onChange(Self.fraction(atX: drag.location.x - grab, width: width))
@@ -215,7 +233,7 @@ struct RawSliderRow: View {
                 .help(help)
                 .onTapGesture(count: 2, perform: reset)
                 .scrubbable(sensitivity: 1 / step, value: Binding(get: { value }, set: set), range: range)
-            CameraRawSlider(value: value, range: range, track: track, help: help, moved: value != defaultValue,
+            CameraRawSlider(value: value, range: range, track: track, label: title, help: help, moved: value != defaultValue,
                             onChange: { raw in
                                 if let drag { drag(raw) } else { set((raw * step).rounded() / step) }
                             },

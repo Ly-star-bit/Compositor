@@ -101,7 +101,7 @@ struct HueSaturationSheet: View {
             Text(title).panelRowName(quiet: value.wrappedValue == 0)
                 .onTapGesture(count: 2) { value.wrappedValue = reset }
                 .scrubbable(sensitivity: 1, value: value, range: range)
-            CameraRawSlider(value: value.wrappedValue, range: range, track: track, help: "\(String(localized: title)). Double-click to reset.",
+            CameraRawSlider(value: value.wrappedValue, range: range, track: track, label: title, help: "\(String(localized: title)). Double-click to reset.",
                             moved: value.wrappedValue != 0, onChange: { value.wrappedValue = $0.rounded() }, onReset: { value.wrappedValue = reset })
             TextField(title, value: value, format: .number.precision(.fractionLength(0)))
                 .sliderField(unit, quiet: value.wrappedValue == 0)

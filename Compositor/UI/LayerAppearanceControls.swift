@@ -22,6 +22,7 @@ struct LayerAppearanceControls: View {
                 AppSlider(value: Binding(get: { session.activeLayer?.opacity ?? 1 },
                                       set: { session.setLayerOpacity($0) }), in: 0...1,
                        onEditingChanged: { if $0 { session.beginOpacityEdit() } else { session.finishOpacityEdit() } })
+                    .accessibilityLabel("Opacity")
                 TextField("Opacity percent", text: $percentage)
                     .textFieldStyle(.compositor).font(PanelText.row.monospacedDigit()).controlSize(.small)
                     .frame(width: ToolHeaderStyle.percent).focused($focused)

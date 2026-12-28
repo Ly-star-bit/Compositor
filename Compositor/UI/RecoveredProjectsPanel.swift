@@ -76,6 +76,8 @@ struct RecoveredProjectsList: View {
         var parts = [copy.record.date.formatted(date: .abbreviated, time: .shortened)]
         if copy.record.width > 0 { parts.append("\(copy.record.width) × \(copy.record.height) px") }
         if copy.record.original == nil { parts.append(String(localized: "Never saved")) }
+        // Offered in its place once it's deleted, or at the next launch.
+        if !copy.earlier.isEmpty { parts.append(String(localized: "\(copy.earlier.count) earlier")) }
         return parts.joined(separator: " · ")
     }
 

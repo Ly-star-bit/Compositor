@@ -273,6 +273,7 @@ struct SelectionAmountSheet: View {
                 AppSlider(value: Binding(get: { Double(amount ?? 1) },
                                       set: { input = String(Int($0.rounded())) }),
                        in: 1...Double(maximum))
+                    .accessibilityLabel("Amount")
                 TextField("Amount", text: $input)
                     .sliderField("px").focused($focused)
                     .arrowSteps(editing: focused, stepper: stepper, value: { Double(amount ?? 1) },

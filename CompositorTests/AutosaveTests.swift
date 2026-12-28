@@ -230,6 +230,112 @@ struct AutosaveTests {
         #expect(copies().count == 1)
     }
 
+    /// Crashes on separate runs of the same unsaved photo leave one recovered entry, not a list of look-alikes.
+    @Test func repeatedCrashesOfTheSamePhotoAreOfferedOnce() async throws {
+        defer { cleanUp() }
+        let source = folder.appendingPathComponent("Photo.jpg")
+        try Data("photo".utf8).write(to: source)
+        for round in 0..<3 {
+            do {
+                let workspace = try run()
+                let session = workspace.current.session
+                session.createDocument(width: 40, height: 30)
+                session.insert(try image(seed: round + 1))
+                session.sourceImageURL = source
+                workspace.current.defaultName = "Photo"
+                await workspace.autosave!.copyChanged()
+            }
+        }
+        #expect(copies().count == 3)
+        do {
+            let workspace = try run()
+            await workspace.autosave!.findLeftBehind()
+            #expect(workspace.autosave!.recovered.count == 1 && workspace.autosave!.recovered.first?.record.name == "Photo")
+            #expect(workspace.autosave!.recovered.first?.earlier.count == 2 && copies().count == 3, "and nothing is deleted unasked")
+        }
+        // A different unsaved document is still offered beside it.
+        do {
+            let other = try run()
+            let session = other.current.session
+            session.createDocument(width: 40, height: 30)
+            session.insert(try image(seed: 9))
+            other.current.defaultName = "Other"
+            await other.autosave!.copyChanged()
+        }
+        do {
+            let next = try run()
+            await next.autosave!.findLeftBehind()
+            #expect(Set(next.autosave!.recovered.map(\.record.name)) == ["Photo", "Other"])
+            // The newest deleted, the one before it is offered, until there is none.
+            for left in [1, 0] {
+                let photo = try #require(next.autosave!.recovered.first { $0.record.name == "Photo" })
+                #expect(await next.autosave!.delete(photo) == nil)
+                #expect(next.autosave!.recovered.first { $0.record.name == "Photo" }?.earlier.count == left)
+            }
+            let last = try #require(next.autosave!.recovered.first { $0.record.name == "Photo" })
+            #expect(await next.autosave!.recover(last) == nil)
+            #expect(next.autosave!.recovered.map(\.record.name) == ["Other"])
+        }
+    }
+
+    /// The newest can't be opened: those behind it are offered beside it, and it is still there.
+    @Test func aCopyThatCannotBeOpenedShowsThoseBeforeIt() async throws {
+        defer { cleanUp() }
+        let source = folder.appendingPathComponent("Photo.jpg")
+        try Data("photo".utf8).write(to: source)
+        for round in 0..<2 {
+            let workspace = try run()
+            let session = workspace.current.session
+            session.createDocument(width: 40, height: 30)
+            session.insert(try image(seed: round + 1))
+            session.sourceImageURL = source
+            workspace.current.defaultName = "Photo"
+            await workspace.autosave!.copyChanged()
+        }
+        let next = try run(), autosave = try #require(next.autosave)
+        await autosave.findLeftBehind()
+        let newest = try #require(autosave.recovered.first)
+        #expect(autosave.recovered.count == 1 && newest.earlier.count == 1)
+        try Data("{".utf8).write(to: newest.package.appendingPathComponent("manifest.json"))
+        #expect(await autosave.recover(newest) != nil)
+        #expect(autosave.recovered.count == 2 && autosave.recovered.first?.id == newest.id && copies().count == 2)
+        #expect(await autosave.recover(try #require(autosave.recovered.last)) == nil)
+        #expect(autosave.recovered.map(\.id) == [newest.id] && next.current.session.document?.layers.count == 1)
+    }
+
+    /// A project is copied while the Liquify window is open over it.
+    @Test func aProjectUnderTheLiquifyWindowIsCopied() async throws {
+        defer { cleanUp() }
+        let workspace = try run(), session = workspace.current.session
+        session.createDocument(width: 40, height: 30)
+        session.insert(try image())
+        session.isLiquifyWorkspaceOpen = true
+        await workspace.autosave!.copyChanged()
+        #expect(copies().count == 1)
+    }
+
+    /// The same photo in two tabs is two pieces of work: after a crash both are offered.
+    @Test func aPhotoOpenInTwoTabsIsOfferedTwice() async throws {
+        defer { cleanUp() }
+        let source = folder.appendingPathComponent("Photo.jpg")
+        try Data("photo".utf8).write(to: source)
+        do {
+            let workspace = try run()
+            for tab in 0..<2 {
+                if tab > 0 { workspace.newCanvas() }
+                let session = workspace.current.session
+                session.createDocument(width: 40, height: 30)
+                session.insert(try image(seed: tab + 1))
+                session.sourceImageURL = source
+                workspace.current.defaultName = "Photo"
+            }
+            await workspace.autosave!.copyChanged()
+        }
+        let next = try run()
+        await next.autosave!.findLeftBehind()
+        #expect(next.autosave!.recovered.count == 2 && next.autosave!.recovered.allSatisfy(\.earlier.isEmpty) && copies().count == 2)
+    }
+
     /// Several tabs, one of them clean, and a document that was never saved.
     @Test func everyTabWithUnsavedWorkIsCopied() async throws {
         defer { cleanUp() }

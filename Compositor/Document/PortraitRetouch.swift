@@ -626,6 +626,7 @@ extension EditorSession {
     /// emoji) isn't added twice.
     func buildPortraitRetouch(_ options: PortraitRetouchOptions) async {
         guard canBuildPortraitRetouch, !options.isEmpty, let document else { return }
+        brushError = nil
         commitTransform()
         let names = PortraitRetouchNames.self
         var options = options

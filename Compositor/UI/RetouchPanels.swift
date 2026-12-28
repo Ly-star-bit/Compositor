@@ -192,6 +192,7 @@ struct PortraitRetouchPanel: View {
                             tuning = editing
                             if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
                         }
+                        .accessibilityLabel("Strength")
                         number(autoEdits.strength, 0...100, unit: "%")
                     }
                     .help("How far every part goes; changing it needs no recalculation")
@@ -310,6 +311,7 @@ struct PortraitRetouchPanel: View {
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
             }
+            .accessibilityLabel(Text(title))
             .disabled(!isOn.wrappedValue)
             number(amount, 0...100, unit: "%").disabled(!isOn.wrappedValue)
         }
@@ -338,6 +340,7 @@ struct PortraitRetouchPanel: View {
                                 tuning = editing
                                 if editing { session.beginEdit(String(localized: "Auto Portrait Faces")) } else { session.endEdit() }
                             }
+                            .accessibilityLabel(Text("Face \(index + 1)"))
                             number(share, 0...100, unit: "%")
                         }
                     }
@@ -408,6 +411,7 @@ struct PortraitRetouchPanel: View {
             Text(title.localized).nameColumn()
             let share = Binding(get: { value }, set: change)
             AppSlider(value: share, in: 0...100, step: 5, reset: reset)
+                .accessibilityLabel(Text(title))
             number(share, 0...100, unit: "%")
         }
     }
@@ -479,7 +483,9 @@ struct PortraitRetouchPanel: View {
 
     private func proSlider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>, reset: Double,
                            unit: String) -> some View {
-        HStack(spacing: 8) {
+        // The project the edit is begun in, should another be in front by its end.
+        let session = session
+        return HStack(spacing: 8) {
             AppSlider(value: value, in: range, step: 1, reset: reset, origin: range.lowerBound < 0 ? 0 : nil) { editing in
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
@@ -544,6 +550,7 @@ struct PortraitRetouchPanel: View {
                             tuning = editing
                             if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
                         }
+                        .accessibilityLabel("Lightness")
                         number(makeupEdits.hairLift, 0...60)
                     }
                     // Ends where the rows' sliders do, short of the color and the brush.
@@ -590,6 +597,7 @@ struct PortraitRetouchPanel: View {
                     tuning = editing
                     if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
                 }
+                .accessibilityLabel("Strength")
                 number(amount, 0...100, unit: "%")
             }
             .disabled(!makeup[keyPath: item].isOn)
@@ -936,6 +944,9 @@ struct PortraitRetouchPanel: View {
                                    note: "Low frequency for tone and color, high frequency for texture and blemishes (Linear Light)") {
                         radiusRow("Radius", indent: Self.indent, auto: $autoFrequency, value: $frequencyRadius, range: 0.5...200,
                                   help: "The blur that splits them; Auto takes a 200th of the face’s width")
+                        Button { previewFrequencies(session) } label: { Label("Preview…", systemImage: "eye") }
+                            .controlSize(.small).disabled(!session.canPreviewFrequencies)
+                            .help("Drag the radius and see the low and high layers before they are made")
                     }
                     PanelSwitchRow(isOn: $options.skinSmoothing, title: "Skin Smoothing",
                                    note: "A smoothed copy behind a black mask: paint white where the skin should be smoothed") {
@@ -1054,13 +1065,13 @@ struct PortraitRetouchPanel: View {
                 .disabled(session.document == nil)
                 .help("To freeze what shouldn’t move, as with Photoshop’s Freeze Mask, select what should first: everything outside the selection stays where it is")
                 HStack(spacing: 6) {
-                    Button { session.beginFilter(.faceLiquify) } label: { Text("Face-Aware Liquify…").frame(maxWidth: .infinity) }
+                    Button { LiquifyWorkspace.openFilter(.faceLiquify, on: session) } label: { Text("Face-Aware Liquify…").frame(maxWidth: .infinity) }
                         .help("Finds the faces and reshapes their eyes, nose, mouth and face shape with sliders, without a brush")
-                    Button { session.beginFilter(.bodyLiquify) } label: { Text("Body Liquify…").frame(maxWidth: .infinity) }
+                    Button { LiquifyWorkspace.openFilter(.bodyLiquify, on: session) } label: { Text("Body Liquify…").frame(maxWidth: .infinity) }
                         .help("Finds the body and slims the waist, shoulders, arms and legs, lengthens the legs and shrinks the head with sliders")
                 }
                 .controlSize(.large)
-                .disabled(!session.canAdjustColors || session.filterEdit != nil || session.hueSaturation != nil)
+                .disabled(!session.canBeginFilter(.faceLiquify) || session.filterEdit != nil || session.hueSaturation != nil)
             }
             PanelCard("Background Blur", symbol: "camera.aperture") {
                 let blurred = session.hasBackgroundBlur
@@ -1071,6 +1082,7 @@ struct PortraitRetouchPanel: View {
                     AppSlider(value: $state.blur.amount, in: 5...100, step: 1, reset: BackgroundBlurSettings().amount) { editing in
                         if !editing { reblur() }
                     }
+                    .accessibilityLabel("Strength")
                     number(Binding(get: { state.blur.amount }, set: { state.blur.amount = $0; reblur() }), 5...100)
                 }
                 Toggle("Blur farther things more", isOn: $state.blur.usesDepth).toggleStyle(.studio).font(PanelText.row).frame(minHeight: 22)
@@ -1188,12 +1200,14 @@ struct PortraitRetouchPanel: View {
 
     /// A Looks page slider, whose drag is one undo step, as the Auto page's are.
     private func lookSlider(_ title: LocalizedStringKey, value: Binding<Double>, reset: Double, help: LocalizedStringKey) -> some View {
-        HStack(spacing: 8) {
+        let session = session
+        return HStack(spacing: 8) {
             Text(title).nameColumn()
             AppSlider(value: value, in: ColorLookSettings.range, step: 1, reset: reset) { editing in
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Portrait Looks")) } else { session.endEdit() }
             }
+            .accessibilityLabel(Text(title))
             number(value, ColorLookSettings.range, unit: "%")
         }
         .help(help)
@@ -1208,6 +1222,17 @@ struct PortraitRetouchPanel: View {
     }
 
     private func preset(_ preset: PortraitRetouchOptions) { options = preset }
+
+    /// The two layers seen before they are made, on their own: then on to the tools for working on them.
+    private func previewFrequencies(_ session: EditorSession) {
+        session.beginFrequencyPreview(auto: autoFrequency, radius: frequencyRadius) { radius, auto in
+            autoFrequency = auto
+            frequencyRadius = radius
+        } made: {
+            state.read(session)
+            page = .tools
+        }
+    }
 
     private func create(in session: EditorSession) {
         var options = options
@@ -1241,6 +1266,7 @@ struct PortraitRetouchPanel: View {
         HStack(spacing: 8) {
             Text(title).nameColumn(indent: indent)
             AppSlider(value: value, in: range, step: 1, reset: reset) { editing in if !editing { onRelease() } }
+                .accessibilityLabel(Text(title))
             number(Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; onRelease() }), range, unit: unit)
         }
         .help(help)

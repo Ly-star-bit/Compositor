@@ -23,6 +23,15 @@ nonisolated struct RecoveredCopy: Identifiable, Sendable {
     let run: UUID
     let package: URL
     let record: RecoveryRecord
+    /// Those that runs before that one left of the same document, newest first: not listed while this one is.
+    var earlier: [RecoveredCopy] = []
+
+    /// The one to offer once this one is deleted.
+    var next: RecoveredCopy? {
+        guard var next = earlier.first else { return nil }
+        next.earlier = Array(earlier.dropFirst())
+        return next
+    }
 }
 
 /// Why a copy couldn't be written.
@@ -273,7 +282,34 @@ actor RecoveryStore {
             }
             removeIfEmpty(id)
         }
-        return found.sorted { $0.record.date > $1.record.date }
+        // The same photo or project left by several runs would be a list of look-alikes: only the newest run's is offered, with
+        // the earlier ones behind it. None is deleted, as an earlier one may have the more work in it. Two tabs of one run are
+        // two pieces of work, and what has no known source is each its own.
+        var offered: [RecoveredCopy] = []
+        var newest: [String: (run: UUID, index: Int)] = [:]
+        for copy in found.sorted(by: { $0.record.date > $1.record.date }) {
+            if let key = Self.identity(of: copy.record) {
+                if let first = newest[key], first.run != copy.run { offered[first.index].earlier.append(copy); continue }
+                if newest[key] == nil { newest[key] = (copy.run, offered.count) }
+            }
+            offered.append(copy)
+        }
+        return offered
+    }
+
+    /// What makes two recovery copies the same unsaved document: the project file it was saved to, or the photo it
+    /// began as. Nil when neither is known, so different untitled documents are never folded together.
+    private static func identity(of record: RecoveryRecord) -> String? {
+        if let original = record.original {
+            return "project:\(original.standardizedFileURL.path)|\(record.width)x\(record.height)"
+        }
+        guard let source = record.source else { return nil }
+        let url = source.standardizedFileURL, path = url.path
+        // A photo the app copied into its own temporary folder gets a new path each time it is opened.
+        if path.contains("/Data/tmp/") || path.contains("/TemporaryItems/") || path.contains("/var/folders/") {
+            return "photo-temp:\(url.lastPathComponent)|\(record.name)|\(record.width)x\(record.height)"
+        }
+        return "photo:\(path)|\(record.width)x\(record.height)"
     }
 
     private func newestCopy(in home: URL, tab: UUID, run: UUID) -> RecoveredCopy? {

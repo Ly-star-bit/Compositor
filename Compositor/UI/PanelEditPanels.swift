@@ -14,6 +14,7 @@ struct PanelEditPanels: ViewModifier {
             case .matchColor(let edit): panel.show(title: String(localized: "Match Color"), content: MatchColorSheet(session: session, edit: edit), column: .contents)
             case .refineEdge(let edit): panel.show(title: String(localized: "Select and Mask"), content: RefineEdgeSheet(session: session, edit: edit), column: .contents)
             case .strayHairs(let edit): panel.show(title: String(localized: "Remove Stray Hairs"), content: StrayHairsSheet(session: session, edit: edit), column: .contents)
+            case .frequency(let model): panel.show(title: String(localized: "Frequency Separation"), content: FrequencyPreviewSheet(session: session, model: model), column: .contents)
             }
         }
     }
@@ -35,6 +36,7 @@ struct PanelSlider: View {
             Text(title).panelRowName(quiet: quiet)
                 .scrubbable(sensitivity: 1 / step, value: rounded, range: range)
             AppSlider(value: rounded, in: range, origin: range.contains(0) ? 0 : nil)
+                .accessibilityLabel(title)
             TextField(title, value: rounded, format: .number.precision(.fractionLength(0...decimals)))
                 .sliderField(unit, quiet: quiet)
                 .arrowSteps(ArrowStep.step(in: range), value: { value }, change: { rounded.wrappedValue = $0 })

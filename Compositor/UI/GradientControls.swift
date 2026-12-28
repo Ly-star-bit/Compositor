@@ -38,7 +38,7 @@ struct GradientControls: View {
             Text("Opacity").scrubbable(sensitivity: 0.01, value: $session.gradientSettings.opacity, range: 0.01...1)
         } content: {
             HStack(spacing: 8) {
-                AppSlider(value: $session.gradientSettings.opacity, in: 0.01...1).barSlider()
+                AppSlider(value: $session.gradientSettings.opacity, in: 0.01...1).barSlider().accessibilityLabel("Opacity")
                 StudioBarField(36, unit: "%") {
                     TextField("Opacity", value: Binding<Double>(get: { Double(session.gradientSettings.opacity * 100) },
                                                                 set: { session.gradientSettings.opacity = $0.isFinite ? CGFloat(min(100, max(1, $0)) / 100) : 1 }),

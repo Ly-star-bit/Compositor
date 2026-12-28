@@ -16,13 +16,16 @@ struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFlo
     var origin: Value?
     var onEditingChanged: (Bool) -> Void = { _ in }
 
+    @State private var arrows: SliderArrows
+
     init(value: Binding<Value>, in range: ClosedRange<Value>, step: Value? = nil, reset: Value? = nil,
-         origin: Value? = nil, onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
+         origin: Value? = nil, arrows: SliderArrows? = nil, onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
         _value = value
         self.range = range
         self.step = step
         self.reset = reset
         self.origin = origin
+        _arrows = State(initialValue: arrows ?? SliderArrows())
         self.onEditingChanged = onEditingChanged
     }
 
@@ -31,21 +34,36 @@ struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFlo
         SliderTrackView(fraction: SliderGeometry.fraction(of: Double(value), in: span),
                         colors: nil,
                         origin: origin.map { SliderGeometry.fraction(of: Double($0), in: span) } ?? 0,
-                        resting: origin == value,
-                        onBegin: { onEditingChanged(true) },
+                        resting: origin == value, hasArrows: arrows.isOn,
+                        onBegin: { arrows.take(); onEditingChanged(true) },
                         onChange: { fraction in value = snapped(fraction) },
                         onEnd: { onEditingChanged(false) },
                         // Begun and ended as a drag is, so it's undone in one step.
-                        onReset: reset.map { reset in { onEditingChanged(true); value = reset; onEditingChanged(false) } })
-            .accessibilityValue(Text(String(format: "%.0f", Double(value))))
-            .accessibilityAdjustableAction { direction in
-                let nudge = step ?? (range.upperBound - range.lowerBound) / 20
-                switch direction {
-                case .increment: value = min(range.upperBound, value + nudge)
-                case .decrement: value = max(range.lowerBound, value - nudge)
-                @unknown default: break
-                }
-            }
+                        onReset: reset.map { reset in { arrows.take(); onEditingChanged(true); value = reset; onEditingChanged(false) } })
+            .accessibilityValue(Text(spokenValue))
+            .modifier(SliderKeys(arrows: arrows, adjust: adjust))
+    }
+
+    /// One step for a VoiceOver adjustment or an arrow key; those that follow one another are one undo step, as a drag is.
+    private func adjust(_ direction: AccessibilityAdjustmentDirection) {
+        let old = value, isUp = direction == .increment
+        guard isUp ? old < range.upperBound : old > range.lowerBound else { return }
+        arrows.edit(onEditingChanged)
+        let nudge = step ?? (range.upperBound - range.lowerBound) / 100
+        func move(by nudge: Value) { value = isUp ? min(range.upperBound, old + nudge) : max(range.lowerBound, old - nudge) }
+        move(by: nudge)
+        guard step == nil, value == old else { return }
+        // Farther where the setting is kept in whole numbers, or tenths, and rounds a hundredth of its range away.
+        for times in [2, 4, 8, 16, 32] as [Value] where value == old { move(by: nudge * times) }
+        // Never another: this one's value is the one it was drawn with, and is read anew only once it is drawn again.
+        if value == old { move(by: nudge) }
+    }
+
+    private var spokenValue: String {
+        let span = Double(range.upperBound - range.lowerBound)
+        let delta = step.map { Double($0) } ?? span / 100
+        let decimals = delta >= 1 ? 0 : delta >= 0.1 ? 1 : 2
+        return String(format: "%.\(decimals)f", Double(value))
     }
 
     private func snapped(_ fraction: Double) -> Value {
@@ -172,6 +190,8 @@ struct SliderKnob: View {
     let held: Bool
     /// Where it stands by default, it is quieter than one that has been moved.
     var resting = false
+    /// The arrow keys are its slider's.
+    var hasArrows = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -179,6 +199,7 @@ struct SliderKnob: View {
             .shadow(color: .black.opacity(0.4), radius: 1, y: 0.5)
             .overlay { if colorScheme == .light { Circle().strokeBorder(.black.opacity(0.22), lineWidth: 0.5) } }
             .frame(width: SliderGeometry.knobSize.width, height: SliderGeometry.knobSize.height)
+            .overlay { if hasArrows { Circle().inset(by: -2.5).strokeBorder(CompositorAppearance.ink.opacity(0.45), lineWidth: 1) } }
             .scaleEffect(held ? 1.2 : 1)
             .animation(.easeOut(duration: 0.12), value: held)
     }
@@ -193,6 +214,7 @@ struct SliderTrackView: View {
     var origin = 0.0
     /// Where it changes nothing, which leaves the knob and the fill fainter.
     var resting = false
+    var hasArrows = false
     let onBegin: () -> Void
     let onChange: (Double) -> Void
     let onEnd: () -> Void
@@ -227,7 +249,7 @@ struct SliderTrackView: View {
                         Rectangle().fill(CompositorAppearance.ink.opacity(0.36)).frame(width: 1, height: 7).offset(x: zero - 0.5)
                     }
                 }
-                SliderKnob(held: grab != nil, resting: resting)
+                SliderKnob(held: grab != nil, resting: resting, hasArrows: hasArrows)
                     .offset(x: center - SliderGeometry.knobSize.width / 2)
             }
             .frame(width: width, height: proxy.size.height)

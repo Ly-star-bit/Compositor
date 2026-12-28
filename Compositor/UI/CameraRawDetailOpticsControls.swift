@@ -160,12 +160,12 @@ struct CameraRawOpticsControls: View {
         return HStack(spacing: 0) {
             Text(title).rawName().help(help)
             CameraRawSlider(value: optics[keyPath: low], range: CameraRawOpticsSettings.hueRange, track: .spectrum(180),
-                            help: "Start of the hue range, in degrees.", moved: optics[keyPath: low] != start,
+                            label: "Low", help: "Start of the hue range, in degrees.", moved: optics[keyPath: low] != start,
                             onChange: { value in update { $0.cameraRaw.optics[keyPath: low] = value.rounded() } },
                             onReset: { update { $0.cameraRaw.optics[keyPath: low] = start } })
                 .padding(.trailing, 10)
             CameraRawSlider(value: optics[keyPath: high], range: CameraRawOpticsSettings.hueRange, track: .spectrum(180),
-                            help: "End of the hue range, in degrees.", moved: optics[keyPath: high] != end,
+                            label: "High", help: "End of the hue range, in degrees.", moved: optics[keyPath: high] != end,
                             onChange: { value in update { $0.cameraRaw.optics[keyPath: high] = value.rounded() } },
                             onReset: { update { $0.cameraRaw.optics[keyPath: high] = end } })
         }

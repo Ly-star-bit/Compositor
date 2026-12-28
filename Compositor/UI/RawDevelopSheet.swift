@@ -127,6 +127,7 @@ struct RawDevelopSheet: View {
             Text(title).rowLabel(.body).frame(width: 110, alignment: .leading)
             // To the preview's right edge, with the field.
             AppSlider(value: value, in: range, reset: asShot[keyPath: key]).frame(width: 366)
+                .accessibilityLabel(title)
             TypedNumberField(title: title, value: shown,
                              range: min(Double(range.lowerBound), shown)...max(Double(range.upperBound), shown),
                              decimals: precision, width: CompositorFieldStyle.sliderWidth, unit: unit, live: true) { value.wrappedValue = Float($0) }

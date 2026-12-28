@@ -658,6 +658,7 @@ struct FilterSheet: View {
             label("Direction")
                 .scrubbable(sensitivity: 1, value: degrees, range: -180...180)
             AppSlider(value: Binding(get: { degrees.wrappedValue }, set: { degrees.wrappedValue = $0 }), in: -180...180, origin: 0)
+                .accessibilityLabel("Direction")
             TextField("Direction", value: Binding(get: { degrees.wrappedValue.rounded() }, set: { degrees.wrappedValue = $0 }),
                       format: .number.precision(.fractionLength(0...0)))
                 .sliderField("°")
@@ -939,7 +940,7 @@ struct FilterSheet: View {
                             value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
                             range: range)
             if let track {
-                CameraRawSlider(value: settings[keyPath: key], range: range, track: track,
+                CameraRawSlider(value: settings[keyPath: key], range: range, track: track, label: title,
                                 help: "\(String(localized: title)). Double-click to reset.", moved: !quiet,
                                 onChange: { value in update { $0[keyPath: key] = (value * step).rounded() / step } },
                                 onReset: reset)
@@ -948,6 +949,7 @@ struct FilterSheet: View {
                                       set: { value in update { $0[keyPath: key] = ((logarithmic ? exp(value) : value) * step).rounded() / step } }),
                        in: logarithmic ? log(range.lowerBound)...log(range.upperBound) : range,
                        origin: !range.contains(neutral) ? nil : !logarithmic ? neutral : neutral > 0 ? log(neutral) : nil)
+                    .accessibilityLabel(title)
             }
             TextField(title, value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
                       format: .number.precision(.fractionLength(0...decimals)))

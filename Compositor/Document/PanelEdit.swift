@@ -7,6 +7,7 @@ enum PanelEdit {
     case matchColor(MatchColorEdit)
     case refineEdge(RefineEdgeEdit)
     case strayHairs(StrayHairsEdit)
+    case frequency(FrequencyPreviewModel)
 
     /// The panel's title, and what the undo step is called.
     var name: String {
@@ -14,6 +15,7 @@ enum PanelEdit {
         case .matchColor: "Match Color"
         case .refineEdge: "Select and Mask"
         case .strayHairs: "Remove Stray Hairs"
+        case .frequency: "Frequency Separation"
         }
     }
 }
@@ -82,6 +84,8 @@ extension EditorSession {
         case .matchColor: cancelMatchColor()
         case .refineEdge: cancelRefineEdge()
         case .strayHairs: cancelRemoveStrayHairs()
+        // It has only looked.
+        case .frequency: finishPanelEdit()
         case nil: break
         }
     }

@@ -85,7 +85,8 @@ struct ColorLookBrowser: View {
         // What was made for this picture last, so a browser made again (the other part on the Looks page) shows them at
         // once.
         _thumbnails = State(initialValue: Self.made.flatMap { $0.source === source ? $0.thumbnails : nil } ?? [:])
-        _library = State(initialValue: ColorLookLibrary.entries())
+        // Read when the browser shows, off the main thread, so building a hidden page costs nothing.
+        _library = State(initialValue: [])
     }
 
     /// The thumbnails made last, and the picture they were made from.
@@ -263,7 +264,7 @@ struct ColorLookBrowser: View {
     /// not made for this picture already. A picture that changes as it's worked on (each stroke on the photo) waits until
     /// it has settled a moment, keeping the last ones until then.
     private func makeThumbnails() async {
-        let entries = ColorLookLibrary.entries()
+        let entries = await Task.detached(priority: .userInitiated) { ColorLookLibrary.entries() }.value
         library = entries
         guard let source else { return }
         var known = Self.made?.source === source ? Self.made?.thumbnails ?? [:] : [:]
