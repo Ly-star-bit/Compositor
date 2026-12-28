@@ -14,6 +14,9 @@ enum FloatingPanelPlacement: Sendable {
     case besideOthers
     /// On the canvas, against its right edge: clear of the column, for a panel whose own buttons open dialogs there.
     case besideColumn
+    /// Over the middle of the document window: a panel to choose what to work on from. It goes under that window while it
+    /// asks something, which would be hidden by it.
+    case centered
     /// Full height of the main document window, flush against its right edge.
     case dockedToMainWindowRight
 }
@@ -119,6 +122,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             } else if let canvas = documentWindow().flatMap(Self.canvasRect) {
                 let size = panel.frame.size
                 var frame = NSRect(x: canvas.maxX - (placement == .besideColumn ? size.width + 12 : size.width / 2), y: canvas.midY - size.height / 2, width: size.width, height: size.height)
+                if placement == .centered, let window = documentWindow()?.frame { frame.origin.x = window.midX - size.width / 2 }
                 if placement == .besideOthers {
                     frame = Self.beside(NSApp.windows.filter { $0 !== panel && $0.isVisible && $0 is NSPanel }.map(\.frame), frame)
                 }
@@ -129,6 +133,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         }
         panel.makeKeyAndOrderFront(nil)
         remember(panel)
+        if placement == .centered { watchSheets() }
     }
 
     /// Shows the panel once more as it was left: the page it was on, and what is under way in it. False when it hasn't been made yet.
@@ -163,9 +168,12 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     /// Hides the panel without reporting a close.
     func close() {
         StudioColumn.shared.close(identifier)
-        guard let panel, panel.isVisible else { return }
+        guard let panel else { return }
+        // Hidden while another app is in front, it would be back with this one.
+        guard panel.isVisible else { removeSheetObservers(); panel.orderOut(nil); return }
         remember(panel)
         removeFrameObserver()
+        removeSheetObservers()
         dismissing = true
         panel.orderOut(nil)
         dismissing = false
@@ -279,7 +287,36 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         dockedWindow = nil
     }
 
+    private var sheetObservers: [NSObjectProtocol] = []
+    private func watchSheets() {
+        removeSheetObservers()
+        // One question may follow another, as Save's panel does "Save changes?": the panel isn't to come up between them. And
+        // one may have come while another app was in front and the panel hidden.
+        for (name, delay) in [(NSWindow.willBeginSheetNotification, 0), (NSWindow.didEndSheetNotification, 250), (NSApplication.didBecomeActiveNotification, 50)] {
+            sheetObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    self?.giveWayToSheet()
+                }
+            })
+        }
+        giveWayToSheet()
+    }
+    private func removeSheetObservers() {
+        for observer in sheetObservers { NotificationCenter.default.removeObserver(observer) }
+        sheetObservers.removeAll()
+        panel?.isFloatingPanel = true
+    }
+    private func giveWayToSheet() {
+        guard let panel, !sheetObservers.isEmpty else { return }
+        let asking = NSApp.windows.first { $0 !== panel && !($0 is NSPanel) && $0.attachedSheet != nil }
+        panel.isFloatingPanel = asking == nil
+        guard panel.isVisible else { return }
+        if let asking { panel.order(.below, relativeTo: asking.windowNumber) } else { panel.orderFront(nil) }
+    }
+
     func windowWillClose(_ notification: Notification) {
+        removeSheetObservers()
         if let panel { remember(panel) }
         if !dismissing { onClose?() }
     }

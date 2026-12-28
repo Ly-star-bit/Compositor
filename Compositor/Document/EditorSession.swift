@@ -1404,7 +1404,7 @@ final class EditorSession {
                     self.document?.photo = photo
                 }
                 if startsDocument, document != nil {
-                    if projectURL == nil { sourceImageURL = url }
+                    if projectURL == nil { sourceImageURL = url; beganFromFile?(url) }
                     // Read while the file's sandbox grant is still held: this defer runs before the one that drops it.
                     exposureInfo = ExposureInfo.read(from: url)
                     if !isMovie, let profile = psdProfile ?? CMYK.profile(ofImageAt: url) { proofProfile = CMYK.adopt(profile) }
@@ -1651,6 +1651,8 @@ final class EditorSession {
     /// Opens each artboard of a Photoshop file as a document of its own; set by the workspace, which makes the tabs.
     /// Without it (no workspace), a file with artboards imports as one canvas, as one without them does.
     @ObservationIgnored var opensArtboard: ((PSDDocument, String) async -> Void)?
+    /// Told of the file a document began as; set by the workspace, which keeps the list of recent ones.
+    @ObservationIgnored var beganFromFile: ((URL) -> Void)?
     /// The layer list's Export Layers as PNGs…; set by the project controller, which shows the panels.
     @ObservationIgnored var exportsLayers: (() async -> Void)?
     /// While Volumetric Light's depth model is downloading or loading, the first time it's used (`DepthModel`).

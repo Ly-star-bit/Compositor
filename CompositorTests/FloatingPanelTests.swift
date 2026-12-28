@@ -52,6 +52,43 @@ struct FloatingPanelTests {
         controller.close()
         session.closeColorPicker(commit: false)
     }
+    /// In the middle of the window, a panel would hide what that window asks: it goes under it until that's answered.
+    @Test func aCenteredPanelGivesWayToASheet() async throws {
+        let window = AskingWindow(contentRect: NSRect(x: 100, y: 100, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        let controller = FloatingPanelController(name: "testCenteredPanel")
+        defer { controller.close(); window.close() }
+        controller.show(title: "Files", content: Text("Files").frame(width: 300, height: 200), placement: .centered)
+        let panel = try #require(NSApp.windows.first { $0.identifier == controller.identifier } as? NSPanel)
+        #expect(panel.isFloatingPanel)
+        func ask(_ sheet: NSWindow?) async throws {
+            window.asked = sheet
+            NotificationCenter.default.post(name: sheet == nil ? NSWindow.didEndSheetNotification : NSWindow.willBeginSheetNotification, object: window)
+            for _ in 0..<100 where panel.isFloatingPanel == (sheet != nil) { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        try await ask(NSWindow())
+        #expect(!panel.isFloatingPanel && controller.isVisible)
+        try await ask(nil)
+        #expect(panel.isFloatingPanel && controller.isVisible)
+        // One question right after another: it stays under.
+        try await ask(NSWindow())
+        window.asked = nil
+        NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: window)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!panel.isFloatingPanel)
+        for _ in 0..<100 where !panel.isFloatingPanel { try await Task.sleep(for: .milliseconds(20)) }
+        // Asked while another app was in front and nothing could be told of it.
+        window.asked = NSWindow()
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        for _ in 0..<100 where panel.isFloatingPanel { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!panel.isFloatingPanel)
+        // Shown again while the window is asking, it opens under it.
+        controller.close()
+        controller.show(title: "Files", content: Text("Files").frame(width: 300, height: 200), placement: .centered)
+        #expect(!panel.isFloatingPanel)
+    }
+
     // Invert has no settings and so no editor; it is covered on its own.
     @Test(arguments: AdjustmentKind.allCases.filter(\.isEditable))
     func adjustmentEditorsUseMovableNonmodalPanels(_ kind: AdjustmentKind) async throws {
@@ -183,4 +220,10 @@ struct FloatingPanelTests {
         controller.close()
     }
 
+}
+
+/// A window that is asking something, without a sheet on the screen.
+private final class AskingWindow: NSWindow {
+    var asked: NSWindow?
+    override var attachedSheet: NSWindow? { asked }
 }

@@ -42,7 +42,7 @@ final class ProjectWorkspace {
         return false
     }
     /// As `canSwitchNow`, to put another project in front: an effects dialog is in the column until its OK or Cancel too.
-    private func canLeaveNow() -> Bool { canSwitchNow() && (current.session.effectsEditing == nil || !current.session.sayPanelIsOpen()) }
+    func canLeaveNow() -> Bool { canSwitchNow() && (current.session.effectsEditing == nil || !current.session.sayPanelIsOpen()) }
     init() {
         let first = ProjectTab(name: DefaultName.untitled)
         defer { attach(first) }
@@ -80,6 +80,7 @@ final class ProjectWorkspace {
         tab.session.filterMemory = filterMemory
         undoBudget.share(with: tab.session.history)
         if let other { tab.session.takeToolOptions(of: other.session) }
+        tab.session.beganFromFile = { RecentFiles.shared.note($0) }
         tab.session.opensArtboard = { [weak self, weak tab] document, name in
             guard let self, let tab else { return }
             let target: ProjectTab

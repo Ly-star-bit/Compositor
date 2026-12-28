@@ -225,7 +225,7 @@ struct AutosaveSettings: View {
                     HStack {
                         Text("Work from before is waiting to be recovered.").noteStyle()
                         Spacer()
-                        Button("Show…") { RecoveredProjectsPanel.show(autosave) }
+                        Button("Show…") { autosave.workspace.map(RecoveredProjectsPanel.show) }
                     }
                 }
             }

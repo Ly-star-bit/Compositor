@@ -24,7 +24,7 @@ final class ProjectAutosave {
     /// The last copy that couldn't be written, until one can: Settings says it for as long as it's so.
     private(set) var problem: String?
 
-    @ObservationIgnored private weak var workspace: ProjectWorkspace?
+    @ObservationIgnored private(set) weak var workspace: ProjectWorkspace?
     @ObservationIgnored private let store: RecoveryStore
     @ObservationIgnored private let defaults: UserDefaults
     /// Whether a mouse button is down: a drag the documents may know nothing of yet, such as a slider's.

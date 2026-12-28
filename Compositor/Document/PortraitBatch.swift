@@ -167,6 +167,8 @@ import Foundation
         let session = tab.session
         // Its undo steps go with the tab: the open documents give none of theirs up for them.
         session.history.budget = nil
+        // Nor are its files among the ones the person opened.
+        session.beganFromFile = nil
         // A RAW file is developed as shot, with no Develop sheet to wait on; a Photoshop file's conversion sheet can't be
         // answered in a batch, so it isn't opened.
         if RawImporter.matches(file) {

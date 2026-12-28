@@ -132,6 +132,12 @@ struct CompositorApp: App {
                     }
                         .configuredKeyboardShortcut("o").disabled(!applicationDelegate.projects.canStart)
                     Menu("Open Recent") {
+                        Button("Browse Recent Files…") {
+                            applicationDelegate.showEditor?()
+                            RecoveredProjectsPanel.show(applicationDelegate.workspace)
+                        }
+                            .assignableShortcut("Browse Recent Files")
+                        Divider()
                         ForEach(RecentProjects.shared.urls, id: \.self) { url in
                             Button(url.deletingPathExtension().lastPathComponent) {
                                 applicationDelegate.showEditor?()
@@ -141,7 +147,7 @@ struct CompositorApp: App {
                         Divider()
                         Button("Clear Menu") { RecentProjects.shared.clear() }
                             .assignableShortcut("Clear Open Recent")
-                            .disabled(RecentProjects.shared.urls.isEmpty)
+                            .disabled(RecentProjects.shared.urls.isEmpty && RecentFiles.shared.entries.isEmpty)
                     }
                         .disabled(!applicationDelegate.projects.canStart)
                     Button("Import…") { session.showsImporter = true }
@@ -171,7 +177,7 @@ struct CompositorApp: App {
                     Button("Close Project") {
                         if let window = NSApp.keyWindow,
                            window.identifier == SettingsWindowMarker.identifier || RetouchPanels.contains(window)
-                            || HistogramPanels.contains(window) || HistoryPanels.contains(window) {
+                            || HistogramPanels.contains(window) || HistoryPanels.contains(window) || RecoveredProjectsPanel.contains(window) {
                             window.close()
                             return
                         }

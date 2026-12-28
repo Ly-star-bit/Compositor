@@ -34,16 +34,16 @@ actor ImageExporter {
     }
 
     /// The Space-bar preview, saved in the project's QuickLook folder: the flattened image on white, a JPEG up to
-    /// 1,024 px on the long side, about 100–200 KB. Nil for canvases too large to flatten on every save.
+    /// 1,024 px on the long side, about 100–200 KB. A canvas too large to flatten on every save is shrunk first.
     /// Editing goes on while a project is saved, so half the cores are left to it: with all of them taken, a stroke stuttered.
-    func quickLookImages(_ snapshot: ProjectSnapshot) -> QuickLookImages? {
-        guard snapshot.manifest.width * snapshot.manifest.height <= 50_000_000,
-              let image = try? SnapshotCompositor.shown(snapshot, cores: ProcessInfo.processInfo.activeProcessorCount / 2),
+    func quickLookImages(_ snapshot: ProjectSnapshot) async -> QuickLookImages? {
+        guard snapshot.manifest.width * snapshot.manifest.height <= 50_000_000 else { return await smallQuickLookImages(snapshot) }
+        guard let image = try? SnapshotCompositor.shown(snapshot, cores: ProcessInfo.processInfo.activeProcessorCount / 2),
               let preview = try? scaledJPEG(image, longSide: 1024) else { return nil }
         return QuickLookImages(preview: preview)
     }
 
-    private func scaledJPEG(_ image: CGImage, longSide: CGFloat) throws -> Data {
+    func scaledJPEG(_ image: CGImage, longSide: CGFloat) throws -> Data {
         let scale = min(1, longSide / CGFloat(max(image.width, image.height)))
         let width = max(1, Int((CGFloat(image.width) * scale).rounded())), height = max(1, Int((CGFloat(image.height) * scale).rounded()))
         return try autoreleasepool {

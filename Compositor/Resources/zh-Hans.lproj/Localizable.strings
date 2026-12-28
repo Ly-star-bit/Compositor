@@ -2536,6 +2536,16 @@
 "Recover" = "恢复";
 "Recovering…" = "正在恢复…";
 "Recovering “%@”…" = "正在恢复“%@”…";
+"Recent Files" = "最近打开";
+"Browse Recent Files…" = "浏览最近打开的文件…";
+"Browse Recent Files" = "浏览最近打开的文件";
+"Not Saved" = "尚未存储";
+"Close" = "关闭";
+"Show in Finder" = "在访达中显示";
+"Recently Opened" = "最近打开";
+"Choose a project or a photo on this Mac" = "从这台 Mac 上选择项目或照片";
+"Opening “%@”…" = "正在打开“%@”…";
+"The projects and photos you open will be here." = "打开过的项目和照片会显示在这里。";
 "Recover All" = "全部恢复";
 "Never saved" = "从未存储";
 "%@ (Recovered)" = "%@（已恢复）";

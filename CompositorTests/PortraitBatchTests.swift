@@ -58,10 +58,15 @@ import UniformTypeIdentifiers
     @Test func theBatchsOwnTwoAreAsTheyWere() async throws {
         let folders = try Folders(); defer { folders.remove() }
         let file = try folders.photo("IMG.jpg"), batch = PortraitBatch(), workspace = ProjectWorkspace()
+        let passing = RecentFiles.shared.passingFolder
+        RecentFiles.shared.passingFolder = folders.to
+        defer { RecentFiles.shared.passingFolder = passing }
         for format in [PortraitBatch.Format.jpeg, .png] {
             await batch.run(files: [file], recipe: Self.recipe, into: folders.to, format: format, workspace: workspace)
             #expect(batch.failures.isEmpty && batch.done == 1, "\(batch.failures)")
         }
+        // Its photos aren't among the ones the person opened.
+        #expect(!RecentFiles.shared.entries.contains { $0.url.lastPathComponent == file.lastPathComponent })
         let written = try folders.written()
         #expect(Set(written.keys) == ["IMG-retouched.jpg", "IMG-retouched.png"])
         #expect(try await direct(file, png: false) == written["IMG-retouched.jpg"])

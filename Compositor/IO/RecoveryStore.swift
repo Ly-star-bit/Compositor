@@ -57,7 +57,7 @@ nonisolated enum RecoveryProblem: Error, Equatable {
 ///
 ///     Recovery/<run>/lock                       held locked for as long as that run of the app lasts
 ///     Recovery/<run>/<tab>/<number>/info.json   what the copy is of (`RecoveryRecord`)
-///     Recovery/<run>/<tab>/<number>/copy.comp   the copy, an ordinary project package
+///     Recovery/<run>/<tab>/<number>/copy.comp   the copy, an ordinary project package, with a preview to know it by
 ///
 /// A copy is written as `<number>.writing` and takes its own name once it's complete; only then does the one before it go,
 /// so there is always a whole one. A run whose lock can be taken has ended without quitting, and what it left is offered.
@@ -196,6 +196,16 @@ actor RecoveryStore {
                 }
                 try store(data, in: images.appendingPathComponent(file))
                 copy.others[file] = (digest, data.count)
+            }
+            guard await mayGoOn() else { throw CancellationError() }
+            let look = await ImageExporter.previews.smallQuickLookImages(snapshot)
+            assertIsolated()
+            try check()
+            // The copy is as good without it, so no room for it, or anything else, stops nothing.
+            if let look {
+                let preview = folder.appendingPathComponent("copy.comp/" + QuickLookImages.path)
+                try? FileManager.default.createDirectory(at: preview.deletingLastPathComponent(), withIntermediateDirectories: false)
+                if (try? store(look.preview, in: preview)) == nil { try? FileManager.default.removeItem(at: preview.deletingLastPathComponent()) }
             }
             try store(project.metadata, in: folder.appendingPathComponent("copy.comp/manifest.json"))
             var record = record
@@ -429,21 +439,27 @@ actor RecoveryStore {
 
     // MARK: The original
 
-    private static func bookmark(for url: URL) -> Data? {
+    static nonisolated func bookmark(for url: URL) -> Data? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         return (try? url.bookmarkData(options: .withSecurityScope)) ?? (try? url.bookmarkData())
     }
 
+    /// The file a bookmark was made for, wherever it is now; nil when it's gone, in the Trash or on a disk that isn't there.
+    static nonisolated func resolve(_ bookmark: Data) -> URL? {
+        for options in [[.withSecurityScope, .withoutUI, .withoutMounting], [.withoutUI, .withoutMounting]] as [URL.BookmarkResolutionOptions] {
+            var isStale = false
+            if let url = try? URL(resolvingBookmarkData: bookmark, options: options, relativeTo: nil, bookmarkDataIsStale: &isStale),
+               !isInTrash(url) { return url }
+        }
+        return nil
+    }
+    /// In the Trash of this Mac, or of another disk.
+    static nonisolated func isInTrash(_ url: URL) -> Bool { url.pathComponents.contains { $0 == ".Trash" || $0 == ".Trashes" } }
+
     /// The project file a copy belongs to, wherever it is now; nil when it's gone or out of reach.
     static nonisolated func original(of record: RecoveryRecord) -> URL? {
-        if let bookmark = record.originalBookmark {
-            for options in [[.withSecurityScope, .withoutUI, .withoutMounting], [.withoutUI, .withoutMounting]] as [URL.BookmarkResolutionOptions] {
-                var isStale = false
-                if let url = try? URL(resolvingBookmarkData: bookmark, options: options, relativeTo: nil, bookmarkDataIsStale: &isStale),
-                   !url.pathComponents.contains(".Trash") { return url }
-            }
-        }
+        if let url = record.originalBookmark.flatMap(resolve) { return url }
         guard let url = record.original, FileManager.default.isReadableFile(atPath: url.appendingPathComponent("manifest.json").path) else { return nil }
         return url
     }

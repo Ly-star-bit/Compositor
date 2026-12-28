@@ -38,6 +38,7 @@ enum ShortcutMenu: String, CaseIterable {
         case .file: return [
             command("New Canvas", "n", 1),
             command("Open Project", "o", 1, shown: "Open"),
+            command("Browse Recent Files"),
             command("Clear Open Recent"),
             command("Import"),
             command("Save", "s", 1),

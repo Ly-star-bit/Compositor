@@ -22,10 +22,12 @@ final class RecentProjects {
     func note(_ url: URL) {
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
         refresh()
+        RecentFiles.shared.note(url)
     }
     func clear() {
         NSDocumentController.shared.clearRecentDocuments(nil)
         refresh()
+        RecentFiles.shared.clear()
     }
     func refresh() {
         urls = NSDocumentController.shared.recentDocumentURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
