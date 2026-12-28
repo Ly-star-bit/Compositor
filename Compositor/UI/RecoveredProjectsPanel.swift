@@ -24,6 +24,8 @@ struct RecoveredProjectsList: View {
     let autosave: ProjectAutosave
     let close: () -> Void
     @State private var isWorking = false
+    @State private var recovering: Set<UUID> = []
+    @State private var workingName: String?
     @State private var problem: String?
     @State private var deleting: RecoveredCopy?
 
@@ -41,13 +43,21 @@ struct RecoveredProjectsList: View {
             }
             .frame(height: min(290, CGFloat(max(1, autosave.recovered.count)) * 58))
             Text(problem ?? " ").font(PanelText.note).foregroundStyle(.red).lineLimit(2)
-            PanelFooter {
-                Button { close() } label: { Text("Later").footerTitle() }.configuredNativeShortcut(.escape)
-                Button { Task { await recover(autosave.recovered) } } label: { Text("Recover All").footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
+            PanelFooter(leading: {
+                if isWorking {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(workingName.map { String(localized: "Recovering “\($0)”…") } ?? String(localized: "Recovering…"))
+                            .noteStyle().lineLimit(1)
+                    }
+                }
+            }) {
+                Button { close() } label: { Text("Later").footerTitle() }
+                    .configuredNativeShortcut(.escape).disabled(isWorking)
+                Button { startRecover(autosave.recovered) } label: { Text("Recover All").footerTitle() }
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary).disabled(isWorking)
             }
         }
-        .disabled(isWorking)
         .padding(24).frame(width: 520)
         .onChange(of: autosave.recovered.isEmpty) { _, isEmpty in if isEmpty { close() } }
         .alert("Delete the recovered copy of “\(deleting?.record.name ?? "")”?", isPresented: Binding(
@@ -65,8 +75,16 @@ struct RecoveredProjectsList: View {
             }
             .help(copy.record.original?.path ?? copy.record.name)
             Spacer(minLength: 8)
-            Button("Recover") { Task { await recover([copy]) } }
+            if recovering.contains(copy.id) {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Recovering…").noteStyle()
+                }
+            } else {
+                Button("Recover") { startRecover([copy]) }.disabled(isWorking)
+            }
             Button("Delete", systemImage: "trash") { deleting = copy }.labelStyle(.iconOnly).help("Delete")
+                .disabled(isWorking)
         }
         .frame(height: 57)
         .accessibilityElement(children: .contain)
@@ -81,9 +99,20 @@ struct RecoveredProjectsList: View {
         return parts.joined(separator: " · ")
     }
 
+    private func startRecover(_ copies: [RecoveredCopy]) {
+        Task { await recover(copies) }
+    }
+
     private func recover(_ copies: [RecoveredCopy]) async {
+        guard !isWorking else { return }
         isWorking = true
-        defer { isWorking = false }
+        recovering = Set(copies.map(\.id))
+        workingName = copies.count == 1 ? copies[0].record.name : nil
+        defer {
+            isWorking = false
+            recovering = []
+            workingName = nil
+        }
         problem = nil
         for copy in copies {
             if let reason = await autosave.recover(copy) {

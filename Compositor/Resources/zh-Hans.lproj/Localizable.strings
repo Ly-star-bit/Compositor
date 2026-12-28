@@ -2534,6 +2534,8 @@
 "Recovered Projects" = "恢复的项目";
 "Compositor didn’t quit normally. These projects had changes that weren’t saved." = "Compositor 上次未正常退出。以下项目有尚未存储的更改。";
 "Recover" = "恢复";
+"Recovering…" = "正在恢复…";
+"Recovering “%@”…" = "正在恢复“%@”…";
 "Recover All" = "全部恢复";
 "Never saved" = "从未存储";
 "%@ (Recovered)" = "%@（已恢复）";

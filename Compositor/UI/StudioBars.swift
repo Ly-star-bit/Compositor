@@ -1,50 +1,20 @@
 import SwiftUI
 
-/// Over the column, in the title bar: the name of the dialog in it, and the two panels that are windows of their own.
+/// Over the column, in the title bar: the name of the dialog in it, with the rest left for dragging the window.
 struct StudioColumnBar: View {
     let session: EditorSession
     let workspace: ProjectWorkspace?
 
     var body: some View {
-        // Beside a dialog's long name the signs alone.
-        ViewThatFits(in: .horizontal) {
-            row(isCompact: false)
-            row(isCompact: true)
+        ZStack(alignment: .leading) {
+            TitleBarDragArea().frame(minWidth: 6, idealWidth: 6, maxWidth: .infinity)
+            if let edit = StudioColumn.shared.edit {
+                Text(edit.title).font(PanelText.heading).foregroundStyle(CompositorAppearance.ink.opacity(0.92)).lineLimit(1)
+                    .accessibilityAddTraits(.isHeader).allowsHitTesting(false)
+            }
         }
         .padding(.leading, columnMargin)
-    }
-
-    private func row(isCompact: Bool) -> some View {
-        HStack(spacing: 6) {
-            ZStack(alignment: .leading) {
-                // What the buttons leave still drags the window, as beside the tabs.
-                TitleBarDragArea().frame(minWidth: 6, idealWidth: 6, maxWidth: .infinity)
-                if let edit = StudioColumn.shared.edit {
-                    Text(edit.title).font(PanelText.heading).foregroundStyle(CompositorAppearance.ink.opacity(0.92)).lineLimit(1)
-                        .accessibilityAddTraits(.isHeader).allowsHitTesting(false)
-                }
-            }
-            button("Camera Raw", symbol: "camera.aperture", isOn: session.filterEdit?.kind == .cameraRaw, isCompact: isCompact) { session.openCameraRaw() }
-                .help("Open Camera Raw on the selected layer")
-            if let workspace {
-                let isShown = RetouchPanels.isPortraitShown
-                button("Portrait", symbol: "person.crop.square", isOn: isShown, isCompact: isCompact) {
-                    if isShown { RetouchPanels.closePortrait() } else { RetouchPanels.showPortrait(workspace) }
-                }
-                .help(isShown ? "Close the Portrait Retouch panel" : "Open the Portrait Retouch panel")
-            }
-        }
         .frame(height: 30)
-    }
-
-    private func button(_ title: LocalizedStringKey, symbol: String, isOn: Bool, isCompact: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            let label = Label(title, systemImage: symbol)
-            // Said outright: in a title bar a label is its sign alone otherwise.
-            if isCompact { label.labelStyle(.iconOnly) } else { label.labelStyle(.titleAndIcon) }
-        }
-        .buttonStyle(StudioButtonStyle(on: isOn)).controlSize(.large).fixedSize()
-        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
