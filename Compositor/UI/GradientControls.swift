@@ -7,36 +7,42 @@ struct GradientControls: View {
         HStack(spacing: 12) {
             Text("Gradient").font(ToolHeaderStyle.titleFont)
             ScrollView(.horizontal) {
-                HStack(spacing: 12) {
+                HStack(spacing: 16) {
                     CompositorSegmentedPicker("Shape", selection: $session.gradientSettings.shape,
                                              options: GradientShape.allCases) {
                         Text($0.rawValue.localized)
                     }.fixedSize()
                     .help("Linear runs along the line; Radial spreads out from the start point")
-                    swatch
-                    Picker("Colors", selection: $session.gradientSettings.style) {
-                        ForEach(GradientStyle.allCases, id: \.self) { Text($0.rawValue.localized).tag($0) }
+                    HStack(spacing: 6) {
+                        swatch
+                        Picker("Colors", selection: $session.gradientSettings.style) {
+                            ForEach(GradientStyle.allCases, id: \.self) { Text($0.rawValue.localized).tag($0) }
+                        }
+                        .labelsHidden().fixedSize()
                     }
-                    .labelsHidden().fixedSize()
                     Toggle("Reverse", isOn: $session.gradientSettings.reversed)
-                    Text("Opacity").scrubbable(sensitivity: 0.01, value: $session.gradientSettings.opacity, range: 0.01...1)
-                    AppSlider(value: $session.gradientSettings.opacity, in: 0.01...1).frame(width: 100)
-                    TextField("Opacity", value: Binding<Double>(get: { Double(session.gradientSettings.opacity * 100) },
-                                                                set: { session.gradientSettings.opacity = $0.isFinite ? CGFloat(min(100, max(1, $0)) / 100) : 1 }),
-                              format: .number.precision(.fractionLength(0)))
-                    .frame(width: 42).textFieldStyle(.roundedBorder)
-                    .arrowSteps(value: { Double(session.gradientSettings.opacity * 100) },
-                                change: { session.gradientSettings.opacity = CGFloat(min(100, max(1, $0)) / 100) })
-                    .help("Press 1–9 for 10–90%, 0 for 100%")
-                    .unitSuffix("%")
+                    HStack(spacing: 6) {
+                        Text("Opacity").rowLabel().scrubbable(sensitivity: 0.01, value: $session.gradientSettings.opacity, range: 0.01...1)
+                        AppSlider(value: $session.gradientSettings.opacity, in: 0.01...1).frame(width: 100)
+                        TextField("Opacity", value: Binding<Double>(get: { Double(session.gradientSettings.opacity * 100) },
+                                                                    set: { session.gradientSettings.opacity = $0.isFinite ? CGFloat(min(100, max(1, $0)) / 100) : 1 }),
+                                  format: .number.precision(.fractionLength(0)))
+                        .frame(width: ToolHeaderStyle.percent).textFieldStyle(.compositor)
+                        .arrowSteps(value: { Double(session.gradientSettings.opacity * 100) },
+                                    change: { session.gradientSettings.opacity = CGFloat(min(100, max(1, $0)) / 100) })
+                        .help("Press 1–9 for 10–90%, 0 for 100%")
+                        .unitSuffix("%")
+                    }
                 }
             }
             .scrollIndicators(.never)
             Spacer(minLength: 0)
             if session.isMaskSelected { Text("Mask").foregroundStyle(.secondary) }
             if session.gradientEdit != nil {
-                Button("Cancel") { session.cancelGradient() }
-                Button("Apply") { Task { await session.commitGradient() } }
+                HStack(spacing: 8) {
+                    Button("Cancel") { session.cancelGradient() }
+                    Button("Apply") { Task { await session.commitGradient() } }.buttonStyle(.borderedProminent)
+                }
             }
         }
         .padding(.horizontal, 18).toolHeaderBar().releasesFocusOnCommit(session)
@@ -46,7 +52,7 @@ struct GradientControls: View {
     /// Current colors, over a checkerboard so transparency reads as transparency.
     private var swatch: some View {
         let colors = session.gradientColors(mask: false).map { Color(cgColor: $0) }
-        let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PanelCorner.small, style: .continuous)
         return Canvas { context, size in
             let tile: CGFloat = 4
             for row in 0..<Int(ceil(size.height / tile)) {
@@ -59,7 +65,7 @@ struct GradientControls: View {
         .background(.white)
         .overlay { LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing) }
         .clipShape(shape)
-        .overlay { shape.strokeBorder(.black.opacity(0.5), lineWidth: 1) }
+        .overlay { shape.strokeBorder(CompositorAppearance.swatchEdge, lineWidth: 1) }
         .frame(width: 56, height: 18)
         .accessibilityHidden(true)
     }

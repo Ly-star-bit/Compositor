@@ -9,15 +9,19 @@ struct CameraRawSkinToneRow: View {
 
     var body: some View {
         if let edit, !session.editsCameraRawLayer || edit.cameraRawMask != nil {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("Skin Tone").font(.subheadline)
-                    if edit.findsSkinTone { ProgressView().controlSize(.small) }
-                    Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 4) {
+                RawChoiceRow(title: "Skin Tone") {
                     if let tone = edit.settings.cameraRaw.skinTone { target(tone, edit) } else { start(edit) }
+                    if edit.findsSkinTone { ProgressView().controlSize(.small) }
                 }
                 if let tone = edit.settings.cameraRaw.skinTone {
-                    if let group = tone.group { people(group, edit) }
+                    if let group = tone.group {
+                        HStack(alignment: .top, spacing: 8) {
+                            people(group, edit).frame(maxWidth: .infinity, alignment: .leading)
+                            if let person = edit.chosenInSkinTone?.person { leaveOut(person, edit).fixedSize().frame(height: 30) }
+                        }
+                        .padding(.vertical, 4)
+                    }
                     if edit.samplesSkinTone {
                         note(tone.group != nil && edit.chosenInSkinTone == nil ? "Click evenly lit skin. Whoever it is on goes by that color."
                              : "Click evenly lit skin of the color all of it should have.")
@@ -35,7 +39,7 @@ struct CameraRawSkinToneRow: View {
                     }
                 }
                 if let message = edit.skinToneMessage {
-                    Label(message, systemImage: "exclamationmark.triangle").font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Label(message, systemImage: "exclamationmark.triangle").font(PanelText.note).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -54,21 +58,12 @@ struct CameraRawSkinToneRow: View {
     /// The slider, for everyone or for the one chosen.
     private func amount(_ tone: CameraRawSkinTone, _ edit: FilterEdit) -> some View {
         let chosen = edit.chosenInSkinTone
-        return HStack(alignment: .bottom, spacing: 8) {
-            RawSliderRow(title: "Uniformity", value: chosen?.person.uniformity ?? tone.uniformity, range: 0...100,
-                         defaultValue: chosen == nil ? CameraRawSkinTone.usual : tone.uniformity,
-                         help: "How far the skin is drawn to one color. Light and shade stay; toward 100, freckles and flushed cheeks fade too.",
-                         set: { session.setSkinToneUniformity($0) }, reset: { session.setSkinToneUniformity(nil) },
-                         target: [AnyHashable("Skin Tone"), AnyHashable(chosen?.index)])
-                .disabled(chosen?.person.isLeftOut == true)
-                .opacity(chosen?.person.isLeftOut == true ? 0.5 : 1)
-            if let person = chosen?.person {
-                Button(person.isLeftOut ? "Put Back" : "Leave Out") { session.leaveOutOfSkinTone(!person.isLeftOut) }
-                    .controlSize(.small)
-                    .disabled(edit.findsSkinTone || edit.committing)
-                    .help(person.isLeftOut ? "Even out this person’s skin again" : "Leave this person’s skin as it is")
-            }
-        }
+        return RawSliderRow(title: "Uniformity", value: chosen?.person.uniformity ?? tone.uniformity, range: 0...100,
+                            defaultValue: chosen == nil ? CameraRawSkinTone.usual : tone.uniformity,
+                            help: "How far the skin is drawn to one color. Light and shade stay; toward 100, freckles and flushed cheeks fade too.",
+                            set: { session.setSkinToneUniformity($0) }, reset: { session.setSkinToneUniformity(nil) },
+                            target: [AnyHashable("Skin Tone"), AnyHashable(chosen?.index)])
+            .disabled(chosen?.person.isLeftOut == true)
     }
 
     // MARK: Several people
@@ -85,6 +80,13 @@ struct CameraRawSkinToneRow: View {
                             })
             .disabled(edit.findsSkinTone || edit.committing)
             .onDisappear { if let masks = edit.cameraRawMask { point(nil, leaving: nil, masks) } }
+    }
+
+    private func leaveOut(_ person: SkinToneGroup.Person, _ edit: FilterEdit) -> some View {
+        Button(person.isLeftOut ? "Put Back" : "Leave Out") { session.leaveOutOfSkinTone(!person.isLeftOut) }
+            .controlSize(.small)
+            .disabled(edit.findsSkinTone || edit.committing)
+            .help(person.isLeftOut ? "Even out this person’s skin again" : "Leave this person’s skin as it is")
     }
 
     /// From left to right as they are now, which a flipped canvas turns round, by their numbers there.
@@ -140,7 +142,7 @@ struct CameraRawSkinToneRow: View {
     }
 
     private func note(_ text: LocalizedStringKey) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).noteStyle()
     }
 }
 

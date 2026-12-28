@@ -8,7 +8,7 @@ struct StrayHairsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Takes flyaway strands out of the background, onto a new layer. The photo stays as it is.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .noteStyle()
             PanelSliders {
                 PanelSlider(title: "Amount", value: value(\.amount), range: StrayHairsSettings.percent, unit: "%")
                     .help("From only the plainest single strands to nearly all, and closer to the hair")
@@ -18,23 +18,19 @@ struct StrayHairsSheet: View {
                     .help("How far from the hair to look; 100 is about a head’s width")
             }
             .disabled(!edit.isReady)
-            HStack {
-                Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.showStrayHairs() }))
-                Spacer()
-                if edit.isWorking || edit.isApplying {
-                    ProgressView().controlSize(.small)
-                    Text(edit.isReady ? "Working…" : "Finding the hair…").foregroundStyle(.secondary)
-                }
-            }
-            .frame(height: 20)
             if let text = edit.problem ?? edit.note {
                 Text(text).foregroundStyle(edit.problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange)).fixedSize(horizontal: false, vertical: true)
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelRemoveStrayHairs() }.configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") { Task { await session.commitRemoveStrayHairs() } }
+            PanelFooter {
+                Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.showStrayHairs() }))
+            } buttons: {
+                if edit.isWorking || edit.isApplying {
+                    ProgressView().controlSize(.small)
+                    Text(edit.isReady ? "Working…" : "Finding the hair…").font(PanelText.note).foregroundStyle(CompositorAppearance.secondaryText)
+                        .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(-1).help(edit.isReady ? "Working…" : "Finding the hair…")
+                }
+                Button { session.cancelRemoveStrayHairs() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { Task { await session.commitRemoveStrayHairs() } } label: { Text("OK").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent).disabled(!edit.canFinish)
             }
         }

@@ -18,6 +18,16 @@ struct ShapeControls: View {
     var body: some View {
         HStack(spacing: 12) {
             Text("Shape").font(ToolHeaderStyle.titleFont)
+            ScrollView(.horizontal) { controls }.scrollIndicators(.never)
+        }
+        .multilineTextAlignment(.trailing)
+        .padding(.horizontal, 18).toolHeaderBar().releasesFocusOnCommit(session)
+        .disabled(session.showsBusy || !session.hasDocument)
+        .onChange(of: session.colorPicker?.color) { _, _ in session.previewShapeColor() }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 16) {
             CompositorSegmentedPicker("Shape", selection: Binding(get: { session.shapeKind }, set: { kind in
                 session.cancelShape()
                 session.shapeKind = kind
@@ -27,7 +37,7 @@ struct ShapeControls: View {
             }.fixedSize()
             .help("Shift-U (or Tab) steps through Rectangle, Ellipse and Line")
             HStack(spacing: 6) {
-                Text(showsStroke ? "Fill" : "Color")
+                Text(showsStroke ? "Fill" : "Color").rowLabel()
                 Button { session.openShapeFillPicker() } label: {
                     ColorSwatch(color: Color(nsColor: session.displayedShapeFill.nsColor))
                 }
@@ -40,21 +50,22 @@ struct ShapeControls: View {
             }
             if showsStroke {
                 HStack(spacing: 6) {
-                    Text("Stroke")
+                    Text("Stroke").rowLabel()
                     Button { session.openShapeStrokePicker() } label: {
                         ColorSwatch(color: Color(nsColor: session.displayedShapeStroke.nsColor))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stroke color")
-                    Text("Width").scrubbable(sensitivity: 1, value: strokeWidth, range: 0...5000,
+                    Text("Width").rowLabel().scrubbable(sensitivity: 1, value: strokeWidth, range: 0...5000,
                                              onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
+                        .padding(.leading, 10)
                     // The slider covers everyday widths; typing or scrubbing reaches up to 5000.
                     AppSlider(value: Binding(get: { min(50, strokeWidth.wrappedValue) },
                                           set: { strokeWidth.wrappedValue = $0.rounded() }), in: 0...50,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         .frame(width: 100)
                     TextField("Width", value: strokeWidth, format: .number.precision(.fractionLength(0)))
-                        .frame(width: 48).textFieldStyle(.roundedBorder)
+                        .frame(width: 48).textFieldStyle(.compositor)
                         .arrowSteps(value: { session.displayedStrokeWidth },
                                     change: { session.setDisplayedStrokeWidth($0) })
                 }
@@ -62,7 +73,7 @@ struct ShapeControls: View {
             }
             if showsLine {
                 HStack(spacing: 6) {
-                    Text("Width").scrubbable(sensitivity: 1, value: lineWidth, range: 1...5000,
+                    Text("Width").rowLabel().scrubbable(sensitivity: 1, value: lineWidth, range: 1...5000,
                                              onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
                     // The slider covers everyday widths; typing or scrubbing reaches up to 5000.
                     AppSlider(value: Binding(get: { min(50, lineWidth.wrappedValue) },
@@ -70,12 +81,12 @@ struct ShapeControls: View {
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         .frame(width: 100)
                     TextField("Width", value: lineWidth, format: .number.precision(.fractionLength(0)))
-                        .frame(width: 48).textFieldStyle(.roundedBorder)
+                        .frame(width: 48).textFieldStyle(.compositor)
                         .arrowSteps(value: { session.displayedLineWidth },
                                     change: { session.setDisplayedLineWidth($0) })
                 }
                 HStack(spacing: 6) {
-                    Text("Style")
+                    Text("Style").rowLabel()
                     Picker("Style", selection: Binding(get: { session.displayedLineStyle },
                                                       set: { session.setDisplayedLineStyle($0) })) {
                         ForEach(ShapeLineStyle.allCases, id: \.self) { style in
@@ -87,7 +98,7 @@ struct ShapeControls: View {
                 .help(editsLine ? "Dashes of the selected line; they grow with its width"
                       : "Solid, dashed or dotted; dashes grow with the line's width")
                 HStack(spacing: 6) {
-                    Text("Cap")
+                    Text("Cap").rowLabel()
                     Picker("Cap", selection: Binding(get: { session.displayedLineCap },
                                                     set: { session.setDisplayedLineCap($0) })) {
                         ForEach(ShapeLineCap.allCases, id: \.self) { cap in
@@ -101,14 +112,14 @@ struct ShapeControls: View {
             }
             if showsRadius {
                 HStack(spacing: 6) {
-                    Text("Radius").scrubbable(sensitivity: 1, value: cornerRadius, range: 0...5000,
+                    Text("Radius").rowLabel().scrubbable(sensitivity: 1, value: cornerRadius, range: 0...5000,
                                               onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
                     AppSlider(value: Binding(get: { min(200, cornerRadius.wrappedValue) },
                                           set: { cornerRadius.wrappedValue = $0.rounded() }), in: 0...200,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
                         .frame(width: 100)
                     TextField("Radius", value: cornerRadius, format: .number.precision(.fractionLength(0)))
-                        .frame(width: 48).textFieldStyle(.roundedBorder)
+                        .frame(width: 48).textFieldStyle(.compositor)
                         .arrowSteps(value: { session.displayedCornerRadius },
                                     change: { session.setDisplayedCornerRadius($0) })
                 }
@@ -124,11 +135,7 @@ struct ShapeControls: View {
                           ? "Set a radius above 0 to use smooth corners."
                           : "Use smooth squircle corners at 60% smoothing, matching Figma's iOS setting")
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18).toolHeaderBar().releasesFocusOnCommit(session)
-        .disabled(session.showsBusy || !session.hasDocument)
-        .onChange(of: session.colorPicker?.color) { _, _ in session.previewShapeColor() }
     }
 
     private var strokeWidth: Binding<Double> {

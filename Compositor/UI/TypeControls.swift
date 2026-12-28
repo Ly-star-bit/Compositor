@@ -18,7 +18,7 @@ struct TypeControls: View {
         HStack(spacing: 12) {
             Text("Type").font(ToolHeaderStyle.titleFont)
             ScrollView(.horizontal) {
-                HStack(spacing: 10) {
+                HStack(spacing: 16) {
                     TypeFontPicker(fontName: Binding(get: {
                         guard let draft = session.textDraft else { return session.currentTextStyle.fontName }
                         let selection = draft.selection
@@ -39,7 +39,7 @@ struct TypeControls: View {
                     })
                         .frame(width: 210).help("Font face, including bold and italic variants")
                     HStack(spacing: 6) {
-                        Text("Size").scrubbable(sensitivity: 1, value: value(\.fontSize), range: 1...2000, step: 1)
+                        Text("Size").rowLabel().scrubbable(sensitivity: 1, value: value(\.fontSize), range: 1...2000, step: 1)
                         TextField("Size", value: number(\.fontSize), format: .number).frame(width: 52)
                             .focused($editingSize)
                             // Return applies the size and hands the keys back: to the text being edited, or the canvas.
@@ -48,7 +48,7 @@ struct TypeControls: View {
                                         change: { stepped in session.changeTextStyle { $0.fontSize = CGFloat(min(2000, max(1, stepped))) } })
                     }
                     HStack(spacing: 6) {
-                        Text("Color")
+                        Text("Color").rowLabel()
                         Button { session.openTextColorPicker() } label: {
                             let color = session.typeColor
                             ColorSwatch(color: Color(red: color.red, green: color.green, blue: color.blue))
@@ -64,10 +64,10 @@ struct TypeControls: View {
                                     Image(systemName: "character")
                                     Image(systemName: vertical ? "arrow.down" : "arrow.right").imageScale(.small)
                                 }
-                                .frame(width: 34, height: 26)
+                                .frame(width: 34, height: 24)
                                 .background(selected ? CompositorAppearance.ink.opacity(0.14) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 4))
-                                .contentShape(RoundedRectangle(cornerRadius: 4))
+                                            in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .help(vertical ? String(localized: "Vertical text, in columns from right to left") : String(localized: "Horizontal text"))
@@ -85,11 +85,11 @@ struct TypeControls: View {
                                 Image(systemName: alignment == .left ? "text.alignleft" : alignment == .center ? "text.aligncenter" : "text.alignright")
                                     // Turned a quarter, the lines are the columns, from right to left.
                                     .rotationEffect(.degrees(vertical ? 90 : 0))
-                                    .frame(width: 30, height: 26)
+                                    .frame(width: 30, height: 24)
                                     .background(selected ? CompositorAppearance.ink.opacity(0.14) : .clear,
-                                                in: RoundedRectangle(cornerRadius: 4))
+                                                in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
                                     // Without this the glyph's own strokes are the only thing a click lands on.
-                                    .contentShape(RoundedRectangle(cornerRadius: 4))
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .help(Self.alignTitle(alignment, vertical: vertical))
@@ -97,35 +97,41 @@ struct TypeControls: View {
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
-                    Text("Tracking").scrubbable(sensitivity: 1, value: value(\.tracking), range: -100...1000, step: 1)
-                    TextField("Tracking", value: number(\.tracking), format: .number).frame(width: 45)
-                        .arrowSteps(value: { Double(session.currentTextStyle.tracking) },
-                                    change: { stepped in session.changeTextStyle { $0.tracking = CGFloat(stepped) } })
-                    Text("Leading").scrubbable(sensitivity: 1, value: value(\.leading), range: 0...5000, step: 1)
-                    // 0 means Auto: the field is left empty so its "Auto" placeholder shows through.
-                    TextField("Leading", text: Binding(get: {
-                        let leading = session.currentTextStyle.leading
-                        return leading > 0 ? String(Int(leading.rounded())) : ""
-                    }, set: { typed in
-                        let value = Double(typed.trimmingCharacters(in: .whitespaces)) ?? 0
-                        session.changeTextStyle { $0.leading = CGFloat(max(0, min(5000, value))) }
-                    }), prompt: Text("Auto"))
-                        .frame(width: 52)
-                        .arrowSteps(value: { Double(session.currentTextStyle.lineHeight) },
-                                    change: { stepped in session.changeTextStyle { $0.leading = CGFloat(max(0, stepped)) } })
-                        .help(session.currentTextStyle.isVertical
-                              ? String(localized: "Column width, middle to middle. Empty or 0 is Auto: 120% of the font size.")
-                              : String(localized: "Line height, baseline to baseline. Empty or 0 is Auto: 120% of the font size."))
+                    HStack(spacing: 6) {
+                        Text("Tracking").rowLabel().scrubbable(sensitivity: 1, value: value(\.tracking), range: -100...1000, step: 1)
+                        TextField("Tracking", value: number(\.tracking), format: .number).frame(width: 52)
+                            .arrowSteps(value: { Double(session.currentTextStyle.tracking) },
+                                        change: { stepped in session.changeTextStyle { $0.tracking = CGFloat(stepped) } })
+                    }
+                    HStack(spacing: 6) {
+                        Text("Leading").rowLabel().scrubbable(sensitivity: 1, value: value(\.leading), range: 0...5000, step: 1)
+                        // 0 means Auto: the field is left empty so its "Auto" placeholder shows through.
+                        TextField("Leading", text: Binding(get: {
+                            let leading = session.currentTextStyle.leading
+                            return leading > 0 ? String(Int(leading.rounded())) : ""
+                        }, set: { typed in
+                            let value = Double(typed.trimmingCharacters(in: .whitespaces)) ?? 0
+                            session.changeTextStyle { $0.leading = CGFloat(max(0, min(5000, value))) }
+                        }), prompt: Text("Auto"))
+                            .frame(width: 52)
+                            .arrowSteps(value: { Double(session.currentTextStyle.lineHeight) },
+                                        change: { stepped in session.changeTextStyle { $0.leading = CGFloat(max(0, stepped)) } })
+                            .help(session.currentTextStyle.isVertical
+                                  ? String(localized: "Column width, middle to middle. Empty or 0 is Auto: 120% of the font size.")
+                                  : String(localized: "Line height, baseline to baseline. Empty or 0 is Auto: 120% of the font size."))
+                    }
                 }
             }.scrollIndicators(.never)
             if session.textDraft != nil {
-                Button("Cancel") { session.cancelText() }
-                Button("Done") { _ = session.finishText() }
+                HStack(spacing: 8) {
+                    Button("Cancel") { session.cancelText() }
+                    Button("Done") { _ = session.finishText() }.buttonStyle(.borderedProminent)
+                }
             } else {
                 Button("Edit Text") { session.editActiveText() }.disabled(session.activeLayer?.liveText == nil)
             }
         }
-        .textFieldStyle(.roundedBorder).padding(.horizontal, 18).toolHeaderBar()
+        .textFieldStyle(.compositor).multilineTextAlignment(.trailing).padding(.horizontal, 18).toolHeaderBar()
         .disabled(!session.hasDocument || session.showsBusy)
         .onChange(of: session.colorPicker?.color) { _, _ in session.previewTextColor() }
     }

@@ -7,7 +7,7 @@ struct LassoControls: View {
         HStack(spacing: 12) {
             Text(session.tool == .marquee ? "Marquee" : session.tool == .wand ? "Magic" : "Lasso").font(ToolHeaderStyle.titleFont)
             ScrollView(.horizontal) {
-                HStack(spacing: 12) {
+                HStack(spacing: 16) {
                     if session.tool == .marquee {
                         CompositorSegmentedPicker("Shape", selection: Binding(get: { session.marqueeKind }, set: { kind in
                             session.cancelLasso()
@@ -52,7 +52,7 @@ struct LassoControls: View {
                         Toggle("Anti-alias", isOn: $session.selectionAntialiased)
                             .help(session.tool == .wand && session.wandMode == .object ? "Smooth the detected object outline; turn off for the raw pixel mask" : "Smooth selection edges; turn off for hard pixel edges")
                     }
-                    Divider().frame(height: 18)
+                    Divider().frame(height: 16)
                     modifyControls
                 }
             }
@@ -63,19 +63,20 @@ struct LassoControls: View {
                 Button("Deselect") { session.deselect() }.disabled(!session.canEditSelection)
             }
         }
+        .multilineTextAlignment(.trailing)
         .padding(.horizontal, 18).toolHeaderBar().releasesFocusOnCommit(session)
         .disabled(session.showsBusy || !session.hasDocument)
     }
 
     /// Tolerance, sample size, which pixels to read, and whether matches must connect.
     private var wandControls: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 16) {
             HStack(spacing: 6) {
-                Text("Tolerance").scrubbable(sensitivity: 1, value: $session.wandSettings.tolerance, range: 0...255)
+                Text("Tolerance").rowLabel().scrubbable(sensitivity: 1, value: $session.wandSettings.tolerance, range: 0...255)
                 TextField("Tolerance", value: Binding(get: { session.wandSettings.tolerance },
                                                       set: { session.wandSettings.tolerance = min(255, max(0, $0)) }),
                           format: .number)
-                    .frame(width: ToolHeaderStyle.threeDigits).textFieldStyle(.roundedBorder)
+                    .frame(width: ToolHeaderStyle.threeDigits).textFieldStyle(.compositor)
                     .arrowSteps(value: { Double(session.wandSettings.tolerance) },
                                 change: { session.wandSettings.tolerance = Int(min(255, max(0, $0.rounded()))) })
             }
@@ -96,18 +97,18 @@ struct LassoControls: View {
     }
 
     private var objectSelectionControls: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 16) {
             CompositorSegmentedPicker("Sample", selection: $session.objectSelectionSettings.sampleAllLayers,
                                      options: [false, true]) {
                 $0 ? Text("All Layers") : Text("This Layer")
             }.fixedSize()
             .help("Analyze the active layer only, or every visible layer as shown")
             HStack(spacing: 6) {
-                Text("Edge").scrubbable(sensitivity: 1, value: $session.objectSelectionSettings.edgeOffset, range: -10...10)
+                Text("Edge").rowLabel().scrubbable(sensitivity: 1, value: $session.objectSelectionSettings.edgeOffset, range: -10...10)
                 TextField("Edge", value: Binding(get: { session.objectSelectionSettings.edgeOffset },
                                                  set: { session.objectSelectionSettings.edgeOffset = min(10, max(-10, $0)) }),
                           format: .number)
-                    .frame(width: ToolHeaderStyle.threeDigits).textFieldStyle(.roundedBorder)
+                    .frame(width: ToolHeaderStyle.threeDigits).textFieldStyle(.compositor)
                     .arrowSteps(value: { Double(session.objectSelectionSettings.edgeOffset) },
                                 change: { session.objectSelectionSettings.edgeOffset = Int(min(10, max(-10, $0.rounded()))) })
             }
@@ -121,11 +122,11 @@ struct LassoControls: View {
     /// Expand, Contract and Feather, sharing one pixel amount (1–500, default 5); all disabled without a selection.
     private var modifyControls: some View {
         HStack(spacing: 6) {
-            Text("Size").scrubbable(sensitivity: 1, value: $session.selectionModifyAmount, range: 1...500)
+            Text("Size").rowLabel().scrubbable(sensitivity: 1, value: $session.selectionModifyAmount, range: 1...500)
             TextField("Size", value: Binding(get: { session.selectionModifyAmount },
                                              set: { session.selectionModifyAmount = min(500, max(1, $0)) }),
                       format: .number)
-                .frame(width: ToolHeaderStyle.threeDigits).textFieldStyle(.roundedBorder)
+                .frame(width: ToolHeaderStyle.threeDigits).textFieldStyle(.compositor)
                 .arrowSteps(value: { Double(session.selectionModifyAmount) },
                             change: { session.selectionModifyAmount = Int(min(500, max(1, $0.rounded()))) })
             ToolHeaderPill {
@@ -253,7 +254,7 @@ struct SelectionAmountSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
-                Text("Amount").frame(minWidth: 60, alignment: .leading)
+                Text("Amount").rowLabel(.body).frame(minWidth: 60, alignment: .leading)
                     .scrubbable(sensitivity: 1,
                                 value: Binding<Int>(get: { amount ?? 1 }, set: { input = String($0) }),
                                 range: 1...maximum)
@@ -261,20 +262,18 @@ struct SelectionAmountSheet: View {
                                       set: { input = String(Int($0.rounded())) }),
                        in: 1...Double(maximum))
                 TextField("Amount", text: $input)
-                    .frame(width: 56).textFieldStyle(.roundedBorder)
+                    .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor)
                     .multilineTextAlignment(.trailing).focused($focused)
                     .arrowSteps(editing: focused, stepper: stepper, value: { Double(amount ?? 1) },
                                 change: { input = String(min(maximum, max(1, Int($0.rounded())))) })
                     .unitSuffix("px")
             }
             Text("Enter a whole number from 1 to \(maximum) px.")
-                .font(.callout).foregroundStyle(.secondary)
+                .noteStyle()
                 .opacity(amount == nil ? 1 : 0)
-            Divider()
-            HStack {
+            PanelFooter {
                 Button("Cancel") { session.selectionAmountOperation = nil }
                     .configuredNativeShortcut(.escape)
-                Spacer()
                 Button("OK") {
                     if let amount { session.confirmSelectionAmount(amount) }
                 }

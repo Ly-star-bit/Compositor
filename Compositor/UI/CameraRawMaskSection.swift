@@ -14,8 +14,9 @@ struct CameraRawMaskSection: View {
             VStack(alignment: .leading, spacing: 0) {
                 header(masks)
                 if !masks.isFolded {
-                    VStack(alignment: .leading, spacing: 10) { content(masks) }
-                        .padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 14)
+                    VStack(alignment: .leading, spacing: 8) { content(masks) }
+                        .font(PanelText.row)
+                        .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 12)
                 }
             }
             // Clothes asked for before their model was downloaded are masked as soon as it is.
@@ -36,15 +37,15 @@ struct CameraRawMaskSection: View {
                     .rotationEffect(.degrees(masks.isFolded ? 0 : 90))
                     .foregroundStyle(.secondary)
                     .frame(width: 10)
-                Text("Mask").font(.system(size: 13, weight: .semibold))
+                Text("Mask").font(PanelText.heading)
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Mask")
-        .padding(.horizontal, 8).frame(height: 30)
-        .background(CompositorAppearance.ink.opacity(masks.isFolded ? 0.035 : 0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 8).frame(height: 28)
+        .background(CompositorAppearance.ink.opacity(masks.isFolded ? 0.035 : 0.06), in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
     }
 
     @ViewBuilder private func content(_ masks: CameraRawMaskEdit) -> some View {
@@ -60,14 +61,14 @@ struct CameraRawMaskSection: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text(finding.part != nil ? "Looking for people…" : finding == .person ? "Looking for the person…" : "Looking for the subject…")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .noteStyle()
             }
         }
         if masks.waiting != nil, case .downloading = SelfieModelDownload.shared.state {
             Label("The model that finds clothes is downloading. The mask is made as soon as it’s here.", systemImage: "arrow.down.circle")
-                .font(.caption).fixedSize(horizontal: false, vertical: true)
+                .font(PanelText.note).fixedSize(horizontal: false, vertical: true)
         } else if let message = masks.message {
-            Label(message, systemImage: "exclamationmark.triangle").font(.caption).fixedSize(horizontal: false, vertical: true)
+            Label(message, systemImage: "exclamationmark.triangle").font(PanelText.note).fixedSize(horizontal: false, vertical: true)
             if masks.waiting != nil {
                 Button("Open Settings") {
                     UserDefaults.standard.set(CompositorSettingsView.aiPage, forKey: CompositorSettingsView.pageKey)
@@ -78,7 +79,7 @@ struct CameraRawMaskSection: View {
             }
         }
         if masks.startsColorRange { startingColor }
-        else if let shape = masks.recipe.shape { controls(shape, masks) }
+        else if let shape = masks.recipe.shape { VStack(alignment: .leading, spacing: 4) { controls(shape, masks) } }
         else if masks.recipe.base != nil {
             note("This mask was painted or put together, so it has no one shape to change. Paint on it with the Brush, or add, subtract or intersect another shape.")
         }
@@ -98,7 +99,7 @@ struct CameraRawMaskSection: View {
     }
 
     private func note(_ text: LocalizedStringKey) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).noteStyle()
     }
 
     // MARK: Making one
@@ -123,7 +124,7 @@ struct CameraRawMaskSection: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: symbol).font(.system(size: 14)).frame(height: 16)
-                Text(title).font(.system(size: 10)).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title).font(PanelText.tiny).lineLimit(1).minimumScaleFactor(0.8)
             }
             .foregroundStyle(chosen ? Color.accentColor : Color.primary)
             .frame(maxWidth: .infinity).frame(height: 44)
@@ -152,8 +153,7 @@ struct CameraRawMaskSection: View {
             slider("High", \.high, shape, reset: 100, range: shape.low...100, track: .opposing(.black, .white), help: "The brightest tone the layer applies to in full.")
             slider("High Smoothness", \.highSmoothness, shape, reset: 0, help: "How gently it fades out in tones brighter than that.")
         case .color:
-            HStack(spacing: 10) {
-                Text("Color").foregroundStyle(.secondary)
+            RawChoiceRow(title: "Color") {
                 Button { session.openCameraRawMaskColorPicker() } label: {
                     ColorSwatch(color: Color(.sRGB, red: shape.color.red, green: shape.color.green, blue: shape.color.blue), size: 20)
                 }

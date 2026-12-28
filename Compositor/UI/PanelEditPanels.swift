@@ -44,13 +44,13 @@ struct PanelSlider: View {
         let step = pow(10, Double(decimals))
         let rounded = Binding(get: { value }, set: { value = min(range.upperBound, max(range.lowerBound, ($0 * step).rounded() / step)) })
         HStack(spacing: 10) {
-            Text(title).fixedSize()
+            Text(title).rowLabel(.body).fixedSize()
                 .background(GeometryReader { Color.clear.preference(key: PanelLabelWidthKey.self, value: $0.size.width) })
                 .frame(width: labelWidth, alignment: .leading)
                 .scrubbable(sensitivity: 1 / step, value: rounded, range: range)
             AppSlider(value: rounded, in: range)
             TextField(title, value: rounded, format: .number.precision(.fractionLength(0...decimals)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
                 .arrowSteps(ArrowStep.step(in: range), value: { value }, change: { rounded.wrappedValue = $0 })
                 .unitSuffix(unit)
         }

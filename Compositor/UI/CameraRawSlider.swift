@@ -101,7 +101,7 @@ struct RawTrack: View {
     @State private var resetting = false
     @State private var lastKnobPress: Date?
 
-    static let knob: CGFloat = 12
+    static let knob = SliderGeometry.knobSize.width
 
     /// The fraction whose knob is centered at `x` on a track `width` wide.
     static func fraction(atX x: CGFloat, width: CGFloat) -> Double {
@@ -121,20 +121,15 @@ struct RawTrack: View {
                         .overlay { if colorScheme == .light { Capsule().strokeBorder(.black.opacity(0.14), lineWidth: 0.5) } }
                         .frame(width: width, height: 3).offset(y: middle - 1.5)
                 } else {
-                    Capsule().fill(CompositorAppearance.ink.opacity(0.16)).frame(width: width, height: 2).offset(y: middle - 1)
-                    Capsule().fill(CompositorAppearance.ink.opacity(0.6))
+                    Capsule().fill(SliderColors.track).frame(width: width, height: 2).offset(y: middle - 1)
+                    Capsule().fill(grab != nil ? Color.accentColor : SliderColors.fill)
                         .frame(width: abs(x - zero), height: 2).offset(x: min(x, zero), y: middle - 1)
                     if origin > 0, origin < 1 {
                         Capsule().fill(CompositorAppearance.ink.opacity(0.4)).frame(width: 1.5, height: 7)
                             .offset(x: zero - 0.75, y: middle - 3.5)
                     }
                 }
-                Circle().fill(Color(white: 0.94))
-                    .shadow(color: .black.opacity(0.4), radius: 1, y: 0.5)
-                    .overlay { if colorScheme == .light { Circle().strokeBorder(.black.opacity(0.2), lineWidth: 0.5) } }
-                    .frame(width: Self.knob, height: Self.knob)
-                    .scaleEffect(grab != nil ? 1.2 : 1)
-                    .animation(.easeOut(duration: 0.12), value: grab != nil)
+                SliderKnob(held: grab != nil)
                     .offset(x: x - Self.knob / 2, y: middle - Self.knob / 2)
             }
             .frame(width: width, height: proxy.size.height, alignment: .topLeading)
@@ -163,13 +158,22 @@ struct RawTrack: View {
         .frame(minWidth: 40, maxWidth: .infinity)
         .frame(height: 16)
         .pointerStyle(.default)
-        .opacity(isEnabled ? 1 : 0.45)
+        .modifier(FadesWhenDisabled())
     }
 }
 
-/// A Camera Raw slider as Camera Raw lays it out: its name on the left and its value on the right, signed where it goes
-/// both ways and brighter once it's moved, with the slider under them across the column. A double-click on the name or
-/// the knob puts it back; the name scrubs, and the value takes typing and the arrow keys.
+/// Fainter while disabled, as one picture, so the track doesn't show through the knob. Not grouped otherwise: a panel of
+/// sixty sliders is drawn at each step of a drag.
+private struct FadesWhenDisabled: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @ViewBuilder func body(content: Content) -> some View {
+        if isEnabled { content } else { content.compositingGroup().opacity(0.45) }
+    }
+}
+
+/// A Camera Raw slider on one line: its name in a column of its own, the slider, and its value, signed where it goes both
+/// ways. The name and the value are quiet until it's moved, so a glance down the panel shows what was changed. A
+/// double-click on the name or the knob puts it back; the name scrubs, and the value takes typing and the arrow keys.
 struct RawSliderRow: View {
     let title: LocalizedStringResource
     let value: Double
@@ -204,24 +208,32 @@ struct RawSliderRow: View {
 
     private var content: some View {
         let step = pow(10, Double(decimals))
-        return VStack(spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title).foregroundStyle(.secondary)
-                    .help(help)
-                    .onTapGesture(count: 2, perform: reset)
-                    .scrubbable(sensitivity: 1 / step, value: Binding(get: { value }, set: set), range: range)
-                Spacer(minLength: 8)
-                RawValueField(title: title, value: value, range: range, decimals: decimals, moved: value != defaultValue, set: set)
-                    .help(help)
-            }
+        return HStack(spacing: 8) {
+            Text(title).rawName(moved: value != defaultValue)
+                .help(help)
+                .onTapGesture(count: 2, perform: reset)
+                .scrubbable(sensitivity: 1 / step, value: Binding(get: { value }, set: set), range: range)
             CameraRawSlider(value: value, range: range, track: track, help: help,
                             onChange: { raw in
                                 if let drag { drag(raw) } else { set((raw * step).rounded() / step) }
                             },
                             onReset: reset)
+            RawValueField(title: title, value: value, range: range, decimals: decimals, moved: value != defaultValue, set: set)
+                .help(help)
         }
+        .frame(height: 24)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+    }
+}
+
+extension View {
+    /// The name in front of one of Camera Raw's rows, in the column they all have: quiet until the row is moved.
+    func rawName(moved: Bool = false) -> some View {
+        foregroundStyle(moved ? AnyShapeStyle(.primary) : AnyShapeStyle(CompositorAppearance.secondaryText)).rowLabel()
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(width: CameraRawControls.labelWidth, alignment: .leading)
+            .contentShape(Rectangle())
     }
 }
 
@@ -233,6 +245,7 @@ struct RawValueField: View {
     let decimals: Int
     let moved: Bool
     let set: (Double) -> Void
+    @FocusState private var focused: Bool
 
     var body: some View {
         let step = pow(10, Double(decimals))
@@ -242,13 +255,52 @@ struct RawValueField: View {
                   format: .number.precision(.fractionLength(decimals)).sign(strategy: sign))
             .textFieldStyle(.plain)
             .multilineTextAlignment(.trailing)
-            .font(.callout.monospacedDigit())
-            .foregroundStyle(moved ? Color.primary : Color.secondary)
-            .frame(width: 50)
-            .padding(.horizontal, 5).padding(.vertical, 1)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .font(PanelText.row.monospacedDigit())
+            .frame(width: CompositorFieldStyle.sliderWidth - 12)
+            // The digits themselves: a text field keeps its own color, whatever style it's given.
+            .opacity(moved || focused ? 1 : 0.65)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .fieldBox(focused: focused)
+            .focused($focused)
             .arrowSteps(ArrowStep.step(in: range), value: { value }, change: { stepped in
                 set(min(range.upperBound, max(range.lowerBound, (stepped * step).rounded() / step)))
             })
     }
+}
+
+/// A choice from a menu among Camera Raw's sliders: its name in their names' column, so the menu starts where they do.
+struct RawChoiceRow<Choice: View>: View {
+    let title: LocalizedStringResource
+    @ViewBuilder let choice: Choice
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).rawName()
+            choice.labelsHidden()
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 24)
+    }
+}
+
+/// The name of a group of rows in a section, a hairline running from it to the rows' right edge, and at the end of that
+/// what goes for the whole group, as an eyedropper.
+struct RawGroupTitle<Accessory: View>: View {
+    let title: LocalizedStringResource
+    /// It opens the section, so it needs no space above it.
+    var first = false
+    @ViewBuilder let accessory: Accessory
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).groupTitle(first: true)
+            Rectangle().fill(CompositorAppearance.ink.opacity(0.1)).frame(height: 1)
+            accessory
+        }
+        .frame(minHeight: 20).padding(.top, first ? 0 : 8)
+    }
+}
+
+extension RawGroupTitle where Accessory == EmptyView {
+    init(title: LocalizedStringResource, first: Bool = false) { self.init(title: title, first: first) { EmptyView() } }
 }

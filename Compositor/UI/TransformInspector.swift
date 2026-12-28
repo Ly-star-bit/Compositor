@@ -42,20 +42,25 @@ struct TransformInspector: View {
                                               set: { session.transformAutoSelect = $0 != held.contains(.command) }))
               .help("Select layers by clicking the canvas. Hold Command to turn it the other way while you click.")
               .accessibilityIdentifier("transformAutoSelect")
+              .padding(.trailing, 4)
           Toggle("Show Controls", isOn: $session.showsTransformControls)
               .help("Show the transform box and handles (⌘H). When hidden, drag anywhere to move the layer.")
+              .padding(.trailing, 4)
           ScrollView(.horizontal) {
+            // What belongs together is closer: the two halves of a place or a size, then the next.
             HStack(spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 // X and Y are the reference point's place on the document, as Photoshop's options bar shows them.
                 field("X", value: pivotPoint.x) { value, number in value.origin.x += number - value.point(pivot).x }.fixedSize()
                 field("Y", value: pivotPoint.y) { value, number in value.origin.y += number - value.point(pivot).y }.fixedSize()
+                    .padding(.trailing, 4)
                 TransformValueField(layerID: session.activeLayerID, label: "W", suffix: "%", fieldWidth: Self.scaleField, value: percent(value.size.width, of: pixelSize.width), range: 0.1...30_000, finish: finish, returned: releaseFocus) { resize(toPercent: $0, width: true) }.fixedSize()
                 TransformValueField(layerID: session.activeLayerID, label: "H", suffix: "%", fieldWidth: Self.scaleField, value: percent(value.size.height, of: pixelSize.height), range: 0.1...30_000, finish: finish, returned: releaseFocus) { resize(toPercent: $0, width: false) }.fixedSize()
                 // Shift flips the lock while dragging a handle, and the button shows it flipped.
                 Toggle(isOn: Binding(get: { session.locksTransformRatio != held.contains(.shift) },
                                      set: { session.locksTransformRatio = $0 != held.contains(.shift) })) { Image(systemName: "link") }
-                    .toggleStyle(.button).help("Lock aspect ratio. Hold Shift while dragging a handle to turn it the other way.")
+                    .toggleStyle(PillToggleStyle()).help("Lock aspect ratio. Hold Shift while dragging a handle to turn it the other way.")
+                    .padding(.trailing, 4)
                 TransformValueField(layerID: session.activeLayerID, label: "Scale", suffix: "%", fieldWidth: Self.scaleField, value: value.scalePercent(pixelSize: pixelSize), range: 0.1...30_000, finish: finish, returned: releaseFocus) { number in
                     change("Scale") { value in
                         guard number > 0 else { return }
@@ -63,22 +68,23 @@ struct TransformInspector: View {
                         value = value.scaled(width: factor, height: factor, about: pivot)
                     }
                 }.fixedSize().help("Scale width and height together, about the reference point")
-                TransformValueField(layerID: session.activeLayerID, label: "°", fieldWidth: Self.shortField, value: value.rotation, range: -360...360, finish: finish, returned: releaseFocus) { number in
+                    .padding(.trailing, 4)
+                TransformValueField(layerID: session.activeLayerID, label: "°", symbol: "angle", suffix: "°", fieldWidth: Self.shortField, value: value.rotation, range: -360...360, finish: finish, returned: releaseFocus) { number in
                     // About the reference point, as a drag on the box turns it.
                     change("°") { value in value = value.rotated(by: number.truncatingRemainder(dividingBy: 360) - value.rotation, about: pivot) }
                 }.fixedSize()
 
             // Numbers describe an ordinary transform; while distorted, the corners are the controls.
             }.disabled((!session.canTransform && session.transformEdit == nil) || session.transformEdit?.corners != nil)
-            HStack(spacing: 12) {
-                Divider().frame(height: 16)
+            HStack(spacing: 8) {
+                Divider().frame(height: 16).padding(.trailing, 4)
                 // One word for both fields, as the bar is crowded: H leans the box sideways, V up and down.
-                Text("Skew").font(.caption).foregroundStyle(.secondary)
+                Text("Skew").rowLabel()
                 TransformValueField(layerID: session.activeLayerID, label: "H", suffix: "°", fieldWidth: Self.shortField, value: session.transformEdit?.skew.x ?? 0, range: -89...89, finish: finish, returned: releaseFocus) { skew(horizontal: $0) }.fixedSize()
                     .help("Skew the box sideways by an angle, as Command-Shift dragging a side handle does")
                 TransformValueField(layerID: session.activeLayerID, label: "V", suffix: "°", fieldWidth: Self.shortField, value: session.transformEdit?.skew.y ?? 0, range: -89...89, finish: finish, returned: releaseFocus) { skew(vertical: $0) }.fixedSize()
                     .help("Skew the box up and down by an angle, as Command-Shift dragging a side handle does")
-                ReferencePointLocator(session: session)
+                ReferencePointLocator(session: session).padding(.leading, 4)
             }.disabled(!session.canTransform && session.transformEdit == nil)
             // Sampling and the flips sit behind one button: the bar has to leave room for Warp at its end.
             Button { showingMore.toggle() } label: { Image(systemName: "ellipsis.circle") }
@@ -96,7 +102,7 @@ struct TransformInspector: View {
                         .frame(width: 170)
                         .disabled((!session.canTransform && session.transformEdit == nil) || session.transformEdit?.corners != nil)
                         HStack(spacing: 8) {
-                            Text("Flip").font(.caption).foregroundStyle(.secondary)
+                            Text("Flip").rowLabel()
                             ToolHeaderPill(segmentWidth: 34) {
                                 Button { flip(horizontal: true) } label: {
                                     Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
@@ -124,19 +130,21 @@ struct TransformInspector: View {
             }
             .disabled(!session.canStartWarp)
             }
-                .padding(.horizontal, 18)
+                .padding(.trailing, 18)
           }.scrollIndicators(.never)
           }
           // Only an edit that waits for them — typed values, ⌘T, a distortion — has anything to cancel or apply. A
           // handle drag applies itself on release, and ghosted buttons after it read as the pixels being resampled,
           // which they never are. Left in place unseen, so Escape and Return still reach a drag in progress.
           let pending = session.transformEdit?.persistent == true
-          HStack(spacing: 12) {
+          HStack(spacing: 8) {
               Button("Cancel") { session.cancelTransform() }.configuredNativeShortcut(.escape)
                   .disabled(session.transformEdit == nil)
               Button("Apply") { session.commitTransform(); releaseFocus() }.configuredNativeShortcut(.return)
                   .disabled(session.transformEdit == nil).accessibilityIdentifier("applyTransform")
           }
+          // Unseen, they leave their room to the numbers.
+          .fixedSize().frame(width: pending ? nil : 0, alignment: .trailing)
           .opacity(pending ? 1 : 0).allowsHitTesting(pending).accessibilityHidden(!pending)
           .animation(.easeOut(duration: 0.12), value: pending)
         }.padding(.trailing, 18).toolHeaderBar().releasesFocusOnCommit(session)
@@ -145,12 +153,12 @@ struct TransformInspector: View {
     /// 100% scale: the layer's pixels (a blank layer's size before this edit, so typing doesn't compound).
     private var held: NSEvent.ModifierFlags { HeldModifiers.shared.flags }
     private var pixelSize: CGSize { session.transformPixelSize ?? session.activeLayer?.size ?? value.size }
-    /// Room for four digits for rotation, up to five digits and a decimal for Scale (e.g. 87.67 or 125.50), and six and
-    /// a half for position and size, which run to five and a sign or a decimal: 7.6 points a digit at the bar's
-    /// 12-point text, and 8 for a field border's padding.
-    static let shortField: CGFloat = 38
-    static let scaleField: CGFloat = 50
-    static let longField: CGFloat = 57
+    /// Room for three digits, a sign and a decimal for an angle (-12.5), four and a decimal for Scale (87.67 or 125.50),
+    /// and five, a sign and a decimal for a place, which has no unit: 7.6 points a digit at the bar's 12-point text, 12
+    /// for the field's padding, and the unit with 2 before it. No wider, so Warp at the bar's end stays in sight.
+    static let shortField: CGFloat = 52
+    static let scaleField: CGFloat = 64
+    static let longField: CGFloat = 62
 
     private func field(_ label: String, value: CGFloat, range: ClosedRange<CGFloat> = -30_000...30_000,
                        set: @escaping (inout LayerTransform, CGFloat) -> Void) -> some View {
@@ -247,11 +255,26 @@ private struct ReferencePointLocator: View {
     }
 }
 
+/// A switch drawn as the bar's pills are, its symbol in the accent color while it's on: on is how it usually is, and a
+/// filled button was the loudest thing in the bar.
+private struct PillToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        ToolHeaderPill(segmentWidth: 34) {
+            Button { configuration.isOn.toggle() } label: {
+                configuration.label.foregroundStyle(configuration.isOn ? Color.accentColor : Color.secondary)
+            }
+        }
+        .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
+    }
+}
+
 struct TransformValueField: View {
     /// Whose value it is. The field outlives a change of layer (making the bar's controls again took most of the time
     /// selecting one did), so what's being typed for one layer is dropped when another is selected.
     var layerID: UUID? = nil
     let label: String
+    /// Drawn in the label's place.
+    var symbol: String? = nil
     var suffix: String? = nil
     /// The text box's own width, when it's narrower than the space it's given: Scale and rotation take four digits.
     var fieldWidth: CGFloat? = nil
@@ -267,15 +290,21 @@ struct TransformValueField: View {
     @State private var text = ""
     @State private var stepper = ArrowStepper()
     @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var isEnabled
     var body: some View {
-        HStack(spacing: 4) {
-            Text(label.localized).font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 6) {
+            Group { if let symbol { Image(systemName: symbol) } else { Text(label.localized) } }
+                // A single letter, or a symbol, is quieter than a word.
+                .font(label.count > 1 ? PanelText.row : PanelText.note)
+                .foregroundStyle(label.count > 1 ? CompositorAppearance.rowText : CompositorAppearance.secondaryText)
+                .opacity(isEnabled ? 1 : 0.45)
                 .scrubbable(sensitivity: step, value: Binding(get: { value }, set: { newValue in
                     change(newValue)
                     text = Self.formatted(Double(newValue))
                 }), range: range, step: step, onEnd: finish)
             TextField(label.localized, text: $text)
-                .textFieldStyle(.roundedBorder).focused($focused)
+                .textFieldStyle(.compositor).focused($focused)
+                .multilineTextAlignment(.trailing)
                 .frame(width: fieldWidth)
                 .accessibilityIdentifier("transform\(label)")
                 .onAppear { sync() }
@@ -296,7 +325,7 @@ struct TransformValueField: View {
                                 change(CGFloat(stepped))
                                 text = Self.formatted(stepped)
                             })
-            if let suffix { Text(suffix).font(.caption).foregroundStyle(.secondary) }
+                .unitSuffix(suffix ?? "")
         }
     }
     private func sync() { text = Self.formatted(Double(value)) }

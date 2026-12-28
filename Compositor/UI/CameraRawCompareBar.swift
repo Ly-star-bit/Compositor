@@ -12,8 +12,6 @@ struct CameraRawCompareBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("Before and After").font(.caption).lineLimit(1).minimumScaleFactor(0.8)
-                .frame(width: CameraRawControls.labelWidth, alignment: .leading)
             Picker("Before and After", selection: Binding(get: { edit?.compare.split ?? .off }, set: { edit?.compare.split = $0 })) {
                 Text("Off").tag(CameraRawCompare.Split.off)
                 Image(systemName: "rectangle.split.2x1").tag(CameraRawCompare.Split.vertical)
@@ -39,10 +37,7 @@ struct CameraRawCompareBar: View {
     private var holdButton: some View {
         let held = edit?.compare.showsBefore == true
         return Label(held ? "Showing Original" : "Hold to Compare", systemImage: "eye")
-            .font(.caption).lineLimit(1).minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity, minHeight: 22)
-            .background(held ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .contentShape(Rectangle())
+            .holdButton(held: held, height: 24)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in if edit?.preview == true, !held { edit?.compare.showsBefore = true } }
                 .onEnded { _ in edit?.compare.showsBefore = false })

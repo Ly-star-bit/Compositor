@@ -66,7 +66,7 @@ struct HistoryPanelView: View {
                     .help("Keep the document as it is now, to come back to at any time until it’s closed. Snapshots aren’t saved with the project.")
                 Spacer(minLength: 0)
             }
-            .padding(.top, 10).padding(.horizontal, 4)
+            .padding(.top, 10)
         }
         .padding(12)
         // The panel is sized once, when it opens.
@@ -90,17 +90,16 @@ struct HistoryPanelView: View {
 
     @ViewBuilder private func snapshots(_ history: DocumentHistory) -> some View {
         HStack {
-            Text("Snapshots")
+            Text("Snapshots").font(PanelText.group).foregroundStyle(CompositorAppearance.secondaryText).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             if history.retainedBySnapshots > 0 {
-                Text(ByteCountFormatter.string(fromByteCount: Int64(history.retainedBySnapshots), countStyle: .memory)).monospacedDigit()
+                Text(ByteCountFormatter.string(fromByteCount: Int64(history.retainedBySnapshots), countStyle: .memory)).monospacedDigit().noteStyle()
             }
         }
-        .font(.caption).foregroundStyle(.secondary)
-        .padding(.horizontal, 8).padding(.bottom, 4)
+        .padding(.horizontal, 8).frame(height: Self.rowHeight)
         .help("What the snapshots keep in memory beside the document as it is. It counts toward the memory undo may use: older steps make room for it, but a snapshot goes only when you delete it.")
         // Four at a time, and half of a fifth to say there are more.
-        ScrollView {
+        PanelScrollView(fades: false) {
             VStack(spacing: 0) { ForEach(history.snapshots) { row($0) } }
         }
         .frame(height: Self.rowHeight * min(4.5, CGFloat(history.snapshots.count)))
@@ -109,18 +108,17 @@ struct HistoryPanelView: View {
 
     private func row(_ snapshot: DocumentHistory.State) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: "camera").font(.caption).foregroundStyle(.secondary).frame(width: 16)
             if renaming == snapshot.id {
-                TextField("Name", text: $name).textFieldStyle(.roundedBorder).controlSize(.small).focused($editsName)
+                TextField("Name", text: $name).textFieldStyle(.compositor).controlSize(.small).focused($editsName)
                     .onSubmit(finishRenaming)
                     .onExitCommand { renaming = nil }
                     .onChange(of: editsName) { _, editing in if !editing { finishRenaming() } }
             } else {
                 Text(snapshot.name).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
-                Text(snapshot.date, format: .dateTime.hour().minute()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(snapshot.date, format: .dateTime.hour().minute()).font(PanelText.note.monospacedDigit()).foregroundStyle(CompositorAppearance.secondaryText)
                 Button("Delete", systemImage: "trash") { deleting = snapshot }
-                    .labelStyle(.iconOnly).buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                    .labelStyle(.iconOnly).buttonStyle(.plain).font(PanelText.note).foregroundStyle(.secondary)
                     .help("Delete")
             }
         }
@@ -157,7 +155,7 @@ struct HistoryPanelView: View {
         // The first state is shown with the note above it.
         let shown = here == 0 && history.droppedSteps > 0 ? Self.goneID : current
         return ScrollViewReader { proxy in
-            ScrollView {
+            PanelScrollView(fades: false) {
                 // Lazy, all of its rows being as high: with a hundred, each step made laid every one out again.
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if history.droppedSteps > 0 {
@@ -186,7 +184,7 @@ struct HistoryPanelView: View {
 
     /// Steps there were and can't be gone to any more.
     private func gone(_ text: String, limit: Int) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        Text(text).noteStyle().lineLimit(1)
             .padding(.horizontal, 8).frame(height: Self.rowHeight)
             .help("Compositor keeps the last \(limit) steps, or fewer when they take too much memory. A snapshot keeps a state for as long as the document is open.")
     }

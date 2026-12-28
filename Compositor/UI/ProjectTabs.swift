@@ -340,9 +340,11 @@ private struct OverflowMenuAnchor: NSViewRepresentable {
 }
 
 struct EditorToolbarPillStyle: ButtonStyle {
-    static let fill = CompositorAppearance.gray(dark: 0.19, light: 0.92)
-    static let inactiveTabFill = CompositorAppearance.gray(dark: 45.0 / 255.0, light: 0.96)
-    private static let pressedFill = CompositorAppearance.gray(dark: 0.25, light: 0.87)
+    /// The strip they lie on, a step darker than the tool bar under it in Light as in Dark.
+    static let strip = CompositorAppearance.gray(dark: 31.0 / 255, light: CompositorAppearance.lightRulerWhite)
+    static let fill = CompositorAppearance.gray(dark: 0.19, light: 0.98)
+    static let inactiveTabFill = CompositorAppearance.gray(dark: 45.0 / 255.0, light: 0.94)
+    private static let pressedFill = CompositorAppearance.gray(dark: 0.25, light: 0.84)
     static let inactiveTabText = Color.secondary.opacity(0.85)
     var circular = false
     @Environment(\.isEnabled) private var enabled

@@ -51,7 +51,7 @@ struct ContentView: View {
                 Divider()
             }
             if session.tool == .eyedropper {
-                HStack(spacing: 16) {
+                HStack(spacing: 12) {
                     Text("Eyedropper").font(ToolHeaderStyle.titleFont)
                     Toggle("Sample Ring", isOn: $session.showsSampleRing).toggleStyle(.checkbox)
                     Spacer()
@@ -136,7 +136,7 @@ struct ContentView: View {
     // Split again for 1.1: the chain outgrew the type checker once more.
     @ViewBuilder private var editorChrome: some View {
         editorStack
-        .background(CompositorAppearance.editorBackground)
+        .background(CompositorAppearance.editorBackground, ignoresSafeAreaEdges: [])
         .background {
             if let applicationDelegate, applicationDelegate.projects.workspace == nil {
                 ProjectWindowBridge(controller: applicationDelegate.projects).frame(width: 0, height: 0)
@@ -218,6 +218,8 @@ struct ContentView: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
+        // The window's color shows there instead (see `ProjectWindowView`).
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
 
     var body: some View {
@@ -399,8 +401,9 @@ private struct EditorStatusBar: View {
         HStack(spacing: 16) {
             if let document = session.document {
                 Text(session.viewport.zoom, format: .percent.precision(.fractionLength(0...1)))
-                    .frame(width: 62, alignment: .leading).accessibilityIdentifier("zoomStatus")
-                Text("\(document.width) × \(document.height) px").accessibilityIdentifier("canvasDimensions")
+                    // Wide enough for all but a deep zoom, so what follows stays put while zooming.
+                    .frame(minWidth: 42, alignment: .leading).accessibilityIdentifier("zoomStatus")
+                Text(verbatim: "\(document.width) × \(document.height) px").accessibilityIdentifier("canvasDimensions")
                 if let draft = session.shapeDraft, let size = session.dragOutSize {
                     Text(draft.kind == .line ? String(localized: "Line \(size.text)") : String(localized: "Shape \(size.text)"))
                         .accessibilityIdentifier("shapeDimensions")

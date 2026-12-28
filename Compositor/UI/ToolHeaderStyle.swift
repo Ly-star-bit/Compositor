@@ -3,12 +3,13 @@ import SwiftUI
 /// Shared metrics keep tool switching from changing typography or canvas layout.
 enum ToolHeaderStyle {
     static let height: CGFloat = 42
-    static let titleFont = Font.system(size: 13, weight: .semibold)
-    static let controlFont = Font.system(size: 12)
-    /// Number boxes sized for their digits, at the bar's 12-point text (7.6 points a digit) and a field border's 8 points
-    /// of padding: three for a selection's amounts, five for the zoom.
-    static let threeDigits: CGFloat = 31
-    static let fiveDigits: CGFloat = 46
+    static let titleFont = PanelText.heading
+    static let controlFont = PanelText.row
+    /// Number boxes sized for their digits, at the bar's 12-point text (7.6 points a digit) and a field's 12 points of
+    /// padding: three for a selection's amounts, three and a percent sign for most, five and one for the zoom.
+    static let threeDigits: CGFloat = 36
+    static let percent: CGFloat = 50
+    static let fiveDigits: CGFloat = 64
 }
 
 /// Related icon buttons joined into one pill, with a thin divider between them.
@@ -47,23 +48,16 @@ private struct ToolHeaderPillButtonStyle: ButtonStyle {
 }
 
 extension View {
-    /// Keeps a unit ("%", "px") tight against its field so the two read as one value,
-    /// regardless of the wider spacing between controls in a bar.
-    func unitSuffix(_ unit: String, spacing: CGFloat = 2) -> some View {
-        HStack(spacing: spacing) {
-            self
-            Text(unit)
-        }
+    /// A unit ("%", "px") after the number, inside its field; an empty one leaves the field without.
+    func unitSuffix(_ unit: String) -> some View {
+        environment(\.fieldUnit, unit.isEmpty ? nil : FieldUnit(view: AnyView(Text(unit))))
     }
 
     /// Lets a field without a separate label use its unit as the drag target.
     func unitSuffix<Value: BinaryFloatingPoint>(_ unit: String, scrubValue: Binding<Value>,
-                                                sensitivity: Value, range: ClosedRange<Value>, step: Value? = nil,
-                                                spacing: CGFloat = 2) -> some View {
-        HStack(spacing: spacing) {
-            self
-            Text(unit).scrubbable(sensitivity: sensitivity, value: scrubValue, range: range, step: step)
-        }
+                                                sensitivity: Value, range: ClosedRange<Value>, step: Value? = nil) -> some View {
+        environment(\.fieldUnit, FieldUnit(view: AnyView(
+            Text(unit).scrubbable(sensitivity: sensitivity, value: scrubValue, range: range, step: step))))
     }
 
     func toolHeaderBar() -> some View {

@@ -312,17 +312,19 @@ struct KeyboardShortcutsSettings: View {
             HStack(spacing: 7) {
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
                     .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 10)
-                Text(menu.title).font(.headline)
+                Text(menu.title).font(SettingsText.title)
                 Spacer(minLength: 0)
             }
-            .frame(height: 24).contentShape(Rectangle())
+            .frame(height: Self.rowHeight).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
     }
+    /// A menu's name and a command under it, which a button for its key fills.
+    private static let rowHeight: CGFloat = 26
     private func row(_ definition: ShortcutDefinition) -> some View {
         HStack {
-            Text(definition.name)
+            Text(definition.name).font(SettingsText.name)
             Spacer()
             ShortcutRecorder(chord: draft[definition.id] ?? definition.original,
                 recording: recording == definition.id,
@@ -331,7 +333,7 @@ struct KeyboardShortcutsSettings: View {
                     if let chord { draft[definition.id] = chord }
                     recording = nil
                 })
-                .frame(width: 150, height: 26)
+                .frame(width: 150, height: Self.rowHeight)
                 // Only on the shortcut being recorded, so the list isn't a column of them.
                 .overlay(alignment: .trailing) {
                     if recording == definition.id, !(draft[definition.id] ?? definition.original).isNone {
@@ -347,12 +349,15 @@ struct KeyboardShortcutsSettings: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SettingsPageTitle(title: "Shortcuts").padding(.bottom, 6)
-            Text("Click a shortcut, then press its new key combination, or ⊗ to remove it. Changes apply when you save.")
-                .foregroundStyle(.secondary)
-            TextField("Search shortcuts", text: $search).textFieldStyle(.roundedBorder)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                SettingsPageTitle(title: "Shortcuts")
+                Text("Click a shortcut, then press its new key combination, or ⊗ to remove it. Changes apply when you save.")
+                    .noteStyle()
+            }
+            .padding(.bottom, 6)
+            TextField("Search shortcuts", text: $search).textFieldStyle(.compositor)
+            PanelScrollView(margin: 12) {
+                LazyVStack(alignment: .leading, spacing: 4) {
                     // Menu by menu, closed until asked for: there are over a hundred commands. A search shows only what it
                     // finds, and the menus and groups that is in.
                     ForEach(ShortcutMenu.allCases.filter { !matches(in: "Menus", $0).isEmpty }, id: \.self) { menu in
@@ -361,17 +366,17 @@ struct KeyboardShortcutsSettings: View {
                         if isOpen { ForEach(matches(in: "Menus", menu)) { row($0).padding(.leading, 17) } }
                     }
                     ForEach(["Canvas & Layers", "Text Editing"].filter { !matches(in: $0).isEmpty }, id: \.self) { group in
-                        Text(group.localized).font(.headline).padding(.top, 8)
+                        Text(group.localized).font(SettingsText.title).frame(height: Self.rowHeight).padding(.top, 8)
                         ForEach(matches(in: group)) { row($0) }
                     }
                     // The fixed keys and gestures are the end of the full list, not a search result.
                     if search.isEmpty {
                         Divider().padding(.vertical, 8)
-                        Text("Contextual keys & mouse gestures").font(.headline)
-                        Text("Text fields keep standard macOS editing keys. Dialogs share the Apply/Cancel assignments above. Numeric fields use Up/Down, with Shift for larger steps. Standard macOS commands include ⌘Q to quit and ⌃⌘F for full screen.")
-                        Text("Option temporarily selects the eyedropper in painting tools. Shift constrains shapes/movement or adds to a selection; Option subtracts from selections or draws from center. Command-drag moves selected pixels; Command-Option-drag copies them. Option-drag duplicates layers/folders/effects; Option-click at a layer boundary toggles clipping. Command-click a thumbnail loads its selection. Control bypasses snapping. Control-Option-drag or right-drag resizes a brush, with Shift its hardness. Modifier-and-mouse gestures are fixed.")
+                        Text("Contextual keys & mouse gestures").font(SettingsText.title)
+                        Text("Text fields keep standard macOS editing keys. Dialogs share the Apply/Cancel assignments above. Numeric fields use Up/Down, with Shift for larger steps. Standard macOS commands include ⌘Q to quit and ⌃⌘F for full screen.").noteStyle()
+                        Text("Option temporarily selects the eyedropper in painting tools. Shift constrains shapes/movement or adds to a selection; Option subtracts from selections or draws from center. Command-drag moves selected pixels; Command-Option-drag copies them. Option-drag duplicates layers/folders/effects; Option-click at a layer boundary toggles clipping. Command-click a thumbnail loads its selection. Control bypasses snapping. Control-Option-drag or right-drag resizes a brush, with Shift its hardness. Modifier-and-mouse gestures are fixed.").noteStyle()
                     }
-                }.padding(.trailing, 8)
+                }
             }
             // Only a conflict takes room here; an empty line left a wide gap above the buttons.
             if let problem {

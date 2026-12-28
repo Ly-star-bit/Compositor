@@ -25,7 +25,7 @@ struct FilterSheet: View {
     @State private var labelWidth: CGFloat = 60
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: isCameraRaw ? 12 : 16) {
             switch edit?.kind ?? .gaussianBlur {
             case .curves:
                 CurvesControls(settings: Binding(get: { settings.curves }, set: { new in update { $0.curves = new } }),
@@ -65,15 +65,15 @@ struct FilterSheet: View {
                     .disabled(ColorLook.recipe(settings.colorLook.look)?.mono != nil)
                     .help("Keep skin tones their own color: they still take the look's light, but not the cast it gives everything else")
             case .colorBalance:
-                Text("Shadows").font(.headline)
+                Text("Shadows").groupTitle(PanelText.heading, first: true)
                 control("Cyan / Red", \.colorBalance.shadowCyanRed, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.cyanRedTrack)
                 control("Magenta / Green", \.colorBalance.shadowMagentaGreen, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.magentaGreenTrack)
                 control("Yellow / Blue", \.colorBalance.shadowYellowBlue, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.yellowBlueTrack)
-                Text("Midtones").font(.headline)
+                Text("Midtones").groupTitle(PanelText.heading)
                 control("Cyan / Red", \.colorBalance.midCyanRed, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.cyanRedTrack)
                 control("Magenta / Green", \.colorBalance.midMagentaGreen, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.magentaGreenTrack)
                 control("Yellow / Blue", \.colorBalance.midYellowBlue, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.yellowBlueTrack)
-                Text("Highlights").font(.headline)
+                Text("Highlights").groupTitle(PanelText.heading)
                 control("Cyan / Red", \.colorBalance.highlightCyanRed, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.cyanRedTrack)
                 control("Magenta / Green", \.colorBalance.highlightMagentaGreen, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.magentaGreenTrack)
                 control("Yellow / Blue", \.colorBalance.highlightYellowBlue, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.yellowBlueTrack)
@@ -85,7 +85,7 @@ struct FilterSheet: View {
                 control("Roughness", \.grain.roughness, range: GrainSettings.roughnessRange, unit: "", decimals: 0, logarithmic: false)
             case .removeBackground:
                 Text("Hide the background behind a layer mask, keeping the foreground subjects. The pixels stay, so the background can be painted back at any time.")
-                    .fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
                 CompositorSegmentedPicker("Quality", selection: Binding(get: { settings.backgroundQuality },
                                                      set: { new in update { $0.backgroundQuality = new } }),
                                          options: BackgroundQuality.allCases) {
@@ -102,7 +102,7 @@ struct FilterSheet: View {
                 }
             case .contentAwareFill:
                 Text("Fill the selection using surrounding pixels from this layer.")
-                    .fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
                 if let edit {
                     HStack {
                         Button("Exclude Areas…") { showsExclusions = true }
@@ -123,13 +123,12 @@ struct FilterSheet: View {
                     .help("Blur only the colors, keeping the layer's outline and transparency as they are")
             case .progressiveBlur:
                 Text("Click and drag two points on canvas")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    Text("Shape")
+                    .noteStyle()
+                row("Shape") {
                     CompositorSegmentedPicker("Shape", selection: flag(\.progressiveRadial),
                                              options: [false, true]) {
                         $0 ? Text("Radial") : Text("Linear")
-                    }.fixedSize()
+                    }
                     .help("Linear blurs along the line; Radial keeps the start sharp and blurs outwards")
                 }
                 control("From", \.progressiveFrom, range: 0...250, unit: "px", decimals: 1, logarithmic: false)
@@ -139,17 +138,16 @@ struct FilterSheet: View {
                 Toggle("Invert", isOn: flag(\.progressiveInverted))
                     .help("Swap From and To: blur the start and sharpen toward the end")
             case .rgbSplit:
-                HStack(spacing: 10) {
-                    Text("Shape")
+                row("Shape") {
                     CompositorSegmentedPicker("Shape", selection: flag(\.rgbSplitRadial),
                                              options: [false, true]) {
                         $0 ? Text("Radial") : Text("Linear")
-                    }.fixedSize()
+                    }
                     .help("Linear splits along one direction; Radial splits outwards from a center, sharp there")
                 }
                 if settings.rgbSplitRadial {
                     Text("Click or drag on the canvas to move the center")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .noteStyle()
                 }
                 control("Distance", \.rgbSplitDistance, range: 0...200, unit: "px", decimals: 0, logarithmic: false)
                     .help("How far the colors spread apart, red one way and blue the other")
@@ -179,8 +177,7 @@ struct FilterSheet: View {
                 control("Distance", \.distance, range: 1...2000, unit: "px", decimals: 0, logarithmic: true)
             case .addNoise:
                 control("Amount", \.amount, range: 0.1...400, unit: "%", decimals: 1, logarithmic: true)
-                HStack(spacing: 10) {
-                    Text("Distribution")
+                row("Distribution") {
                     CompositorSegmentedPicker("Distribution", selection: flag(\.gaussian),
                                              options: [false, true]) {
                         $0 ? Text("Gaussian") : Text("Uniform")
@@ -196,9 +193,7 @@ struct FilterSheet: View {
             case .pixelate:
                 control("Cell Size", \.pixelSize, range: Pixelate.sizeRange, unit: "px", decimals: 0, logarithmic: true)
             case .vignette:
-                HStack(spacing: 10) {
-                    Text("Color").frame(width: labelWidth, alignment: .leading)
-                    Spacer()
+                row("Color") {
                     Button { session.openVignetteColorPicker() } label: {
                         ColorSwatch(color: Color(.sRGB, red: settings.vignetteColor.red,
                                                  green: settings.vignetteColor.green, blue: settings.vignetteColor.blue))
@@ -226,8 +221,7 @@ struct FilterSheet: View {
                 control("Color Noise", \.reduceNoiseColor, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
                     .help("How much colored speckle is smoothed into the colors around it")
             case .bloomGlow:
-                HStack(spacing: 10) {
-                    Text("Style")
+                row("Style") {
                     CompositorSegmentedPicker("Style", selection: Binding(get: { settings.bloomStyle }, set: { new in update { $0.setBloomStyle(new) } }),
                                              options: BloomStyle.allCases) { Text($0.title) }
                 }
@@ -245,73 +239,44 @@ struct FilterSheet: View {
             case .lensCorrection:
                 control("Remove Distortion", \.distortion, range: -100...100, unit: "", decimals: 0, logarithmic: false)
                 Text("Positive straightens lines that bow outward (barrel); negative, lines that bow inward (pincushion).")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
             case .faceLiquify:
                 faceLiquifyControls
             case .bodyLiquify:
                 bodyLiquifyControls
             }
-            // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
-            if session.adjustmentOriginal == nil {
-                Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true },
-                                                set: { session.updateFilter(settings, preview: $0) }))
-            }
             if let error = edit?.previewError {
-                Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(error).font(PanelText.note).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            if session.adjustmentOriginal == nil && session.selection != nil {
-                Text("Limited to the selection").font(.callout).foregroundStyle(.secondary)
+            if showsPreview, hasUtility { previewToggle }
+            if showsPreview, session.selection != nil {
+                Text(isCameraRaw ? "Changes the selected pixels" : "Limited to the selection").noteStyle()
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelFilter() }.configuredNativeShortcut(.escape)
-                // The utility beside the effect: the layer's own channels, unshifted, as layers for Export As › Channel Pack.
-                // Not on an RGB Split adjustment layer, which has no pixels of its own to split.
-                if edit?.kind == .rgbSplit, session.adjustmentOriginal == nil {
-                    Button("Split to Layers") {
-                        session.cancelFilter()
-                        session.splitChannels()
+            PanelFooter {
+                if hasUtility { utility } else if showsPreview { previewToggle }
+            } buttons: {
+                if let status {
+                    ProgressView().controlSize(.small).help(status).accessibilityLabel(Text(status))
+                    // Camera Raw's foot has a button more, and no room for the words.
+                    if !isCameraRaw {
+                        Text(status).font(PanelText.note).foregroundStyle(CompositorAppearance.secondaryText)
+                            .lineLimit(1).minimumScaleFactor(0.8).help(status)
                     }
-                    .help("Split the layer's original channels into four grayscale layers, Red, Green, Blue and Alpha, for Export As › Channel Pack. Color under fully transparent pixels can't be recovered")
                 }
-                Spacer()
-                // While the preview is being worked out (Remove Background's mask, Content-Aware Fill) OK waits, so
-                // the panel says what it is waiting for rather than showing a disabled button and nothing else.
-                // Only the slow filters say so: a quick preview (Dither, a blur) toggling this at every slider step would
-                // make the panel flicker as it grows and shrinks.
-                if edit?.committing == true || (edit?.preparing == true && edit?.kind.isAutomatic == true) {
-                    ProgressView().controlSize(.small)
-                    Text(edit?.committing == true ? "Applying…" : "Working…")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else if edit?.kind == .volumetricLight || edit?.kind == .relight, session.preparingDepth {
-                    // The first time only: the depth model is downloading (about 2.6 MB).
-                    ProgressView().controlSize(.small)
-                    Text("Getting depth…").font(.callout).foregroundStyle(.secondary)
-                } else if edit?.kind == .relight, session.preparingShape {
-                    // Detailed Shape's model: downloading the first time (about 190 MB), then loading.
-                    ProgressView().controlSize(.small)
-                    Text("Getting the detailed shape…").font(.callout).foregroundStyle(.secondary)
-                } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasOutline(for: edit.hdrPreviewSource ?? edit.previewSource)
-                            || edit.kind == .relight && !Relighting.hasShape(for: edit.hdrPreviewSource ?? edit.previewSource)
-                            || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource) {
-                    // Only the first preview, which finds the subject: relighting it afterwards is quick.
-                    ProgressView().controlSize(.small)
-                    Text("Finding the subject…").font(.callout).foregroundStyle(.secondary)
-                }
-                if edit?.kind == .volumetricLight {
-                    Button("Extract Depth") { Task { await session.extractDepth() } }
-                        .help("Close the filter and add the depth the haze goes by as a new layer: white is near, black is far")
-                        .disabled(volumetricWaiting)
-                }
-                Button("OK") { Task { await session.commitFilter() } }
+                cancelButton
+                if isCameraRaw, showsPreview { CameraRawAsLayerButton(session: session).fixedSize() }
+                Button { Task { await session.commitFilter() } } label: { Text("OK").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
                     .disabled(edit?.kind.isAutomatic == true && (edit?.preparing == true || edit?.previewError != nil) || volumetricWaiting)
+                    .help(isCameraRaw && showsPreview ? "Changes the layer’s pixels" : "")
+                    .fixedSize()
             }
         }
-        .onPreferenceChange(LabelWidthKey.self) { labelWidth = max(60, $0) }
+        // A long name gets smaller rather than making every slider shorter.
+        .onPreferenceChange(LabelWidthKey.self) { labelWidth = min(112, max(60, $0)) }
         .padding(24)
-        // Volumetric Light's a little wider: Extract Depth shares the row with Cancel and OK.
-        .frame(width: isCameraRaw ? FloatingPanelController.dockedWidth : edit?.kind == .volumetricLight ? 440 : 380)
+        // A little wider where the foot says what it waits for beside Preview, or Extract Depth, and Cancel and OK.
+        .frame(width: isCameraRaw ? FloatingPanelController.dockedWidth : [.volumetricLight, .relight, .rimLight].contains(edit?.kind) ? 440 : 380)
         .frame(maxHeight: isCameraRaw ? .infinity : nil, alignment: .top)
         .fixedSize(horizontal: false, vertical: !isCameraRaw)
 
@@ -327,12 +292,91 @@ struct FilterSheet: View {
         }
     }
 
+    // MARK: The foot
+
+    /// Not for an adjustment layer: its eye in the layers panel shows the picture without it.
+    private var showsPreview: Bool { session.adjustmentOriginal == nil }
+
+    private var previewToggle: some View {
+        Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true },
+                                        set: { session.updateFilter(settings, preview: $0) }))
+            .fixedSize()
+    }
+
+    private var cancelButton: some View {
+        Button { session.cancelFilter() } label: { Text("Cancel").footerTitle() }
+            .configuredNativeShortcut(.escape).fixedSize()
+    }
+
+    /// Whether the foot has a third button, which Preview makes room for on a row of its own.
+    /// Not on an RGB Split adjustment layer, which has no pixels of its own to split.
+    private var hasUtility: Bool { edit?.kind == .volumetricLight || edit?.kind == .rgbSplit && session.adjustmentOriginal == nil }
+
+    @ViewBuilder private var utility: some View {
+        if edit?.kind == .volumetricLight {
+            Button("Extract Depth") { Task { await session.extractDepth() } }
+                .help("Close the filter and add the depth the haze goes by as a new layer: white is near, black is far")
+                .disabled(volumetricWaiting).fixedSize()
+        } else {
+            // The utility beside the effect: the layer's own channels, unshifted, as layers for Export As › Channel Pack.
+            Button("Split to Layers") {
+                session.cancelFilter()
+                session.splitChannels()
+            }
+            .help("Split the layer's original channels into four grayscale layers, Red, Green, Blue and Alpha, for Export As › Channel Pack. Color under fully transparent pixels can't be recovered")
+            .fixedSize()
+        }
+    }
+
+    /// While the preview is being worked out (Remove Background's mask, Content-Aware Fill) OK waits, so the panel says what
+    /// it is waiting for rather than showing a disabled button and nothing else.
+    /// Only the slow filters say so: a quick preview (Dither, a blur) toggling this at every slider step would make the
+    /// foot flicker.
+    private var status: LocalizedStringResource? {
+        guard let edit else { return nil }
+        let source = edit.hdrPreviewSource ?? edit.previewSource
+        if edit.committing { return "Applying…" }
+        if edit.preparing, edit.kind.isAutomatic { return "Working…" }
+        // The first time only: the depth model is downloading (about 2.6 MB).
+        if edit.kind == .volumetricLight || edit.kind == .relight, session.preparingDepth { return "Getting depth…" }
+        // Detailed Shape's model: downloading the first time (about 190 MB), then loading.
+        if edit.kind == .relight, session.preparingShape { return "Getting the detailed shape…" }
+        // Only the first preview, which finds the subject: relighting it afterwards is quick.
+        if edit.preparing, edit.kind == .rimLight && !RimLighting.hasOutline(for: source) || edit.kind == .relight && !Relighting.hasShape(for: source)
+            || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: source) { return "Finding the subject…" }
+        return nil
+    }
+
+    // MARK: The rows
+
+    /// A control's name, in the column every slider starts after. Measured at its full size, whatever it is drawn at.
+    private func label(_ title: LocalizedStringResource) -> some View {
+        Text(title).lineLimit(1).minimumScaleFactor(0.75)
+            .background {
+                Text(title).fixedSize().hidden()
+                    .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
+            }
+            .frame(width: labelWidth, alignment: .leading)
+            .rowLabel(.body)
+    }
+
+    /// A row for a menu, segments or a color, which start where the sliders do.
+    private func row(_ title: LocalizedStringResource, @ViewBuilder choice: () -> some View) -> some View {
+        HStack(spacing: 10) {
+            label(title)
+            choice().labelsHidden().fixedSize()
+            Spacer(minLength: 0)
+        }
+    }
+
     @ViewBuilder private var ditherControls: some View {
         let dither = settings.dither
-        Picker("Style", selection: Binding(get: { dither.style }, set: { new in update { $0.dither.style = new } })) {
-            ForEach(DitherStyle.groups.indices, id: \.self) { group in
-                if group > 0 { Divider() }
-                ForEach(DitherStyle.groups[group], id: \.self) { Text($0.title).tag($0) }
+        row("Style") {
+            Picker("Style", selection: Binding(get: { dither.style }, set: { new in update { $0.dither.style = new } })) {
+                ForEach(DitherStyle.groups.indices, id: \.self) { group in
+                    if group > 0 { Divider() }
+                    ForEach(DitherStyle.groups[group], id: \.self) { Text($0.title).tag($0) }
+                }
             }
         }
         if dither.style.usesPixelSize {
@@ -351,9 +395,9 @@ struct FilterSheet: View {
         }
         if dither.style == .ascii {
             HStack(spacing: 10) {
-                Text("Characters")
+                label("Characters")
                 TextField("Characters", text: Binding(get: { dither.characters }, set: { new in update { $0.dither.characters = new } }))
-                    .textFieldStyle(.roundedBorder).font(.body.monospaced())
+                    .textFieldStyle(.compositor).font(.body.monospaced())
             }
             .help("The characters to draw with, in any order: each spot gets the one whose ink best matches its tone")
         }
@@ -370,24 +414,24 @@ struct FilterSheet: View {
         control("Contrast", \.dither.contrast, range: -100...100, unit: "", decimals: 0, logarithmic: false)
         // A menu, like Style: the three choices as segments are wider than the panel, which then flips between
         // squeezing the row and wrapping it, resizing itself at every slider step.
-        Picker("Colors", selection: Binding(get: { dither.colors }, set: { new in update { $0.dither.colors = new } })) {
-            ForEach(DitherColors.allCases, id: \.self) { Text($0.title).tag($0) }
+        row("Colors") {
+            Picker("Colors", selection: Binding(get: { dither.colors }, set: { new in update { $0.dither.colors = new } })) {
+                ForEach(DitherColors.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
         }
-        .fixedSize()
         if dither.colors == .twoColors {
-            HStack(spacing: 8) {
-                Text("Dark")
+            row("Dark") {
                 swatch(dither.dark, help: "Choose the dark color") { session.openDitherColorPicker(light: false) }
-                Text("Light").padding(.leading, 10)
+                Text("Light").rowLabel(.body).padding(.leading, 10)
                 swatch(dither.light, help: "Choose the light color") { session.openDitherColorPicker(light: true) }
-                Spacer()
             }
         }
         if dither.pixelSize > 1, dither.style.usesPixelSize {
-            Picker("Pixel Shape", selection: Binding(get: { dither.pixelShape }, set: { new in update { $0.dither.pixelShape = new } })) {
-                ForEach(DitherPixelShape.allCases, id: \.self) { Text($0.title).tag($0) }
+            row("Pixel Shape") {
+                Picker("Pixel Shape", selection: Binding(get: { dither.pixelShape }, set: { new in update { $0.dither.pixelShape = new } })) {
+                    ForEach(DitherPixelShape.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
             }
-            .fixedSize()
             .help("Draw each chunky pixel as a solid square, or as a round dot like a dot-matrix screen")
         }
         if dither.style.drawsMarks {
@@ -436,17 +480,16 @@ struct FilterSheet: View {
         control("Contrast", \.scanlines.contrast, range: -100...100, unit: "", decimals: 0, logarithmic: false)
         control("Black Level", \.scanlines.blackLevel, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
             .help("How bright the lines are where the picture is black, so they show even over black")
-        Picker("Colors", selection: Binding(get: { lines.colors }, set: { new in update { $0.scanlines.colors = new } })) {
-            ForEach(DitherColors.allCases, id: \.self) { Text($0.title).tag($0) }
+        row("Colors") {
+            Picker("Colors", selection: Binding(get: { lines.colors }, set: { new in update { $0.scanlines.colors = new } })) {
+                ForEach(DitherColors.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
         }
-        .fixedSize()
         if lines.colors == .twoColors {
-            HStack(spacing: 8) {
-                Text("Dark")
+            row("Dark") {
                 swatch(lines.dark, help: "Choose the screen's color") { session.openDitherColorPicker(light: false) }
-                Text("Light").padding(.leading, 10)
+                Text("Light").rowLabel(.body).padding(.leading, 10)
                 swatch(lines.light, help: "Choose the lines' color") { session.openDitherColorPicker(light: true) }
-                Spacer()
             }
         }
     }
@@ -474,11 +517,8 @@ struct FilterSheet: View {
     /// how much it brightens and darkens, how far it wraps, the shape it falls on, and its color.
     @ViewBuilder private var relightControls: some View {
         Text("Click or drag on the canvas to move the light")
-            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        HStack(spacing: 10) {
-            Text("Preset").fixedSize()
-                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
-                .frame(width: labelWidth, alignment: .leading)
+            .noteStyle()
+        row("Preset") {
             Picker("Preset", selection: Binding<RelightSettings.Preset?>(get: { settings.relight.preset }, set: { chosen in
                 guard let chosen else { return }
                 update { $0.relight = $0.relight.applying(chosen) }
@@ -488,24 +528,18 @@ struct FilterSheet: View {
                     Text(preset.title).tag(Optional(preset))
                 }
             }
-            .labelsHidden().fixedSize()
-            Spacer(minLength: 0)
         }
         .help("A look to start from: Natural, Warm Light, Subject Only or Sculpted Portrait, after Camera Raw's lighting masks")
         let lamps = settings.relight.lamps
         let selected = min(max(0, edit?.relightLamp ?? 0), max(0, lamps.count - 1))
         let lamp = lamps[min(selected, lamps.count - 1)]
         // Which lamp the sliders below and a drag on the canvas work on; up to three are lit at once.
-        HStack(spacing: 8) {
-            Text("Light Source").fixedSize()
-                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
-                .frame(width: labelWidth, alignment: .leading)
+        row("Light Source") {
             Picker("Light Source", selection: Binding<Int>(get: { selected }, set: { session.selectRelightLight($0) })) {
                 ForEach(Array(lamps.enumerated()), id: \.element.id) { index, _ in
                     Text("Light \(index + 1)").tag(index)
                 }
             }
-            .labelsHidden().fixedSize()
             if lamps.count > 1 {
                 Button {
                     if case .relightLight = session.colorPicker?.target { session.closeColorPicker(commit: true) }
@@ -526,7 +560,6 @@ struct FilterSheet: View {
                 .buttonStyle(.borderless)
                 .help("Add another light: tap or drag on the canvas to place it")
             }
-            Spacer(minLength: 0)
         }
         if let area = relightArea {
             relightDirection(around: area, lamp: lamp)
@@ -555,9 +588,7 @@ struct FilterSheet: View {
         .help(NormalModel.isDownloaded
               ? LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, more finely than the depth gives them")
               : LocalizedStringKey("Take the shape the light falls on from a model of which way each part faces: a nose, brows, lips and a jaw, more finely than the depth gives them. The model, about 190 MB, downloads the first time"))
-        HStack(spacing: 10) {
-            Text("Color").frame(width: labelWidth, alignment: .leading)
-            Spacer()
+        row("Color") {
             Button { session.openRelightColorPicker(index: selected) } label: {
                 ColorSwatch(color: Color(.sRGB, red: lamp.color.red, green: lamp.color.green, blue: lamp.color.blue))
             }
@@ -608,14 +639,12 @@ struct FilterSheet: View {
             update { $0.relight[lamp: lamp.id].position = Relighting.light(degrees: whole, around: center, radius: radius) }
         })
         return HStack(spacing: 10) {
-            Text("Direction").fixedSize()
-                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
-                .frame(width: labelWidth, alignment: .leading)
+            label("Direction")
                 .scrubbable(sensitivity: 1, value: degrees, range: -180...180)
             AppSlider(value: Binding(get: { degrees.wrappedValue }, set: { degrees.wrappedValue = $0 }), in: -180...180)
             TextField("Direction", value: Binding(get: { degrees.wrappedValue.rounded() }, set: { degrees.wrappedValue = $0 }),
                       format: .number.precision(.fractionLength(0...0)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
                 .arrowSteps(ArrowStep.step(in: -180...180), value: { degrees.wrappedValue }, change: { stepped in
                     degrees.wrappedValue = min(180, max(-180, stepped.rounded()))
                 })
@@ -628,7 +657,7 @@ struct FilterSheet: View {
         let color = settings.volumetric.color
         HStack(spacing: 8) {
             Text("Click or drag on the canvas to move the light")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .noteStyle()
             Spacer()
             Button { session.openVolumetricLightColorPicker() } label: {
                 ColorSwatch(color: Color(.sRGB, red: color.red, green: color.green, blue: color.blue))
@@ -661,7 +690,7 @@ struct FilterSheet: View {
         ForEach(Array(rim.lights.enumerated()), id: \.element.id) { index, light in
             Divider()
             HStack(spacing: 8) {
-                Text("Light \(index + 1)").font(.headline)
+                Text("Light \(index + 1)").groupTitle(PanelText.heading, first: true)
                 Spacer()
                 let color = light.color
                 Button { session.openRimLightColorPicker(index: index) } label: {
@@ -697,13 +726,11 @@ struct FilterSheet: View {
     }
 
     @ViewBuilder private var diffusionControls: some View {
-        HStack(spacing: 10) {
-            Text("Filter type")
+        row("Filter type") {
             Picker("Filter type", selection: Binding(get: { settings.diffusion.family },
                                                      set: { new in update { $0.diffusion.family = new } })) {
                 ForEach(DiffusionFilterSettings.Family.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .labelsHidden().fixedSize()
         }
         control("Strength", \.diffusion.strength, range: 0...2, unit: "", decimals: 2, logarithmic: false)
             .help("How much of the light the filter spreads. 0.5 is a moderate filter")
@@ -725,12 +752,10 @@ struct FilterSheet: View {
     }
 
     @ViewBuilder private var lensEffectsControls: some View {
-        HStack(spacing: 10) {
-            Text("Effect")
+        row("Effect") {
             Picker("Effect", selection: Binding(get: { settings.lens.effect }, set: { new in update { $0.lens.effect = new } })) {
                 ForEach(LensEffect.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .labelsHidden().fixedSize()
         }
         switch settings.lens.effect {
         case .anamorphicFlare:
@@ -748,12 +773,11 @@ struct FilterSheet: View {
             control("Threshold", \.lens.threshold, range: 50...100, unit: "%", decimals: 0, logarithmic: false)
                 .help("How bright a light has to be to sparkle; near 100, only the biggest, brightest spots")
             control("Angle", \.lens.starAngle, range: -180...180, unit: "°", decimals: 0, logarithmic: false)
-            HStack(spacing: 10) {
-                Text("Points")
+            row("Points") {
                 CompositorSegmentedPicker("Points", selection: Binding(get: { settings.lens.starPoints }, set: { new in update { $0.lens.starPoints = new } }),
                                          options: LensEffectSettings.starPointChoices) {
                     Text("\($0)")
-                }.fixedSize()
+                }
                 .help("How many spikes each light has, as the lens's aperture blades make them")
             }
         case .mist:
@@ -773,12 +797,11 @@ struct FilterSheet: View {
                 .help("Soften the copies, more the farther they're pushed")
             control("Fringe", \.lens.prismFringe, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
                 .help("Split each copy's red and blue apart, as glass does; 0 keeps the copies crisp")
-            HStack(spacing: 10) {
-                Text("Direction")
+            row("Direction") {
                 CompositorSegmentedPicker("Direction", selection: Binding(get: { settings.lens.prismBothWays }, set: { new in update { $0.lens.prismBothWays = new } }),
                                          options: [false, true]) {
                     $0 ? Text("Both Ways") : Text("One Way")
-                }.fixedSize()
+                }
                 .help("Copies to one side of the picture, or out to both")
             }
         case .bokeh:
@@ -788,12 +811,10 @@ struct FilterSheet: View {
                 .help("How brightly lights open into discs")
             control("Ring", \.lens.bokehRing, range: 0...100, unit: "%", decimals: 0, logarithmic: false)
                 .help("Light gathered at each disc's rim, as some lenses draw it")
-            HStack(spacing: 10) {
-                Text("Shape")
+            row("Shape") {
                 Picker("Shape", selection: Binding(get: { settings.lens.bokehShape }, set: { new in update { $0.lens.bokehShape = new } })) {
                     ForEach(BokehShape.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .labelsHidden().fixedSize()
                 .help("The aperture's shape: round wide open, a hexagon of blades, an anamorphic oval, or a cat's eye toward the edges")
             }
         }
@@ -820,9 +841,11 @@ struct FilterSheet: View {
         let count = settings.faceLiquify.faces.count
         return VStack(alignment: .leading, spacing: 12) {
             if count > 1 {
-                Picker("Face", selection: Binding(get: { settings.faceLiquify.selected },
-                                                  set: { index in update { $0.faceLiquify.selected = index } })) {
-                    ForEach(0..<count, id: \.self) { Text("Face \($0 + 1)") }
+                row("Face") {
+                    Picker("Face", selection: Binding(get: { settings.faceLiquify.selected },
+                                                      set: { index in update { $0.faceLiquify.selected = index } })) {
+                        ForEach(0..<count, id: \.self) { Text("Face \($0 + 1)") }
+                    }
                 }
                 .help("The faces are numbered from the picture’s left; each has its own settings")
             }
@@ -890,9 +913,7 @@ struct FilterSheet: View {
         let step = pow(10, Double(decimals))
         let reset = { update { $0 = Self.resetting(key, in: $0) } }
         return HStack(spacing: 10) {
-            Text(title).fixedSize()
-                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
-                .frame(width: labelWidth, alignment: .leading)
+            label(title)
                 .onTapGesture(count: 2) { if track != nil { reset() } }
                 .scrubbable(sensitivity: 1 / step,
                             value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
@@ -909,7 +930,7 @@ struct FilterSheet: View {
             }
             TextField(title, value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
                       format: .number.precision(.fractionLength(0...decimals)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
                 // Up and Down step it by 1, or less where the range is narrow.
                 .arrowSteps(ArrowStep.step(in: range), value: { settings[keyPath: key] }, change: { stepped in
                     update { $0[keyPath: key] = min(range.upperBound, max(range.lowerBound, (stepped * step).rounded() / step)) }
@@ -979,7 +1000,7 @@ private struct FillExclusions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Drag over anything the fill should avoid copying.").font(.callout)
+            Text("Drag over anything the fill should avoid copying.").noteStyle()
             Image(decorative: image, scale: 1)
                 .resizable().scaledToFit()
                 .background(.black.opacity(0.2))

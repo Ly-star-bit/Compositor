@@ -62,7 +62,6 @@ nonisolated enum NewCanvasBackground: String, CaseIterable, Sendable {
 }
 
 struct NewCanvasSheet: View {
-    @Environment(\.colorScheme) private var colorScheme
     let session: EditorSession
     var onOpen: (() -> Void)? = nil
     @AppStorage("newCanvas.width") private var lastWidth = 1920
@@ -99,10 +98,46 @@ struct NewCanvasSheet: View {
         height = unit.text(h, resolution: resolution)
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            VStack(spacing: 14) {
+        VStack(spacing: 12) {
+            newCanvas
+            Self.card {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Open").font(Self.titleFont).accessibilityAddTraits(.isHeader)
+                        Text("A project or a picture from this Mac").noteStyle()
+                    }
+                    Spacer(minLength: 12)
+                    Button("Import") { session.showsImporter = true }.buttonStyle(.bordered)
+                    Button("Open") { onOpen?() }.buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(28).frame(maxWidth: 520)
+        .disabled(session.isImporting || session.showsBusy)
+        .onAppear {
+            if !initializedSize {
+                initializedSize = true
+                setPixels(lastWidth, lastHeight)
+                if session.skipsInitialClipboardCanvasSize {
+                    session.skipsInitialClipboardCanvasSize = false
+                } else if let size = Self.clipboardDimensions() {
+                    setPixels(size.width, size.height)
+                }
+            }
+            focusedField = .width
+        }
+    }
+    private static let titleFont = Font.system(size: 15, weight: .semibold)
+    /// A card with room to spare, on the panels' own ground: straight on the canvas's it was the darker of the two in Light.
+    private static func card(@ViewBuilder _ content: () -> some View) -> some View {
+        PanelCard { content().padding(8) }
+            .background(PanelAppearance.content, in: RoundedRectangle(cornerRadius: PanelCorner.card, style: .continuous))
+    }
+    private var newCanvas: some View {
+        Self.card {
+            VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text("New canvas").font(.title2.weight(.semibold))
+                    Text("New canvas").font(Self.titleFont).accessibilityAddTraits(.isHeader)
                     Spacer()
                     // Preset sizes, tucked into a More button; the size in use is checked.
                     Menu {
@@ -126,68 +161,65 @@ struct NewCanvasSheet: View {
                             .padding(.trailing, -10)
                     }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    // No taller than the title beside it, whatever takes the click.
+                    .padding(.vertical, -5)
                     .help("Preset sizes for screens and common formats")
                     .accessibilityLabel("Preset sizes")
                 }
-            }
-            HStack(spacing: 16) {
-                dimension("Width", text: $width, field: .width)
-                Image(systemName: "multiply").foregroundStyle(.tertiary).padding(.top, 20)
-                dimension("Height", text: $height, field: .height)
-            }
-            // The settings are pills, each changed the same way: click to step to the next choice.
-            HStack(spacing: 4) {
-                CyclePill(background.title, help: String(localized: "Start see-through, or with a white or black Background layer. Click to switch.")) {
-                    background = background.next
+                HStack(alignment: .bottom, spacing: 12) {
+                    dimension("Width", text: $width, field: .width)
+                    Image(systemName: "multiply").foregroundStyle(.secondary).frame(height: Self.fieldHeight)
+                    dimension("Height", text: $height, field: .height)
                 }
-                .accessibilityIdentifier("canvasBackground")
-                Text("·")
-                CyclePill(unit.name, help: String(localized: "Units: pixels, inches, centimeters or millimeters. Click to switch.")) {
-                    switchUnit(to: unit.next)
+                if !valid {
+                    Text(unit == .pixels ? "Enter whole numbers from 1 to \(DocumentLimits.maxSide.formatted()) pixels."
+                                         : "Enter a size up to \(DocumentLimits.maxSide.formatted()) pixels at this DPI.")
+                        .font(.callout).foregroundStyle(.orange)
                 }
-                .accessibilityIdentifier("canvasUnit")
-                Text("·")
-                // In print units the pixels follow the DPI; in pixels, the DPI is just stored with the file. The pixel
-                // size it makes is in the pill's hover text, out of the way until it's wanted.
-                CyclePill("\(Int(resolution)) DPI", help: resolutionHelp) {
-                    resolution = resolution == 300 ? 72 : 300
+                // In a line with the button while there's room for both.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        settings
+                        Spacer(minLength: 0)
+                        createButton
+                    }
+                    VStack(alignment: .trailing, spacing: 16) {
+                        settings.frame(maxWidth: .infinity, alignment: .leading)
+                        createButton
+                    }
                 }
-                .accessibilityIdentifier("canvasResolution")
-            }
-            .font(.callout).foregroundStyle(.secondary)
-            if !valid {
-                Text(unit == .pixels ? "Enter whole numbers from 1 to \(DocumentLimits.maxSide.formatted()) pixels."
-                                     : "Enter a size up to \(DocumentLimits.maxSide.formatted()) pixels at this DPI.")
-                    .font(.callout).foregroundStyle(.orange)
-            }
-            HStack(spacing: 10) {
-                Button("Open") { onOpen?() }.buttonStyle(.bordered)
-                Button("Import") { session.showsImporter = true }.buttonStyle(.bordered)
-                Spacer()
-                Button("Create canvas") {
-                    guard let w = pixelWidth, let h = pixelHeight,
-                          session.createNewProject(width: w, height: h, resolution: resolution, background: background.color) else { return }
-                    lastWidth = w
-                    lastHeight = h
-                }
-                .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
-                .disabled(!valid).accessibilityIdentifier("createCanvas")
             }
         }
-        .padding(28).frame(maxWidth: 500)
-        .disabled(session.isImporting || session.showsBusy)
-        .onAppear {
-            if !initializedSize {
-                initializedSize = true
-                setPixels(lastWidth, lastHeight)
-                if session.skipsInitialClipboardCanvasSize {
-                    session.skipsInitialClipboardCanvasSize = false
-                } else if let size = Self.clipboardDimensions() {
-                    setPixels(size.width, size.height)
-                }
+    }
+    /// Pills, each changed the same way: click to step to the next choice.
+    private var settings: some View {
+        HStack(spacing: 6) {
+            CyclePill(background.title, help: String(localized: "Start see-through, or with a white or black Background layer. Click to switch.")) {
+                background = background.next
             }
-            focusedField = .width
+            .accessibilityIdentifier("canvasBackground")
+            CyclePill(unit.name, help: String(localized: "Units: pixels, inches, centimeters or millimeters. Click to switch.")) {
+                switchUnit(to: unit.next)
+            }
+            .accessibilityIdentifier("canvasUnit")
+            // In print units the pixels follow the DPI; in pixels, the DPI is just stored with the file. The pixel
+            // size it makes is in the pill's hover text, out of the way until it's wanted.
+            CyclePill("\(Int(resolution)) DPI", help: resolutionHelp) {
+                resolution = resolution == 300 ? 72 : 300
+            }
+            .accessibilityIdentifier("canvasResolution")
         }
+        .font(PanelText.row)
+    }
+    private var createButton: some View {
+        Button("Create canvas") {
+            guard let w = pixelWidth, let h = pixelHeight,
+                  session.createNewProject(width: w, height: h, resolution: resolution, background: background.color) else { return }
+            lastWidth = w
+            lastHeight = h
+        }
+        .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+        .disabled(!valid).accessibilityIdentifier("createCanvas").fixedSize()
     }
     /// The preset the fields match, or nil (Custom); choosing one fills them in, in the unit in use.
     private var preset: Binding<CanvasPreset?> {
@@ -211,24 +243,23 @@ struct NewCanvasSheet: View {
         }
         return nil
     }
+    private static let fieldHeight: CGFloat = 36
     private func dimension(_ title: String, text: Binding<String>, field: Field) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title.localized).font(.callout.weight(.medium))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title.localized).rowLabel()
             HStack {
                 TextField(title.localized, text: text).textFieldStyle(.plain)
                     .focused($focusedField, equals: field)
                     .accessibilityIdentifier(title.lowercased() + "Input")
                 Text(unit.rawValue).foregroundStyle(.secondary)
             }
-            // In Light, white at 60% over the surround: a gray field read as disabled, and solid white glared. Dark keeps
-            // its faint tint.
-            .padding(12).background(colorScheme == .light ? AnyShapeStyle(Color.white.opacity(0.6)) : AnyShapeStyle(.quaternary.opacity(0.5)),
-                                    in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 12).frame(height: Self.fieldHeight)
+            .fieldBox(focused: focusedField == field)
         }
     }
 }
 
-/// A setting that steps through its few values when clicked, shown as plain text that gains a soft pill on hover.
+/// A setting that steps through its few values when clicked, in a soft pill that darkens on hover.
 private struct CyclePill: View {
     let title: String
     let help: String
@@ -237,9 +268,9 @@ private struct CyclePill: View {
     init(_ title: String, help: String, action: @escaping () -> Void) { self.title = title; self.help = help; self.action = action }
     var body: some View {
         Button(action: action) {
-            Text(title).foregroundStyle(.secondary).monospacedDigit()
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(.quaternary.opacity(hovering ? 1 : 0), in: Capsule())
+            Text(title).monospacedDigit().lineLimit(1)
+                .padding(.horizontal, 10).frame(height: 24)
+                .background(CompositorAppearance.ink.opacity(hovering ? 0.14 : 0.08), in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

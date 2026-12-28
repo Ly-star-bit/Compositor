@@ -12,7 +12,7 @@ struct NavigationToolHeader: View {
             Text(session.tool == .hand ? "Pan" : "Zoom").font(ToolHeaderStyle.titleFont)
             if session.tool == .zoom {
                 TextField("Zoom", text: $zoomText)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.compositor)
                     .frame(width: ToolHeaderStyle.fiveDigits)
                     .focused($editingZoom)
                     .onSubmit { releaseFocus() }

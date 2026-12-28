@@ -5,9 +5,9 @@ import SwiftUI
 enum ToolRailLayout {
     static let buttonSize: CGFloat = 36
     static let columnSpacing: CGFloat = 8
-    static let rowSpacing: CGFloat = 10
-    static let topPadding: CGFloat = 16
-    static let bottomPadding: CGFloat = 12
+    static let rowSpacing: CGFloat = 6
+    static let topPadding: CGFloat = 12
+    static let bottomPadding: CGFloat = 8
 
     /// 56 pt in one column; 92 in two (two buttons, the gap between them and 6 pt margins each side).
     static func width(columns: Int) -> CGFloat {

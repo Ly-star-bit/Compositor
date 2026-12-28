@@ -12,8 +12,8 @@ struct ColorRangeSheet: View {
                     Button { edit?.sampleMode = mode } label: { eyedropper(mode) }
                         .buttonStyle(.plain)
                         // Holding Shift or Option lights up the eyedropper a click will use.
-                        .background(edit?.effectiveMode == mode ? Color.accentColor.opacity(0.25) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 4))
+                        .background(edit?.effectiveMode == mode ? Color.accentColor.opacity(0.25) : CompositorAppearance.ink.opacity(0.06),
+                                    in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
                         .help(help(mode))
                         .accessibilityLabel(mode.label)
                 }
@@ -22,13 +22,13 @@ struct ColorRangeSheet: View {
             preview
             Text(edit?.hasColors == true ? "Shift-click adds a color, Option-click takes one away."
                                          : "Click the image to pick the color to select.")
-                .font(.callout).foregroundStyle(.secondary)
+                .noteStyle()
             HStack(spacing: 10) {
-                Text("Fuzziness").fixedSize()
+                Text("Fuzziness").rowLabel(.body).fixedSize().frame(minWidth: 60, alignment: .leading)
                     .scrubbable(sensitivity: 1, value: fuzziness, range: ColorRangeEdit.fuzzinessRange)
                 AppSlider(value: fuzziness, in: ColorRangeEdit.fuzzinessRange)
                 TextField("Fuzziness", value: fuzziness, format: .number.precision(.fractionLength(0)))
-                    .frame(width: 48).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                    .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
                     .arrowSteps(value: { fuzziness.wrappedValue }, change: {
                         fuzziness.wrappedValue = min(ColorRangeEdit.fuzzinessRange.upperBound,
                                                      max(ColorRangeEdit.fuzzinessRange.lowerBound, $0.rounded()))
@@ -40,11 +40,9 @@ struct ColorRangeSheet: View {
             if let error = edit?.error {
                 Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelColorRange() }.configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") { session.commitColorRange() }
+            PanelFooter {
+                Button { session.cancelColorRange() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { session.commitColorRange() } label: { Text("OK").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
             }
         }
@@ -61,7 +59,7 @@ struct ColorRangeSheet: View {
             if let picture = edit?.preview { Image(decorative: picture, scale: 2).resizable() }
         }
         .frame(width: size.width * scale, height: size.height * scale)
-        .overlay { Rectangle().strokeBorder(.white.opacity(0.2)) }
+        .overlay { Rectangle().strokeBorder(CompositorAppearance.swatchEdge) }
         .frame(maxWidth: .infinity)
     }
 
@@ -90,6 +88,6 @@ struct ColorRangeSheet: View {
                 Image(systemName: badge).font(.system(size: 8, weight: .semibold)).offset(x: 3, y: 1)
             }
         }
-        .frame(width: 24, height: 20)
+        .frame(width: 28, height: 24)
     }
 }

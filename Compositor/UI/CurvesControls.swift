@@ -20,9 +20,24 @@ struct CurvesControls: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Channel", selection: $settings.channel) {
-                ForEach(LevelsChannel.allCases, id: \.self) { Text($0.title).tag($0) }
-            }.onChange(of: settings.channel) { _, _ in editor.deselect() }
+            // As in Levels: the channel over the graph, Reset across from it.
+            HStack(spacing: 10) {
+                Text("Channel").rowLabel(.body).frame(width: 60, alignment: .leading)
+                Picker("Channel", selection: $settings.channel) {
+                    ForEach(LevelsChannel.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.labelsHidden().fixedSize().onChange(of: settings.channel) { _, _ in editor.deselect() }
+                Spacer()
+                // On RGB, where the color channels show too, it resets them all; on a color channel, just that one.
+                Button(settings.channel == .rgb ? "Reset all" : "Reset curve") {
+                    let straight = [CurvePoint(x: 0, y: 0), CurvePoint(x: 255, y: 255)]
+                    if settings.channel == .rgb {
+                        for channel in settings.channels.indices { settings.channels[channel] = straight }
+                    } else {
+                        settings.channels[settings.channel.index] = straight
+                    }
+                    editor.deselect()
+                }
+            }
             // Ramps along the output and input axes, lined up with the plot, as in Photoshop: black to white, or on a
             // color channel from its opposite to itself.
             let ends = ToneGraph.rampEnds(channel: settings.channel.index)
@@ -36,19 +51,8 @@ struct CurvesControls: View {
                 ToneGraph.ramp(ends.0, ends.1, vertical: false).frame(height: 8)
                     .padding(.horizontal, ToneGraph.inset).padding(.leading, 12)
             }
-            Text("Click to add a point. Drag to adjust, or off the graph to remove it.").font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text("Click to add a point. Drag to adjust, or off the graph to remove it.").noteStyle()
             CurvePointControls(editor: editor, points: points, change: change)
-            // On RGB, where the color channels show too, it resets them all; on a color channel, just that one.
-            Button(settings.channel == .rgb ? "Reset all" : "Reset curve") {
-                let straight = [CurvePoint(x: 0, y: 0), CurvePoint(x: 255, y: 255)]
-                if settings.channel == .rgb {
-                    for channel in settings.channels.indices { settings.channels[channel] = straight }
-                } else {
-                    settings.channels[settings.channel.index] = straight
-                }
-                editor.deselect()
-            }
         }
     }
 

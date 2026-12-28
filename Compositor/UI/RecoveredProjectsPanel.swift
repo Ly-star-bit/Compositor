@@ -30,8 +30,8 @@ struct RecoveredProjectsList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Compositor didn’t quit normally. These projects had changes that weren’t saved.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ScrollView {
+                .noteStyle()
+            PanelScrollView {
                 VStack(spacing: 0) {
                     ForEach(autosave.recovered) { copy in
                         if copy.id != autosave.recovered.first?.id { Divider() }
@@ -40,12 +40,10 @@ struct RecoveredProjectsList: View {
                 }
             }
             .frame(height: min(290, CGFloat(max(1, autosave.recovered.count)) * 58))
-            Text(problem ?? " ").font(.caption).foregroundStyle(.red).lineLimit(2)
-            Divider()
-            HStack {
-                Button("Later") { close() }.configuredNativeShortcut(.escape)
-                Spacer()
-                Button("Recover All") { Task { await recover(autosave.recovered) } }
+            Text(problem ?? " ").font(PanelText.note).foregroundStyle(.red).lineLimit(2)
+            PanelFooter {
+                Button { close() } label: { Text("Later").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { Task { await recover(autosave.recovered) } } label: { Text("Recover All").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
             }
         }
@@ -62,8 +60,8 @@ struct RecoveredProjectsList: View {
     private func row(_ copy: RecoveredCopy) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(copy.record.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                Text(detail(copy)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(copy.record.name).font(PanelText.heading).lineLimit(1).truncationMode(.middle)
+                Text(detail(copy)).noteStyle().lineLimit(1)
             }
             .help(copy.record.original?.path ?? copy.record.name)
             Spacer(minLength: 8)

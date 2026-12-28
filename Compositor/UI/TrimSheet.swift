@@ -12,9 +12,9 @@ struct TrimSheet: View {
 
     @ViewBuilder private var sheet: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Trim").font(.title2.bold()).modifier(PanelTitleColor())
+            Text("Trim").font(PanelText.heading)
             VStack(alignment: .leading, spacing: 8) {
-                Text("Based On").font(.headline)
+                Text("Based On").groupTitle(first: true)
                 Picker("", selection: $basedOn) {
                     ForEach(TrimBasedOn.allCases) { option in
                         Text(option.rawValue.localized).tag(option)
@@ -27,7 +27,7 @@ struct TrimSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Trim Away").font(.headline)
+                Text("Trim Away").groupTitle(first: true)
                 Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
                     GridRow {
                         Toggle("Top", isOn: $trimTop)
@@ -40,13 +40,10 @@ struct TrimSheet: View {
                 }
             }
 
-            Divider()
-
-            HStack {
-                Button("Cancel") { finish(nil) }
+            PanelFooter {
+                Button { finish(nil) } label: { Text("Cancel").footerTitle() }
                     .configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") {
+                Button {
                     let options = TrimOptions(
                         basedOn: basedOn,
                         top: trimTop,
@@ -55,7 +52,7 @@ struct TrimSheet: View {
                         right: trimRight
                     )
                     finish(options)
-                }
+                } label: { Text("OK").footerTitle() }
                 .configuredNativeShortcut(.return)
                 .buttonStyle(.borderedProminent)
                 .disabled(!trimTop && !trimBottom && !trimLeft && !trimRight)

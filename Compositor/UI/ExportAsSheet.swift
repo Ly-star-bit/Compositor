@@ -134,7 +134,7 @@ struct ExportAsSheet: View {
             sheet
         }
         .fixedSize(horizontal: false, vertical: true)
-        .roundedControls().panelSurface()
+        .textFieldStyle(.compositor).roundedControls().panelSurface()
         // Changing a setting is meant to be exported; putting a preset's in is only looking at it.
         .onChange(of: export) { _, new in
             if !choices.presets.contains(where: { $0.id == selectedPreset && $0.settings == new }) { includesSettings = true }
@@ -143,7 +143,7 @@ struct ExportAsSheet: View {
     @ViewBuilder private var sheet: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
-                Text("Export As").font(.title2.bold()).modifier(PanelTitleColor())
+                Text("Export As").font(PanelText.heading)
                 Spacer()
                 if format == .gif, let result, result.durations.count > 1 {
                     Button {
@@ -180,7 +180,7 @@ struct ExportAsSheet: View {
                 .help("Enabled masks apply here, as on the canvas. Drag or scroll to move around; double-click switches between Fit and 100%.")
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 12) {
                 GridRow {
-                    Text("Format")
+                    Text("Format").rowLabel(.body)
                     // The everyday formats side by side, JPEG first; the rest (PDF, and EXR with an HDR layer) in a menu beside them,
                     // which takes the chosen one's name.
                     HStack(spacing: 12) {
@@ -194,15 +194,15 @@ struct ExportAsSheet: View {
                 // A Photoshop file keeps every layer as it is, at the document's size.
                 if format != .psd {
                 GridRow {
-                    Text("Size")
+                    Text("Size").rowLabel(.body)
                     HStack(spacing: 6) {
                         sizeMenu
                         if export.size.rule != .full {
-                            TextField("", value: sizeValue, format: .number.grouping(.never).precision(.fractionLength(0)))
-                                .frame(width: 60).multilineTextAlignment(.trailing)
+                            TextField("", value: sizeValue, format: SizeFormat(decimals: 0))
+                                .frame(width: 72)
                                 .arrowSteps(value: { export.size.value }, change: { sizeValue.wrappedValue = $0 })
                                 .accessibilityLabel(export.size.rule.title)
-                            Text(export.size.rule == .percent ? "%" : "px").foregroundStyle(.secondary)
+                                .unitSuffix(export.size.rule == .percent ? "%" : "px")
                         }
                         Text("\(String(width)) × \(String(height)) px").foregroundStyle(.secondary).monospacedDigit().padding(.leading, 6)
                             .help("The size of the file, keeping the picture’s proportions")
@@ -215,21 +215,21 @@ struct ExportAsSheet: View {
                 }
                 if format == .psd, hasPhotoshopAdjustments {
                     GridRow {
-                        Text("Layers")
+                        Text("Layers").rowLabel(.body)
                         Toggle("Keep adjustment layers", isOn: $export.keepsAdjustments).toggleStyle(.checkbox)
                             .help("Adjustments Photoshop also has are written as its own adjustment layers, still editable there. Off, only the flattened picture in the file shows them.")
                     }
                 }
                 if format == .psd, let notes = snapshot.flatMap({ PSDWriter.summary(PSDWriter.notes(for: $0, keepsAdjustments: export.keepsAdjustments)) }) {
                     GridRow {
-                        Text("Changes")
+                        Text("Changes").rowLabel(.body)
                         Text(notes).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: 420, alignment: .leading)
                     }
                 }
                 if format.hasQuality {
                     GridRow {
-                        Text("Quality")
+                        Text("Quality").rowLabel(.body)
                         HStack {
                             // Under a limit it's what was found, shown and not chosen.
                             AppSlider(value: export.isLimited ? .constant(foundQuality ?? export.quality) : $export.quality, in: 0...1, step: 0.01)
@@ -255,7 +255,7 @@ struct ExportAsSheet: View {
                 }
                 if format.takesSixteenBits, deepRaster != nil {
                     GridRow {
-                        Text("Depth")
+                        Text("Depth").rowLabel(.body)
                         // CMYK is written at 8 bits a channel.
                         Toggle("16 bits per channel", isOn: Binding(get: { export.writesSixteenBits }, set: { export.sixteenBit = $0 }))
                             .disabled(takesCMYK && cmyk)
@@ -265,7 +265,7 @@ struct ExportAsSheet: View {
                 }
                 if takesCMYK {
                     GridRow {
-                        Text("Color")
+                        Text("Color").rowLabel(.body)
                         HStack(spacing: 10) {
                             colorMenu
                             // CMYK goes through View › CMYK › Profile's profile, named under the settings; a printer's own
@@ -280,20 +280,20 @@ struct ExportAsSheet: View {
                 if format == .channelPack {
                     ForEach(Array(ChannelPack.Channel.allCases.enumerated()), id: \.offset) { index, channel in
                         GridRow {
-                            Text(channel.rawValue.localized)
+                            Text(channel.rawValue.localized).rowLabel(.body)
                             channelPicker(index, channel: channel)
                         }
                     }
                 }
                 if format == .pdf {
                     GridRow {
-                        Text("Page")
+                        Text("Page").rowLabel(.body)
                         Text(pageSize).foregroundStyle(.secondary)
                     }
                 }
                 if format == .gif {
                     GridRow {
-                        Text("Loop")
+                        Text("Loop").rowLabel(.body)
                         CompositorSegmentedPicker("Loop", selection: $export.gif.loopsForever,
                                                  options: [true, false]) {
                             $0 ? Text("Forever") : Text("Once")
@@ -301,13 +301,13 @@ struct ExportAsSheet: View {
                             .disabled(!gifHasAnimation)
                     }
                     GridRow {
-                        Text("Transparency")
+                        Text("Transparency").rowLabel(.body)
                         Toggle("Keep transparent areas", isOn: $export.gif.keepsTransparency)
                             .toggleStyle(.checkbox)
                             .help("GIF keeps fully transparent or opaque pixels; soft edges use a 50% threshold.")
                     }
                     GridRow {
-                        Text("Frames")
+                        Text("Frames").rowLabel(.body)
                         Text(gifSummary).foregroundStyle(.secondary)
                     }
                 }
@@ -316,7 +316,7 @@ struct ExportAsSheet: View {
                     WatermarkRows(watermark: $export.watermark, session: session) { error = $0 }
                 }
                 GridRow {
-                    Text("Suffix")
+                    Text("Suffix").rowLabel(.body)
                     HStack(spacing: 8) {
                         TextField("None", text: $export.suffix).frame(width: 110)
                             .help("Added to the file’s name, so several sizes of one picture can sit in one folder")
@@ -326,7 +326,7 @@ struct ExportAsSheet: View {
                 }
                 if format.holdsPhotoMetadata, let photo = raster.photo, !photo.isEmpty {
                     GridRow {
-                        Text("Camera Data")
+                        Text("Camera Data").rowLabel(.body)
                         HStack(spacing: 12) {
                             Text(photo.summary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                 .frame(maxWidth: photo.hasLocation ? 320 : 440, alignment: .leading)
@@ -341,24 +341,26 @@ struct ExportAsSheet: View {
                 // JPEG has no transparency, and a PDF's page shows through it, so both fill it with a color.
                 if format == .jpeg || format == .pdf || (format == .tiff && cmyk) || (format == .gif && !export.gif.keepsTransparency) {
                     GridRow {
-                        Text("Background")
+                        Text("Background").rowLabel(.body)
                         DialogColorSwatch(title: "Export Background", color: format == .gif ? gifMatte : matte, session: session)
                             .help("Color that fills transparent areas")
+                            // Level with its label: a swatch has no text to line up by.
+                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
                     }
                 }
             }
-            HStack(spacing: 12) {
-                Text(formatNote).foregroundStyle(.secondary)
-                Spacer()
+            PanelFooter {
+                Text(formatNote).noteStyle()
+            } buttons: {
                 if isReady, let result {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(result.data.count), countStyle: .file)).monospacedDigit()
                 } else if error == nil {
                     Text(format == .gif ? gifProgress.map { "Encoding frame \(min($0.completed + 1, $0.total)) of \($0.total)…" } ?? "Updating…" : "Updating…")
                         .foregroundStyle(.secondary).monospacedDigit()
                 }
-                Button("Cancel") { DialogColorSwatch.closePicker(session); finish(nil) }.configuredNativeShortcut(.escape)
-                Button(exportTitle) { exportTicked() }
-                    .configuredNativeShortcut(.return)
+                Button { DialogColorSwatch.closePicker(session); finish(nil) } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { exportTicked() } label: { Text(exportTitle).footerTitle() }
+                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
                     .disabled(outputs.isEmpty || (!isReady && outputs.contains { $0.makesSameFile(as: export) }))
             }
             if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).frame(maxWidth: JPEGPreview.frame.width, alignment: .leading) }
@@ -538,7 +540,7 @@ struct ExportAsSheet: View {
             Toggle("Limit file size", isOn: $export.limit.isOn).toggleStyle(.checkbox).fixedSize()
                 .help("Finds the highest quality that keeps the file under this size")
             if export.limit.isOn {
-                TextField("", value: limitValue, format: .number.grouping(.never).precision(.fractionLength(0...2)))
+                TextField("", value: limitValue, format: SizeFormat(decimals: 2))
                     .frame(width: 52).multilineTextAlignment(.trailing)
                     .arrowSteps(value: { export.limit.value }, change: { limitValue.wrappedValue = $0 })
                     .accessibilityLabel("Largest file size")

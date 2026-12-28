@@ -96,7 +96,7 @@ struct ColorLookBrowser: View {
             // The families side by side where they fit (in Chinese they do); otherwise a menu, rather than pushing the
             // panel wider.
             ViewThatFits(in: .horizontal) {
-                CompositorSegmentedPicker("Look", selection: $category, options: categories) { Text($0.title) }
+                CompositorSegmentedPicker("Look", selection: $category, options: categories) { Text($0.title) }.buttonSizing(.flexible)
                 Picker("Look", selection: $category) {
                     ForEach(categories, id: \.self) { Text($0.title).tag($0) }
                 }
@@ -104,7 +104,8 @@ struct ColorLookBrowser: View {
             }
             // The same height for every family, two rows and a little of the third, so a family of more scrolls rather
             // than resizing the panel.
-            ScrollView {
+            // Its scroller goes beside the pictures, in the margin.
+            PanelScrollView(margin: 12) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), alignment: .leading, spacing: 10) {
                 if category == .imported {
                     ForEach(library) { entry in
@@ -129,7 +130,7 @@ struct ColorLookBrowser: View {
                                     .help(String(localized: "After \(brand.title) \(recipe.reference ?? ""), by eye; not the maker's own"))
                             }
                         } header: {
-                            Text(brand.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(brand.title).font(PanelText.note.weight(.semibold)).foregroundStyle(CompositorAppearance.secondaryText)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, brand == .fujifilm ? 0 : 4)
                         }
                     }
@@ -141,11 +142,10 @@ struct ColorLookBrowser: View {
                     }
                 }
             }
-            .padding(.trailing, 2)
             }
             .frame(height: 206)
             if let importError {
-                Text(importError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(importError).font(PanelText.note).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
         .task(id: isActive ? source.map { ObjectIdentifier($0) } : nil) { if isActive { await makeThumbnails() } }
@@ -169,15 +169,15 @@ struct ColorLookBrowser: View {
                     }
                 }
                 .frame(height: 64).frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
                         .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: selected ? 2 : 0.5)
                 }
-                Text(title).font(.caption).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                Text(title).font(PanelText.tiny).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(selected ? Color.primary : CompositorAppearance.secondaryText)
                 if let note {
-                    Text(note).font(.caption2).lineLimit(1).truncationMode(.tail).foregroundStyle(.tertiary)
+                    Text(note).font(PanelText.tiny).lineLimit(1).truncationMode(.tail).foregroundStyle(.tertiary)
                 }
             }
             .contentShape(Rectangle())
@@ -189,11 +189,11 @@ struct ColorLookBrowser: View {
     private var importTile: some View {
         Button(action: importCube) {
             VStack(alignment: .leading, spacing: 4) {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     .overlay { Image(systemName: "plus").font(.title3).foregroundStyle(.secondary) }
                     .frame(height: 64)
-                Text("Import .cube…").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text("Import .cube…").font(PanelText.tiny).foregroundStyle(CompositorAppearance.secondaryText).lineLimit(1)
             }
             .contentShape(Rectangle())
         }

@@ -9,14 +9,15 @@ struct LayerAppearanceControls: View {
     @State private var percentageLayerID: UUID?
     @State private var stepper = ArrowStepper()
     @FocusState private var focused: Bool
+    private static let labelWidth: CGFloat = 50
     var body: some View {
         VStack(spacing: 8) {
-            HStack {
-                Text("Blend").font(.caption)
+            HStack(spacing: 8) {
+                Text("Blend").rowLabel().frame(width: Self.labelWidth, alignment: .leading)
                 BlendModePicker(session: session)
             }.disabled(!session.canEditAppearance)
-            HStack(spacing: 6) {
-                Text("Opacity").font(.caption)
+            HStack(spacing: 8) {
+                Text("Opacity").rowLabel().frame(width: Self.labelWidth, alignment: .leading)
                     .scrubbable(sensitivity: 1,
                                 value: Binding<Double>(get: { (session.activeLayer?.opacity ?? 1) * 100 }, set: step),
                                 range: 0...100,
@@ -25,17 +26,15 @@ struct LayerAppearanceControls: View {
                 AppSlider(value: Binding(get: { session.activeLayer?.opacity ?? 1 },
                                       set: { session.setLayerOpacity($0) }), in: 0...1,
                        onEditingChanged: { if $0 { session.beginOpacityEdit() } else { session.finishOpacityEdit() } })
-                HStack(spacing: 2) {
-                    TextField("Opacity percent", text: $percentage)
-                        .textFieldStyle(.roundedBorder).frame(width: 44).focused($focused)
-                        .onSubmit { releaseFocus() }
-                        .onExitCommand { releaseFocus() }
-                        .onChange(of: focused) { _, isFocused in if !isFocused { applyPercentage() } }
-                        .arrowSteps(editing: focused, stepper: stepper,
-                                    value: { ((session.activeLayer?.opacity ?? 1) * 100).rounded() },
-                                    change: { step($0) })
-                    Text("%").font(.caption)
-                }
+                TextField("Opacity percent", text: $percentage)
+                    .textFieldStyle(.compositor).frame(width: ToolHeaderStyle.percent).focused($focused)
+                    .onSubmit { releaseFocus() }
+                    .onExitCommand { releaseFocus() }
+                    .onChange(of: focused) { _, isFocused in if !isFocused { applyPercentage() } }
+                    .arrowSteps(editing: focused, stepper: stepper,
+                                value: { ((session.activeLayer?.opacity ?? 1) * 100).rounded() },
+                                change: { step($0) })
+                    .unitSuffix("%")
             }
         }.padding(12).disabled(!session.canEditOpacity)
             .onAppear { sync() }

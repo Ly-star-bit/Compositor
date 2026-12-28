@@ -4,10 +4,8 @@ import SwiftUI
 enum PanelAppearance {
     static let darkHeader = NSColor(srgbRed: 37.0 / 255, green: 37.0 / 255, blue: 37.0 / 255, alpha: 1)
 
-    static let content = Color(nsColor: NSColor(name: nil) { appearance in
-        guard !CompositorAppearance.isLight(appearance) else { return .clear }
-        return NSColor(srgbRed: 29.0 / 255, green: 29.0 / 255, blue: 29.0 / 255, alpha: 1)
-    })
+    /// What a panel's contents lie on: in Light the editor's own gray, as a white panel beside the photo makes it look dark.
+    static let content = CompositorAppearance.gray(dark: 29.0 / 255, light: CompositorAppearance.lightEditorWhite)
 
     static let titleColor = NSColor(name: nil) { appearance in
         guard !CompositorAppearance.isLight(appearance) else { return .labelColor }

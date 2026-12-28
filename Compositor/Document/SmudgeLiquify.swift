@@ -25,6 +25,14 @@ nonisolated enum LiquifyMode: String, CaseIterable, Sendable {
          twirlCounterclockwise = "Twirl Counterclockwise", pucker = "Pucker", bloat = "Bloat", pushLeft = "Push Left",
          freezeMask = "Freeze Mask", thawMask = "Thaw Mask"
     var title: String { rawValue.localized }
+    /// On a tile, where the full name doesn't fit on a line.
+    var tileTitle: String {
+        switch self {
+        case .twirlClockwise: String(localized: "Twirl Right")
+        case .twirlCounterclockwise: String(localized: "Twirl Left")
+        default: title
+        }
+    }
     var symbol: String {
         switch self {
         case .push: "hand.point.up.left"

@@ -53,7 +53,7 @@ struct GridSettingsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text("Color").frame(width: 110, alignment: .leading)
+                Text("Color").rowLabel(.body).frame(width: 110, alignment: .leading)
                 Picker("Color", selection: $appearance.preset) {
                     ForEach(GridAppearance.Preset.allCases) { Text($0.rawValue.localized).tag($0) }
                 }.labelsHidden()
@@ -61,35 +61,35 @@ struct GridSettingsSheet: View {
                     .help("Choose a custom grid color")
             }
             HStack {
-                Text("Style").frame(width: 110, alignment: .leading)
+                Text("Style").rowLabel(.body).frame(width: 110, alignment: .leading)
                 Picker("Style", selection: $appearance.style) {
                     ForEach(GridAppearance.Style.allCases) { Text($0.rawValue.localized).tag($0) }
                 }.labelsHidden()
             }
             HStack {
-                Text("Opacity").frame(width: 110, alignment: .leading)
+                Text("Opacity").rowLabel(.body).frame(width: 110, alignment: .leading)
                     .scrubbable(sensitivity: 0.5, value: $appearance.opacity, range: GridAppearance.opacityRange)
                 AppSlider(value: Binding(get: { Double(appearance.opacity) }, set: { appearance.opacity = Int($0.rounded()) }),
                        in: Double(GridAppearance.opacityRange.lowerBound)...Double(GridAppearance.opacityRange.upperBound))
                 TextField("Opacity", value: Binding(get: { appearance.opacity }, set: setOpacity), format: .number)
-                    .frame(width: 48).multilineTextAlignment(.trailing)
+                    .frame(width: CompositorFieldStyle.sliderWidth).multilineTextAlignment(.trailing)
                     .arrowSteps(value: { Double(appearance.opacity) }, change: { setOpacity(Int($0.rounded())) })
                     .unitSuffix("%")
             }
             Divider()
             HStack {
-                Text("Gridline every").frame(width: 110, alignment: .leading)
+                Text("Gridline every").rowLabel(.body).frame(width: 110, alignment: .leading)
                     .scrubbable(sensitivity: 1, value: $spacing, range: LayoutGrid.spacingRange)
                 TextField("Gridline every", value: $spacing, format: .number)
                     .arrowSteps(value: { Double(spacing) }, change: {
                         spacing = min(LayoutGrid.spacingRange.upperBound, max(LayoutGrid.spacingRange.lowerBound, Int($0.rounded())))
                     })
-                Text("pixels").foregroundStyle(.secondary)
+                    .unitSuffix("px")
             }
             HStack {
-                Text("Subdivisions").frame(width: 110, alignment: .leading)
+                Text("Subdivisions").rowLabel(.body).frame(width: 110, alignment: .leading)
                     .scrubbable(sensitivity: 0.2, value: $subdivisions, range: LayoutGrid.subdivisionRange)
-                TextField("Subdivisions", value: $subdivisions, format: .number)
+                TextField("Subdivisions", value: $subdivisions, format: .number).multilineTextAlignment(.trailing)
                     .arrowSteps(value: { Double(subdivisions) }, change: {
                         subdivisions = min(LayoutGrid.subdivisionRange.upperBound,
                                            max(LayoutGrid.subdivisionRange.lowerBound, Int($0.rounded())))
@@ -97,10 +97,9 @@ struct GridSettingsSheet: View {
             }
             Text(valid ? "A subdivision every \(Double(grid.step).formatted(.number.precision(.fractionLength(0...2)))) pixels."
                        : "Use gridlines every \(LayoutGrid.spacingRange.lowerBound)–\(LayoutGrid.spacingRange.upperBound.formatted()) pixels and \(LayoutGrid.subdivisionRange.lowerBound)–\(LayoutGrid.subdivisionRange.upperBound) subdivisions, no more than the pixels between gridlines.")
-                .foregroundStyle(valid ? Color.secondary : Color.orange).font(.callout)
+                .font(PanelText.note).foregroundStyle(valid ? CompositorAppearance.secondaryText : .orange)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Cancel") { finish(nil) }.configuredNativeShortcut(.escape)
+            PanelFooter {
                 Button("Restore Defaults") {
                     spacing = LayoutGrid().spacing
                     subdivisions = LayoutGrid().subdivisions
@@ -110,18 +109,19 @@ struct GridSettingsSheet: View {
                     appearance.style = GridAppearance().style
                     appearance.opacity = GridAppearance().opacity
                 }
-                Spacer()
-                Button("OK") {
+            } buttons: {
+                Button { finish(nil) } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button {
                     guard valid else { return }
                     DialogColorSwatch.closePicker(session, title: Self.colorPickerTitle)
                     finish((grid, appearance))
-                }
+                } label: { Text("OK").footerTitle() }
                 .configuredNativeShortcut(.return)
                 .buttonStyle(.borderedProminent)
                 .disabled(!valid)
             }
         }
-        .textFieldStyle(.roundedBorder).padding(24).frame(width: 360)
+        .textFieldStyle(.compositor).padding(24).frame(width: 360)
         .onChange(of: appearance) { preview(grid, appearance) }
         // Choosing a preset from the menu ends a pick that started from another.
         .onChange(of: appearance.preset) { _, preset in if preset != .custom { pickedFrom = nil } }

@@ -8,18 +8,19 @@ struct RefineEdgeSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
+                Text("View Mode").rowLabel(.body).frame(minWidth: 60, alignment: .leading)
                 Picker("View Mode", selection: Binding(get: { edit.view }, set: { edit.view = $0; session.updateRefineEdge() })) {
                     ForEach(RefineEdgeView.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .fixedSize()
+                .labelsHidden().fixedSize()
                 .help("What the result shows over: the layers as they are, or the layer alone with red over what is hidden, or on black, white or nothing")
                 Spacer()
             }
             PanelSliders {
-                Text("Edge Detection").font(.headline)
+                Text("Edge Detection").groupTitle(PanelText.heading)
                 PanelSlider(title: "Radius", value: value(\.radius), range: RefineEdgeSettings.radiusRange, unit: "px")
                     .help("How far from the edge to look for hair and fur, by the colors on either side; 0 leaves the edge as it is")
-                Text("Global Refinements").font(.headline)
+                Text("Global Refinements").groupTitle(PanelText.heading)
                 PanelSlider(title: "Smooth", value: value(\.smooth), range: RefineEdgeSettings.percent)
                     .help("Even out a jagged outline; fine strands go first")
                 PanelSlider(title: "Feather", value: value(\.feather), range: RefineEdgeSettings.featherRange, unit: "px", decimals: 1)
@@ -28,7 +29,7 @@ struct RefineEdgeSheet: View {
                     .help("Make a soft edge crisper, and clear faint haze")
                 PanelSlider(title: "Shift Edge", value: value(\.shiftEdge), range: RefineEdgeSettings.shiftRange, unit: "%")
                     .help("Draw the edge in, to drop a rim of the old background, or let it out")
-                Text("Output").font(.headline)
+                Text("Output").groupTitle(PanelText.heading)
                 Toggle("Decontaminate Colors", isOn: Binding(get: { edit.settings.decontaminates }, set: { edit.settings.decontaminates = $0; session.updateRefineEdge() }))
                     .disabled(!edit.canDecontaminate)
                     .help("Take the old background’s color out of hair and soft edges")
@@ -36,24 +37,20 @@ struct RefineEdgeSheet: View {
                     .disabled(!edit.settings.decontaminates)
             }
             Text(edit.settings.decontaminates ? "OK makes a new layer with a mask and hides this one." : "OK puts the result in the layer’s mask.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.updateRefineEdge() }))
-                Spacer()
-                if edit.isWorking || edit.isApplying {
-                    ProgressView().controlSize(.small)
-                    Text(edit.isApplying ? "Applying…" : "Working…").foregroundStyle(.secondary)
-                }
-            }
-            .frame(height: 20)
+                .noteStyle()
             if let problem = edit.problem {
                 Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelRefineEdge() }.configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") { Task { await session.commitRefineEdge() } }
+            PanelFooter {
+                Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.updateRefineEdge() }))
+            } buttons: {
+                if edit.isWorking || edit.isApplying {
+                    ProgressView().controlSize(.small)
+                    Text(edit.isApplying ? "Applying…" : "Working…").font(PanelText.note).foregroundStyle(CompositorAppearance.secondaryText)
+                        .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(-1).help(edit.isApplying ? "Applying…" : "Working…")
+                }
+                Button { session.cancelRefineEdge() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { Task { await session.commitRefineEdge() } } label: { Text("OK").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent).disabled(edit.isApplying)
             }
         }

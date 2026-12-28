@@ -12,7 +12,7 @@ struct WatermarkRows: View {
 
     var body: some View {
         GridRow {
-            Text("Watermark")
+            Text("Watermark").rowLabel(.body)
             HStack(spacing: 8) {
                 CompositorSegmentedPicker("Watermark", selection: $watermark.kind, options: ExportWatermark.Kind.allCases) {
                     Text($0.rawValue.localized)
@@ -76,7 +76,7 @@ struct WatermarkPlacing: View {
             share("Opacity", $watermark.opacity, 0.05...1)
             Divider().gridCellUnsizedAxes(.horizontal)
             GridRow {
-                Text("Arrange")
+                Text("Arrange").rowLabel(.body)
                 CompositorSegmentedPicker("Arrange", selection: $watermark.tiles, options: [false, true]) {
                     $0 ? Text("Tiled") : Text("Single")
                 }.fixedSize()
@@ -86,7 +86,7 @@ struct WatermarkPlacing: View {
                 share("Spacing", $watermark.spacing, ExportWatermark.spacings)
             } else {
                 GridRow {
-                    Text("Position")
+                    Text("Position").rowLabel(.body)
                     Grid(horizontalSpacing: 3, verticalSpacing: 3) {
                         ForEach(0..<3) { row in
                             GridRow {
@@ -104,9 +104,9 @@ struct WatermarkPlacing: View {
     private func place(_ index: Int) -> some View {
         let chosen = index == watermark.position
         return Button { watermark.position = index } label: {
-            Image(systemName: chosen ? "circle.fill" : "circle").frame(width: 25, height: 25)
+            Image(systemName: chosen ? "circle.fill" : "circle").frame(width: 18, height: 18)
         }
-        .tint(chosen ? .accentColor : .secondary)
+        .tint(chosen ? Color.accentColor : nil)
         .help(names[index]).accessibilityLabel(names[index])
         .accessibilityValue(chosen ? "Selected" : "")
     }
@@ -117,7 +117,7 @@ struct WatermarkPlacing: View {
     private func slider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>, step: Double,
                         shown: @escaping (Double) -> String) -> some View {
         GridRow {
-            Text(title)
+            Text(title).rowLabel(.body)
             HStack {
                 AppSlider(value: value, in: range, step: step).accessibilityLabel(Text(title))
                 Text(shown(value.wrappedValue)).monospacedDigit().frame(width: 42, alignment: .trailing)

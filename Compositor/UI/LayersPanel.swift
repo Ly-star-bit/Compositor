@@ -110,7 +110,7 @@ struct LayersFooter: View {
                 .disabled(!session.layersLookEditable || session.activeLayer == nil)
         }
         .buttonStyle(.plain).foregroundStyle(.secondary)
-        .padding(.horizontal, 8).padding(.vertical, 4) // Plus the hit areas' 8 and 12: the original 16.
+        .padding(4) // Plus the hit areas' 8 and 12: the panel's own 12 at the sides, and 16.
         .frame(height: Self.height)
     }
 }

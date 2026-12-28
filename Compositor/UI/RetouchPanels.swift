@@ -98,25 +98,12 @@ struct PortraitRetouchPanel: View {
     }
 
     /// The pages' height, the same for each and whatever is switched on, as the panel is sized once when it opens.
-    static let pageHeight: CGFloat = 490
+    static let pageHeight: CGFloat = 556
 
     var body: some View {
         let session = self.session
         VStack(alignment: .leading, spacing: 14) {
-            // Two rows of tabs: seven pages don't fit one segmented row at the panel's width.
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                ForEach(PortraitPanelPage.allCases, id: \.self) { tab in
-                    Button { page = tab } label: {
-                        Text(tab.title).font(.callout.weight(page == tab ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.8)
-                            .frame(maxWidth: .infinity, minHeight: 26)
-                            .background(page == tab ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05),
-                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(page == tab ? .isSelected : [])
-                }
-            }
+            PanelTabs(selection: $page, options: PortraitPanelPage.allCases) { $0.title }
             // The pages lie one over another, so changing page doesn't resize the panel.
             ZStack(alignment: .topLeading) {
                 autoPage(session)
@@ -136,9 +123,6 @@ struct PortraitRetouchPanel: View {
             }
             .frame(height: Self.pageHeight, alignment: .top)
             HoldToCompare(session: session)
-            // Room kept for it, as the panel is sized once when it opens.
-            Text(session.brushError ?? "").font(.callout).foregroundStyle(.red).lineLimit(2)
-                .frame(height: 30, alignment: .topLeading)
         }
         .padding(20)
         .frame(width: 400)
@@ -157,7 +141,7 @@ struct PortraitRetouchPanel: View {
     /// own mask. The strength can be changed afterwards without working it out again; anything else is the other pages.
     private func autoPage(_ session: EditorSession) -> some View {
         let built = session.hasAutoPortrait
-        return ScrollView { VStack(alignment: .leading, spacing: 12) {
+        return PanelScrollView(margin: 20) { VStack(alignment: .leading, spacing: 12) {
             PanelCard {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
@@ -178,7 +162,7 @@ struct PortraitRetouchPanel: View {
                         if session.isProjectBusy { ProgressView().controlSize(.small) }
                     }
                     HStack(spacing: 8) {
-                        Text("Strength").frame(width: 84, alignment: .leading)
+                        Text("Strength").nameColumn()
                         AppSlider(value: autoEdits.strength, in: 0...100, step: 1, reset: AutoPortraitOptions().strength) { editing in
                             tuning = editing
                             if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
@@ -186,13 +170,16 @@ struct PortraitRetouchPanel: View {
                         number(autoEdits.strength, 0...100, unit: "%")
                     }
                     .help("How far every part goes; changing it needs no recalculation")
-                    if let note = autoReport.note { Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                    CompositorSegmentedPicker("Style", selection: autoEdits.style, options: AutoPortraitStyle.allCases) { Text($0.title) }
-                        .frame(maxWidth: .infinity)
+                    if let note = autoReport.note { Text(note).noteStyle() }
+                    HStack(spacing: 8) {
+                        Text("Style").nameColumn()
+                        CompositorSegmentedPicker("Style", selection: autoEdits.style, options: AutoPortraitStyle.allCases) { Text($0.title) }
+                            .buttonSizing(.flexible)
+                    }
                 }
             }
             PanelCard("Parts", symbol: "checklist") {
-                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .leading), count: 3), alignment: .leading, spacing: 8) {
                     Toggle("Skin Smoothing", isOn: autoEdits.smoothing)
                     Toggle("Even Tone", isOn: autoEdits.tone)
                     Toggle("Skin Glow", isOn: autoEdits.glow)
@@ -209,14 +196,14 @@ struct PortraitRetouchPanel: View {
                     Toggle("Wrinkles", isOn: autoEdits.wrinkles)
                     Toggle("Skin Tone", isOn: autoEdits.skinTone)
                 }
-                .toggleStyle(.checkbox)
+                .toggleStyle(.checkbox).font(PanelText.row).lineLimit(1).minimumScaleFactor(0.8)
             }
             PanelCard("Body Skin", symbol: "figure.arms.open") {
                 VStack(alignment: .leading, spacing: 6) {
                     bodyRow(session, .bodySmoothing, "Skin Smoothing", autoEdits.bodySmoothing)
                     bodyRow(session, .bodyTone, "Even Tone", autoEdits.bodyTone)
                     Text("Ears, neck, chest, arms and hands, more gently than the face. If something else comes with them, such as a cup of the skin’s own color, paint it out of the mask on the Pro page.")
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .noteStyle()
                 }
             }
             facesCard(session)
@@ -231,22 +218,25 @@ struct PortraitRetouchPanel: View {
                 }
                 .disabled(!built || !session.canEditLayers)
                 Text("Each part is a layer with its own mask in the Auto Portrait folder: repaint a mask, change its opacity or edit it like any layer. The Tools page has the brushes.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
             }
             Spacer(minLength: 0)
-        }
-        .padding(.trailing, 4) }
-        .scrollIndicators(.automatic)
+        } }
     }
 
     /// Each part on its own: how much of it, how it's shaped, and the brush to paint where it goes. They change the layers
     /// the Auto page made, as they're moved; a part that isn't there yet is made by turning it on there and redoing.
     private func proPage(_ session: EditorSession) -> some View {
-        ScrollView {
+        PanelScrollView(margin: 20) {
             VStack(alignment: .leading, spacing: 12) {
                 if !session.hasAutoPortrait {
-                    Text("Make the Auto Portrait first: these controls tune what it made, part by part.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    PanelCard {
+                        HStack(spacing: 8) {
+                            Text("Make the Auto Portrait first: these controls tune what it made, part by part.").noteStyle()
+                            Spacer(minLength: 0)
+                            Button("Auto") { page = .auto }
+                        }
+                    }
                 }
                 PanelCard("Skin", symbol: "face.dashed") {
                     proPart(session, .smoothing, "Skin Smoothing", symbol: "sparkles")
@@ -259,7 +249,7 @@ struct PortraitRetouchPanel: View {
                     proPart(session, .skinTone, "Skin Tone", symbol: "thermometer.sun",
                             extra: [("Fair", \.skinFair, -100...100), ("Warmth", \.skinWarmth, -100...100)])
                     Text("Skin Tone works on the face and on the body’s skin: fairer or more tanned, warmer or cooler.")
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .noteStyle()
                 }
                 PanelCard("Body Skin", symbol: "figure.arms.open") {
                     proPart(session, .bodySmoothing, "Skin Smoothing", symbol: "sparkles")
@@ -285,18 +275,16 @@ struct PortraitRetouchPanel: View {
                     proPart(session, .relight, "Relight", symbol: "lightbulb",
                             extra: [("Lift", \.relightLift, 0...50), ("Warmth", \.relightWarmth, -100...100),
                                     ("Direction", \.relightAngle, 0...360)])
-                    Text("Direction takes effect when Auto Portrait is redone.").font(.caption2).foregroundStyle(.secondary)
+                    Text("Direction takes effect when Auto Portrait is redone.").noteStyle()
                 }
             }
-            .padding(.trailing, 4)
         }
-        .scrollIndicators(.automatic)
     }
 
     /// A part of the body's skin on the Auto page: on or off, and how much.
     private func bodyRow(_ session: EditorSession, _ part: AutoPortraitPart, _ title: LocalizedStringKey, _ isOn: Binding<Bool>) -> some View {
         HStack(spacing: 8) {
-            Toggle(title, isOn: isOn).toggleStyle(.checkbox).frame(width: 118, alignment: .leading)
+            nameToggle(title, isOn)
             let amount = Binding(get: { auto.amount(part) }, set: { autoEdits.wrappedValue.amounts[part] = $0 })
             AppSlider(value: amount, in: 0...100, step: 1, reset: AutoPortraitOptions().amount(part)) { editing in
                 tuning = editing
@@ -319,7 +307,7 @@ struct PortraitRetouchPanel: View {
                     ForEach(Array(faces.enumerated()), id: \.offset) { index, box in
                         HStack(spacing: 8) {
                             faceThumbnail(session, box)
-                            Text("Face \(index + 1)").font(.callout).frame(width: 52, alignment: .leading)
+                            Text("Face \(index + 1)").nameColumn(indent: 34)
                             let share = Binding(get: { index < shares.count ? shares[index] : 100 },
                                                 set: { value in
                                                     var next = shares
@@ -334,7 +322,7 @@ struct PortraitRetouchPanel: View {
                         }
                     }
                     Text("How much of the retouch each face takes, from left to right in the photo: 0% leaves that face as it was.")
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .noteStyle()
                 }
                 .disabled(!session.canEditLayers)
             }
@@ -355,7 +343,7 @@ struct PortraitRetouchPanel: View {
                     ForEach(Array(people.enumerated()), id: \.offset) { index, person in
                         HStack(spacing: 8) {
                             faceThumbnail(session, person.box)
-                            Text("Face \(index + 1)").font(.callout)
+                            Text("Face \(index + 1)").rowLabel()
                             Spacer(minLength: 0)
                             Picker("Face \(index + 1)", selection: Binding(get: { person.kind }, set: { autoReport.choose($0, for: index, layer: photo) })) {
                                 Text("Anyone").tag(PersonKind?.none)
@@ -372,7 +360,7 @@ struct PortraitRetouchPanel: View {
                             Text("“\(recipe.name)” treats everyone alike.")
                         }
                     }
-                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
                 }
             }
         }
@@ -382,12 +370,12 @@ struct PortraitRetouchPanel: View {
     private var variantSliders: some View {
         let parts: [(AutoPortraitPart, String)] = [
             (.smoothing, "Skin Smoothing"), (.blemishes, "Blemishes"), (.tone, "Even Tone"), (.pores, "Pores"), (.wrinkles, "Wrinkles"),
-            (.deShine, "De-shine"), (.glow, "Skin Glow"), (.skinTone, "Skin Tone"), (.bodySmoothing, "Body Skin · smoothing"), (.bodyTone, "Body Skin · color only"),
+            (.deShine, "De-shine"), (.glow, "Skin Glow"), (.skinTone, "Skin Tone"), (.bodySmoothing, "Body Smoothing"), (.bodyTone, "Body Tone"),
             (.eyeWhites, "Eye Whites"), (.catchLight, "Catch Lights"), (.irises, "Irises"), (.underEyes, "Under Eyes"), (.brows, "Brows"),
             (.teeth, "Teeth"), (.lips, "Lips"), (.highlights, "Highlights"), (.contour, "Contour"), (.relight, "Relight")]
         let key = variantKind.rawValue, version = variants[key] ?? VariantRecipe()
         return VStack(alignment: .leading, spacing: 4) {
-            CompositorSegmentedPicker("Version", selection: $variantKind, options: PersonKind.allCases) { Text($0.plural) }.frame(maxWidth: .infinity)
+            CompositorSegmentedPicker("Version", selection: $variantKind, options: PersonKind.allCases) { Text($0.plural) }.buttonSizing(.flexible)
             ForEach(parts.filter { $0.0.isOn(auto) }, id: \.0) { part, title in
                 shareSlider(title, version.share(of: part) * 100, reset: VariantRecipe.starting(variantKind).share(of: part) * 100) { variants[key, default: VariantRecipe()].amounts = (version.amounts ?? [:]).merging(["\(part)": $0]) { $1 } }
             }
@@ -395,7 +383,7 @@ struct PortraitRetouchPanel: View {
                         reset: VariantRecipe.starting(variantKind).makeupShare(for: variantKind) * 100) { variants[key, default: VariantRecipe()].makeup = $0 }
             shareSlider("Face Shape", version.faceShapeShare * 100, reset: VariantRecipe.starting(variantKind).faceShapeShare * 100) { variants[key, default: VariantRecipe()].faceShape = $0 }
             HStack {
-                Text("Percent of the look’s own amounts.").font(.caption2).foregroundStyle(.secondary)
+                Text("Percent of the look’s own amounts.").noteStyle()
                 Spacer(minLength: 0)
                 Button("Reset") { variants[key] = .starting(variantKind) }.controlSize(.small).disabled(version == .starting(variantKind))
             }
@@ -404,7 +392,7 @@ struct PortraitRetouchPanel: View {
 
     private func shareSlider(_ title: String, _ value: Double, reset: Double, _ change: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 8) {
-            Text(title.localized).font(.caption).lineLimit(1).frame(width: 118, alignment: .leading)
+            Text(title.localized).nameColumn()
             let share = Binding(get: { value }, set: change)
             AppSlider(value: share, in: 0...100, step: 5, reset: reset)
             number(share, 0...100, unit: "%")
@@ -423,38 +411,62 @@ struct PortraitRetouchPanel: View {
         }
     }
 
-    /// A part's row: its amount, its own settings, and the brush on its mask.
+    /// A part's row: its amount, its own settings, and the brush on its mask. One that isn't made has nothing to set yet, so
+    /// it only says so.
     private func proPart(_ session: EditorSession, _ part: AutoPortraitPart, _ title: LocalizedStringKey, symbol: String,
                          extra: [(LocalizedStringKey, WritableKeyPath<AutoPortraitOptions, Double>, ClosedRange<Double>)] = []) -> some View {
         let there = session.hasAutoPortraitPart(part)
         let amount = Binding(get: { auto.amount(part) }, set: { autoEdits.wrappedValue.amounts[part] = $0 })
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                PanelIcon(symbol: symbol, tint: there ? .accentColor : .secondary, size: 22)
-                Text(title).font(.callout.weight(.semibold))
-                if !there { Text("not made").font(.caption2).foregroundStyle(.secondary) }
-                Spacer(minLength: 0)
-                Button { session.paintAutoPortrait(part) } label: { Image(systemName: "paintbrush.pointed") }
-                    .buttonStyle(.borderless).help("Paint this part’s mask: white adds, black (X) takes away")
+                HStack(spacing: 5) {
+                    Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+                    Text(title).nameColumn(indent: Self.indent)
+                }
+                if there {
+                    proSlider(title, amount, 0...100, reset: AutoPortraitOptions().amount(part), unit: "%")
+                    Button { session.paintAutoPortrait(part) } label: { Image(systemName: "paintbrush.pointed") }
+                        .buttonStyle(.borderless).help("Paint this part’s mask: white adds, black (X) takes away")
+                        .frame(width: Self.brushWidth)
+                } else {
+                    Text("not made").noteStyle()
+                    Spacer(minLength: 0)
+                }
             }
-            proSlider("Strength", amount, 0...100, reset: AutoPortraitOptions().amount(part), unit: "%")
-            ForEach(Array(extra.enumerated()), id: \.offset) { _, row in
-                proSlider(row.0, Binding(get: { auto[keyPath: row.1] }, set: { autoEdits.wrappedValue[keyPath: row.1] = $0 }),
-                          row.2, reset: AutoPortraitOptions()[keyPath: row.1], unit: "")
+            // How it's shaped, under how much of it: the same columns, their names under its name.
+            if there {
+                ForEach(Array(extra.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: 8) {
+                        Text(row.0).nameColumn(indent: Self.indent)
+                        proSlider(row.0, Binding(get: { auto[keyPath: row.1] }, set: { autoEdits.wrappedValue[keyPath: row.1] = $0 }),
+                                  row.2, reset: AutoPortraitOptions()[keyPath: row.1], unit: "")
+                    }
+                    .padding(.leading, Self.indent).padding(.trailing, Self.brushWidth + 8)
+                }
             }
         }
-        .disabled(!there || !session.canEditLayers)
-        .padding(.vertical, 2)
+        .disabled(there && !session.canEditLayers)
+        .help(there ? "" : "Not made yet: switch it on on the Auto page and update.")
+    }
+
+    /// The columns the pages' rows share: the name, which every slider starts after; how far in the rows under another one
+    /// start, at its name past its icon or checkbox; and the brush at the end.
+    fileprivate static let nameWidth: CGFloat = 92, indent: CGFloat = 21, brushWidth: CGFloat = 18
+
+    /// A checkbox in the name column, for a row that is on or off.
+    private func nameToggle(_ title: LocalizedStringKey, _ isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) { Text(title).rowName() }
+            .toggleStyle(.checkbox).frame(width: Self.nameWidth, alignment: .leading)
     }
 
     private func proSlider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>, reset: Double,
                            unit: String) -> some View {
         HStack(spacing: 8) {
-            Text(title).font(.caption).frame(width: 66, alignment: .leading)
             AppSlider(value: value, in: range, step: 1, reset: reset) { editing in
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Auto Portrait Strength")) } else { session.endEdit() }
             }
+            .accessibilityLabel(Text(title))
             number(value, range, unit: unit)
         }
     }
@@ -464,7 +476,7 @@ struct PortraitRetouchPanel: View {
     private func makeupPage(_ session: EditorSession) -> some View {
         let built = session.hasMakeup
         return VStack(alignment: .leading, spacing: 10) {
-            ScrollView {
+            PanelScrollView(margin: 20) {
                 VStack(alignment: .leading, spacing: 12) {
                     PanelCard("Looks", symbol: "sparkles") {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
@@ -473,12 +485,17 @@ struct PortraitRetouchPanel: View {
                                 Button { makeupEdits.wrappedValue = o } label: {
                                     HStack(spacing: 6) {
                                         Circle().fill(color(o.lipstick.color)).frame(width: 14, height: 14)
-                                        Text(look.title).font(.caption).lineLimit(1)
+                                            .overlay(Circle().strokeBorder(CompositorAppearance.swatchEdge, lineWidth: 0.5))
+                                        Text(look.title).font(PanelText.row).lineLimit(1).minimumScaleFactor(0.8)
                                         Spacer(minLength: 0)
                                     }
-                                    .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 32)
-                                    .background(makeup.isLike(o) ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.045),
-                                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 30)
+                                    .background(makeup.isLike(o) ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06),
+                                                in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
+                                            .strokeBorder(makeup.isLike(o) ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
+                                    }
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -486,58 +503,52 @@ struct PortraitRetouchPanel: View {
                         }
                     }
                     PanelCard("Items", symbol: "paintpalette") {
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 8) {
                             makeupRow(session, .lipstick, "Lipstick", \.lipstick)
-                            CompositorSegmentedPicker("Finish", selection: makeupEdits.finish, options: LipFinish.allCases) { Text($0.title) }
-                                .frame(maxWidth: .infinity).disabled(!makeup.lipstick.isOn)
-                            Divider()
+                            HStack(spacing: 8) {
+                                Text("Finish").nameColumn(indent: Self.indent)
+                                CompositorSegmentedPicker("Finish", selection: makeupEdits.finish, options: LipFinish.allCases) { Text($0.title) }
+                                    .buttonSizing(.flexible)
+                            }
+                            .padding(.leading, Self.indent).padding(.bottom, 4).disabled(!makeup.lipstick.isOn)
                             makeupRow(session, .blush, "Blush", \.blush)
-                            Divider()
                             makeupRow(session, .shadow, "Eye Shadow", \.shadow)
-                            Divider()
                             makeupRow(session, .liner, "Eyeliner", \.liner)
-                            Divider()
                             makeupRow(session, .aegyo, "Aegyo-sal", \.aegyo, hasColor: false)
-                            Divider()
                             makeupRow(session, .brows, "Brow Tint", \.brows)
-                            Divider()
                             makeupRow(session, .lenses, "Colored Lenses", \.lenses)
-                            Divider()
                             makeupRow(session, .hair, "Hair Color", \.hair)
+                            // Under the sliders, where the row's own color and strength are.
                             HStack(spacing: 6) {
                                 ForEach(Array(Self.hairColors.enumerated()), id: \.offset) { _, c in
                                     Button { makeupEdits.wrappedValue.hair = MakeupItem(isOn: true, color: c, amount: makeup.hair.amount) } label: {
                                         Circle().fill(color(c)).frame(width: 18, height: 18)
-                                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5))
+                                            .overlay(Circle().strokeBorder(CompositorAppearance.swatchEdge, lineWidth: 0.5))
                                     }
                                     .buttonStyle(.plain)
                                 }
                                 Spacer(minLength: 0)
                             }
+                            .padding(.leading, Self.nameWidth + 8)
                             HStack(spacing: 8) {
-                                Text("Lightness").font(.caption).frame(width: 66, alignment: .leading)
+                                Text("Lightness").nameColumn(indent: Self.indent)
                                 AppSlider(value: makeupEdits.hairLift, in: 0...60, step: 1, reset: MakeupOptions().hairLift) { editing in
                                     tuning = editing
                                     if editing { session.beginEdit(String(localized: "Makeup")) } else { session.endEdit() }
                                 }
                                 number(makeupEdits.hairLift, 0...60)
                             }
+                            // Ends where the rows' sliders do, short of the color and the brush.
+                            .padding(.leading, Self.indent).padding(.trailing, 44 + 8 + Self.brushWidth + 8)
                             .disabled(!makeup.hair.isOn)
                         }
                     }
                 }
-                .padding(.trailing, 4)
             }
-            .scrollIndicators(.automatic)
             HStack(spacing: 8) {
-                PanelTile(symbol: session.isMakeupShown || !built ? "eye.slash" : "eye",
-                          title: (session.isMakeupShown || !built ? "Show Original" : "Show Retouched").localized, height: 36) {
-                    session.toggleMakeup()
+                Button { Task { await session.buildMakeup(makeup, rebuild: false) } } label: {
+                    Text(built ? "Update Makeup" : "Apply Makeup").frame(maxWidth: .infinity)
                 }
-                    .disabled(!built || !session.canEditLayers)
-                PanelTile(symbol: "trash", title: "Remove".localized, height: 36) { session.removeMakeup() }
-                    .disabled(!built || !session.canEditLayers)
-                Button(built ? "Update Makeup" : "Apply Makeup") { Task { await session.buildMakeup(makeup, rebuild: false) } }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil)
                     .help(built ? "Finds the faces again and adds the items switched on since. The layers already there keep the masks you painted."
@@ -549,6 +560,11 @@ struct PortraitRetouchPanel: View {
                         .help("Rebuild from scratch: finds the faces again and replaces every item, masks you painted included")
                         .accessibilityLabel("Rebuild from Scratch")
                 }
+                let shown: LocalizedStringKey = session.isMakeupShown || !built ? "Show Original" : "Show Retouched"
+                Button { session.toggleMakeup() } label: { Image(systemName: session.isMakeupShown || !built ? "eye.slash" : "eye") }
+                    .controlSize(.large).disabled(!built || !session.canEditLayers).help(shown).accessibilityLabel(shown)
+                Button { session.removeMakeup() } label: { Image(systemName: "trash") }
+                    .controlSize(.large).disabled(!built || !session.canEditLayers).help("Remove").accessibilityLabel("Remove")
                 if session.isProjectBusy { ProgressView().controlSize(.small) }
             }
         }
@@ -559,18 +575,9 @@ struct PortraitRetouchPanel: View {
                            _ item: WritableKeyPath<MakeupOptions, MakeupItem>, hasColor: Bool = true) -> some View {
         let binding = Binding(get: { color(makeup[keyPath: item].color) },
                               set: { picked in pickColor(session) { makeupEdits.wrappedValue[keyPath: item].color = makeupColor(picked) } })
-        return VStack(alignment: .leading, spacing: 4) {
+        return HStack(spacing: 8) {
+            nameToggle(title, Binding(get: { makeup[keyPath: item].isOn }, set: { makeupEdits.wrappedValue[keyPath: item].isOn = $0 }))
             HStack(spacing: 8) {
-                Toggle(title, isOn: Binding(get: { makeup[keyPath: item].isOn }, set: { makeupEdits.wrappedValue[keyPath: item].isOn = $0 }))
-                    .toggleStyle(.checkbox).font(.callout.weight(.semibold))
-                Spacer(minLength: 0)
-                if hasColor { ColorPicker("", selection: binding, supportsOpacity: false).labelsHidden() }
-                Button { session.paintMakeup(part) } label: { Image(systemName: "paintbrush.pointed") }
-                    .buttonStyle(.borderless).help("Paint this item’s mask: white adds, black (X) takes away")
-                    .disabled(!session.hasMakeupPart(part))
-            }
-            HStack(spacing: 8) {
-                Text("Strength").font(.caption).frame(width: 66, alignment: .leading)
                 let amount = Binding(get: { makeup[keyPath: item].amount }, set: { makeupEdits.wrappedValue[keyPath: item].amount = $0 })
                 AppSlider(value: amount, in: 0...100, step: 1, reset: MakeupOptions()[keyPath: item].amount) { editing in
                     tuning = editing
@@ -579,6 +586,13 @@ struct PortraitRetouchPanel: View {
                 number(amount, 0...100, unit: "%")
             }
             .disabled(!makeup[keyPath: item].isOn)
+            // Its place is kept where an item has no color, so the sliders end together.
+            Group { if hasColor { ColorPicker("", selection: binding, supportsOpacity: false).labelsHidden() } else { Color.clear } }
+                .frame(width: 44, height: 24)
+            Button { session.paintMakeup(part) } label: { Image(systemName: "paintbrush.pointed") }
+                .buttonStyle(.borderless).help("Paint this item’s mask: white adds, black (X) takes away")
+                .disabled(!session.hasMakeupPart(part))
+                .frame(width: Self.brushWidth)
         }
     }
 
@@ -599,7 +613,7 @@ struct PortraitRetouchPanel: View {
     private func recipesPage(_ session: EditorSession) -> some View {
         let recipes = store.all
         let chosen = recipes.first { $0.name == chosenRecipe } ?? recipes.first, kept = wholeLook(session)
-        return ScrollView {
+        return PanelScrollView(margin: 20) {
             VStack(alignment: .leading, spacing: 12) {
                 PanelCard("Recipes", symbol: "list.bullet.rectangle") {
                     VStack(alignment: .leading, spacing: 6) {
@@ -610,12 +624,12 @@ struct PortraitRetouchPanel: View {
                                 }
                                 .buttonStyle(.borderless).help("Use this recipe for a batch")
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(recipe.name).font(.callout.weight(.semibold)).lineLimit(1)
-                                    Text(recipe.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(recipe.name).font(PanelText.group).lineLimit(1)
+                                    Text(recipe.summary).font(PanelText.note).foregroundStyle(CompositorAppearance.secondaryText).lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
                                 if recipe.hasVariants {
-                                    Image(systemName: "person.2").font(.caption).foregroundStyle(.secondary)
+                                    Image(systemName: "person.2").font(PanelText.note).foregroundStyle(.secondary)
                                         .help("Has versions for women, men and children").accessibilityLabel("Has versions for women, men and children")
                                 }
                                 Button("Apply") { applyRecipe(recipe, session) }
@@ -633,7 +647,7 @@ struct PortraitRetouchPanel: View {
                 peopleCard(session, chosen)
                 PanelCard("Save This Look", symbol: "square.and.arrow.down") {
                     VStack(alignment: .leading, spacing: 8) {
-                        TextField("Recipe name", text: $recipeName).textFieldStyle(.roundedBorder)
+                        TextField("Recipe name", text: $recipeName).textFieldStyle(.compositor)
                         LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 8) {
                             Toggle("Auto Portrait", isOn: $keepAuto)
                             Toggle("Makeup", isOn: $keepMakeup)
@@ -646,11 +660,11 @@ struct PortraitRetouchPanel: View {
                             keepToggle("Camera Raw", $keepGrade, has: kept.cameraRaw != nil)
                                 .help("The settings of the Camera Raw layer over the photo. One with a mask is for a part of this photo alone and can’t be kept")
                         }
-                        .toggleStyle(.checkbox)
-                        Toggle("Versions for women, men and children", isOn: $keepVariants).toggleStyle(.checkbox)
+                        .toggleStyle(.checkbox).font(PanelText.row)
+                        Toggle("Versions for women, men and children", isOn: $keepVariants).toggleStyle(.checkbox).font(PanelText.row)
                             .help("Lighter on men and children, with no makeup, for faces you say are theirs")
                         if keepVariants {
-                            DisclosureGroup("Amounts", isExpanded: $showsVariants) { variantSliders.padding(.top, 6) }
+                            DisclosureGroup("Amounts", isExpanded: $showsVariants) { variantSliders.padding(.top, 6) }.font(PanelText.row)
                         }
                         HStack {
                             Button("Save") { saveRecipe() }
@@ -659,7 +673,7 @@ struct PortraitRetouchPanel: View {
                             Spacer(minLength: 0)
                         }
                         Text("Keeps the Auto and Makeup pages’ settings as they are now, and what the project has of the rest.")
-                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .noteStyle()
                     }
                 }
                 PanelCard("Batch", symbol: "square.stack.3d.up") {
@@ -669,16 +683,16 @@ struct PortraitRetouchPanel: View {
                             Group {
                                 if batchFiles.isEmpty { Text("None chosen") } else { Text("\(batchFiles.count) photos") }
                             }
-                            .font(.caption).foregroundStyle(.secondary)
+                            .noteStyle()
                         }
                         HStack {
                             Button("Choose Folder…") { chooseBatchFolder() }
-                            Text(batchFolder?.lastPathComponent ?? "None chosen".localized).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(batchFolder?.lastPathComponent ?? "None chosen".localized).lineLimit(1).noteStyle()
                         }
                         if chosen?.hasVariants == true { batchPeopleRows }
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
-                                Text("Format").font(.callout)
+                                Text("Format").nameColumn()
                                 Picker("Format", selection: $batchOutput) {
                                     Text(verbatim: "JPEG").tag(BatchOutput.jpeg)
                                     Text(verbatim: "PNG").tag(BatchOutput.png)
@@ -689,35 +703,33 @@ struct PortraitRetouchPanel: View {
                                 .labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading)
                                 .help("JPEG or PNG at full size, or one of the presets from File › Export As with its quality, size, suffix, color and metadata")
                             }
-                            Text(verbatim: batchFormat.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            Text(verbatim: batchFormat.summary).lineLimit(2).noteStyle()
                         }
                         .disabled(batch.isRunning)
                         HStack(spacing: 8) {
                             if batch.isRunning {
                                 Button("Stop") { batch.cancel() }
                                 ProgressView(value: Double(batch.done), total: Double(max(1, batch.total))).frame(maxWidth: .infinity)
-                                Text("\(batch.done)/\(batch.total)").font(.caption).monospacedDigit()
+                                Text("\(batch.done)/\(batch.total)").font(PanelText.note).monospacedDigit()
                             } else {
                                 Button("Retouch \(batchFiles.count) Photos") { runBatch(chosen, session) }
                                     .buttonStyle(.borderedProminent)
                                     .disabled(chosen == nil || batchFiles.isEmpty || batchFolder == nil || !session.canBuildPortraitRetouch)
                             }
                         }
-                        if batch.isRunning { Text(batch.current).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                        if batch.isRunning { Text(batch.current).lineLimit(1).noteStyle() }
                         else if batch.total > 0 {
-                            Text("Done: \(batch.done - batch.failures.count) of \(batch.total) retouched.").font(.caption)
+                            Text("Done: \(batch.done - batch.failures.count) of \(batch.total) retouched.").font(PanelText.note)
                         }
-                        ForEach(batch.failures, id: \.self) { Text($0).font(.caption2).foregroundStyle(.red).lineLimit(2) }
-                        ForEach(batch.notes, id: \.self) { Text($0).font(.caption2).foregroundStyle(.orange).lineLimit(2) }
+                        ForEach(batch.failures, id: \.self) { Text($0).font(PanelText.note).foregroundStyle(.red).lineLimit(2) }
+                        ForEach(batch.notes, id: \.self) { Text($0).font(PanelText.note).foregroundStyle(.orange).lineLimit(2) }
                         Text("Each photo is opened, retouched with the chosen recipe and saved as a new file; the originals are never changed. A photo with no face is skipped if the recipe retouches faces.")
-                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .noteStyle()
                     }
                 }
-                if let recipeMessage { Text(recipeMessage).font(.caption).foregroundStyle(.red) }
+                if let recipeMessage { Text(recipeMessage).font(PanelText.note).foregroundStyle(.red) }
             }
-            .padding(.trailing, 4)
         }
-        .scrollIndicators(.automatic)
     }
 
     /// What a batch's files are written as: its own JPEG or PNG, or an export preset.
@@ -738,18 +750,19 @@ struct PortraitRetouchPanel: View {
     private var batchPeopleRows: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("People").font(.callout)
+                Text("People").nameColumn()
                 CompositorSegmentedPicker("People", selection: $batchEveryone, options: [PersonKind?.none] + PersonKind.allCases.map { .some($0) }) {
                     Text($0?.plural ?? String(localized: "Anyone"))
                 }
-                .frame(maxWidth: .infinity)
+                .buttonSizing(.flexible).controlSize(.small)
             }
             if !batchFiles.isEmpty {
-                ScrollView {
+                // The scroller goes in the card's own margin.
+                PanelScrollView(margin: 12) {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(batchFiles, id: \.self) { file in
                             HStack(spacing: 8) {
-                                Text(file.lastPathComponent).font(.caption).lineLimit(1).truncationMode(.middle)
+                                Text(file.lastPathComponent).font(PanelText.note).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 0)
                                 Picker("People", selection: Binding(get: { batchPeople[file] }, set: { batchPeople[file] = $0 })) {
                                     Text("As above").tag(PersonKind??.none)
@@ -760,11 +773,10 @@ struct PortraitRetouchPanel: View {
                             }
                         }
                     }
-                    .padding(.trailing, 4)
                 }
                 .frame(height: min(120, CGFloat(batchFiles.count) * 22))
                 Text("Everyone in a photo is taken for the same. For one with men, women and children together, open it and choose face by face under Who Is Who.")
-                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
             }
         }
         .disabled(batch.isRunning)
@@ -891,60 +903,63 @@ struct PortraitRetouchPanel: View {
                 presetTile(.studio, "Studio", symbol: "camera.aperture",
                            help: "Frequency separation, neutral gray and dual curves for retouching by hand, and the inspection views")
             }
-            ScrollView {
+            // As tall as each other, whichever names its parts in more lines.
+            .fixedSize(horizontal: false, vertical: true)
+            PanelScrollView(margin: 20) {
                 PanelCard {
                     VStack(alignment: .leading, spacing: 8) {
-                        PanelSwitchRow(isOn: $options.frequencySeparation, symbol: "square.3.layers.3d.down.right", tint: .blue,
+                        PanelSwitchRow(isOn: $options.frequencySeparation, symbol: "square.3.layers.3d.down.right", tint: .accentColor,
                                        title: "Frequency Separation",
                                        note: "Low frequency for tone and color, high frequency for texture and blemishes (Linear Light)") {
-                            radiusRow("Radius", auto: $autoFrequency, value: $frequencyRadius, range: 0.5...200,
+                            radiusRow("Radius", indent: Self.switchIndent, auto: $autoFrequency, value: $frequencyRadius, range: 0.5...200,
                                       help: "The blur that splits them; Auto takes a 200th of the face’s width")
                         }
                         Divider()
-                        PanelSwitchRow(isOn: $options.skinSmoothing, symbol: "sparkles", tint: .pink, title: "Skin Smoothing",
+                        PanelSwitchRow(isOn: $options.skinSmoothing, symbol: "sparkles", tint: .accentColor, title: "Skin Smoothing",
                                        note: "A smoothed copy behind a black mask: paint white where the skin should be smoothed") {
-                            smoothingRows(session)
+                            smoothingRows(session, indent: Self.switchIndent)
                         }
                         Divider()
-                        PanelSwitchRow(isOn: $options.neutralGray, symbol: "circle.lefthalf.filled", tint: .gray, title: "Neutral Gray",
+                        PanelSwitchRow(isOn: $options.neutralGray, symbol: "circle.lefthalf.filled", tint: .accentColor, title: "Neutral Gray",
                                        note: "50% gray in Soft Light: paint white to lighten, black to darken")
                         Divider()
-                        PanelSwitchRow(isOn: $options.dualCurves, symbol: "point.topleft.down.to.point.bottomright.curvepath", tint: .orange,
+                        PanelSwitchRow(isOn: $options.dualCurves, symbol: "point.topleft.down.to.point.bottomright.curvepath", tint: .accentColor,
                                        title: "Dual Curves", note: "A lightening and a darkening curve, each behind a black mask to paint on")
                         Divider()
-                        PanelSwitchRow(isOn: $options.inspection, symbol: "eye", tint: .teal, title: "Inspection Layers",
+                        PanelSwitchRow(isOn: $options.inspection, symbol: "eye", tint: .accentColor, title: "Inspection Layers",
                                        note: "Hidden black-and-white and color views, tuned to the face, for checking light and skin tone")
                     }
                 }
             }
-            .scrollIndicators(.automatic)
-            HStack {
-                if session.isProjectBusy { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Create") { create(in: session) }
+            HStack(spacing: 8) {
+                Button { create(in: session) } label: { Text("Create").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(!session.canBuildPortraitRetouch || options.isEmpty)
+                if session.isProjectBusy { ProgressView().controlSize(.small) }
             }
         }
     }
 
+    /// How far in a `PanelSwitchRow` starts what it takes: past its icon, at its name.
+    private static let switchIndent: CGFloat = 34
+
     /// How the skin is smoothed. With a smoothing in the project, letting go of a slider works that one out again, behind its
     /// mask as it was painted.
-    private func smoothingRows(_ session: EditorSession) -> some View {
+    private func smoothingRows(_ session: EditorSession, indent: CGFloat = 0) -> some View {
         let settings = $state.smoothing
         let redo = { if session.skinSmoothingSettings != nil { Task { await state.redoSmoothing(in: session) } } }
         return VStack(alignment: .leading, spacing: 6) {
-            radiusRow("Blemish Size",
+            radiusRow("Blemish Size", indent: indent,
                       auto: Binding(get: { state.smoothing.radius == nil },
                                     set: { state.smoothing.radius = $0 ? nil : smoothingRadius; redo() }),
                       value: Binding(get: { state.smoothing.radius ?? smoothingRadius },
                                      set: { smoothingRadius = $0; if state.smoothing.radius != nil { state.smoothing.radius = $0; redo() } }),
                       range: 2...300, help: "About the size of what to smooth away; Auto takes a 60th of the face’s width")
-            sliderRow("Strength", value: settings.amount, range: 0...100, reset: SkinSmoothingSettings().amount, unit: "%",
+            sliderRow("Strength", indent: indent, value: settings.amount, range: 0...100, reset: SkinSmoothingSettings().amount, unit: "%",
                       help: "How far spots, red marks and blotches go. Freckles, moles and hair stay", onRelease: redo)
-            sliderRow("Texture", value: settings.texture, range: 0...100, reset: SkinSmoothingSettings().texture, unit: "%",
+            sliderRow("Texture", indent: indent, value: settings.texture, range: 0...100, reset: SkinSmoothingSettings().texture, unit: "%",
                       help: "How much of the skin’s finest texture, its pores, stays", onRelease: redo)
-            sliderRow("Edges", value: settings.edges, range: 0...100, reset: SkinSmoothingSettings().edges, unit: "%",
+            sliderRow("Edges", indent: indent, value: settings.edges, range: 0...100, reset: SkinSmoothingSettings().edges, unit: "%",
                       help: "How well edges are kept, such as an eye, a lip or a strand of hair. Higher keeps fainter ones too, and smooths less; lower evens more out, and blurs the soft edges with it",
                       onRelease: redo)
             if session.skinSmoothingLayer != nil {
@@ -952,7 +967,7 @@ struct PortraitRetouchPanel: View {
                     Text(session.skinSmoothingSettings != nil
                          ? "The sliders change the smoothing already there. Your mask stays."
                          : "Painted on since, or made before the project was opened: smooth again for the sliders to count.")
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .noteStyle()
                     Spacer(minLength: 0)
                     Button("Smooth Again") { Task { await state.redoSmoothing(in: session, anyway: true) } }
                         .controlSize(.small).disabled(!session.canBuildPortraitRetouch)
@@ -967,21 +982,23 @@ struct PortraitRetouchPanel: View {
                             help: LocalizedStringKey) -> some View {
         let on = matches(preset)
         return Button { self.preset(preset) } label: {
-            HStack(spacing: 8) {
-                PanelIcon(symbol: symbol, tint: on ? .accentColor : .secondary, size: 26)
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(on ? Color.accentColor : .secondary).frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.callout.weight(.semibold))
-                    Text(parts(of: preset)).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    Text(title).font(PanelText.group)
+                    Text(parts(of: preset)).font(PanelText.note).foregroundStyle(CompositorAppearance.secondaryText)
+                        .multilineTextAlignment(.leading).lineLimit(3).minimumScaleFactor(0.9)
                 }
                 Spacer(minLength: 0)
             }
             .padding(8)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(on ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 52, maxHeight: .infinity)
+            .background(on ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(on ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.08), lineWidth: on ? 1 : 0.5)
+                RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
+                    .strokeBorder(on ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
             }
             .contentShape(Rectangle())
         }
@@ -1007,7 +1024,7 @@ struct PortraitRetouchPanel: View {
         let built = RetouchBrush.allCases.contains { session.retouchLayer(for: $0) != nil }
         let liquifying = session.tool == .blur && session.blurMode == .liquify, painting = session.retouchBrush
         // It scrolls, as the Auto and Pro pages do: its cards are taller together than the page.
-        return ScrollView { VStack(alignment: .leading, spacing: 12) {
+        return PanelScrollView(margin: 20) { VStack(alignment: .leading, spacing: 12) {
             PanelCard("Brush", symbol: "paintbrush.pointed") {
                 if built {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1020,12 +1037,12 @@ struct PortraitRetouchPanel: View {
                             brushTile("Darken Curve", symbol: "moon", .darken, painting: painting, session: session)
                         }
                         // White does something else on each, so what the brush is on is said, and when it is on the wrong thing.
-                        brushNote(painting).font(.caption).fixedSize(horizontal: false, vertical: true)
+                        brushNote(painting).font(PanelText.note).fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
                     HStack(alignment: .firstTextBaseline) {
                         Text("Create the retouch layers on the Set Up page first; the brushes for them are here.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .noteStyle()
                         Spacer(minLength: 8)
                         Button("Set Up") { page = .setUp }
                     }
@@ -1037,8 +1054,8 @@ struct PortraitRetouchPanel: View {
             PanelCard("Liquify", symbol: "hand.draw") {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
                     ForEach(LiquifyMode.allCases, id: \.self) { mode in
-                        PanelTile(symbol: mode.symbol, title: mode.title, selected: liquifying && session.brushSettings.liquify == mode,
-                                  height: 50) { session.selectLiquify(mode) }
+                        PanelTile(symbol: mode.symbol, title: mode.tileTitle, selected: liquifying && session.brushSettings.liquify == mode,
+                                  height: 46, hint: mode.title) { session.selectLiquify(mode) }
                     }
                 }
                 .disabled(session.document == nil)
@@ -1059,7 +1076,7 @@ struct PortraitRetouchPanel: View {
             PanelCard("Background Blur", symbol: "camera.aperture") {
                 let blurred = session.hasBackgroundBlur
                 HStack(spacing: 8) {
-                    Text("Strength").frame(width: 66, alignment: .leading)
+                    Text("Strength").nameColumn()
                     // Worked out again when the slider is let go, or a number typed: its mask stays as it was painted.
                     let reblur = { if blurred { Task { await session.buildBackgroundBlur(amount: state.blur.amount, usesDepth: state.blur.usesDepth, rebuild: false) } } }
                     AppSlider(value: $state.blur.amount, in: 5...100, step: 1, reset: BackgroundBlurSettings().amount) { editing in
@@ -1067,7 +1084,7 @@ struct PortraitRetouchPanel: View {
                     }
                     number(Binding(get: { state.blur.amount }, set: { state.blur.amount = $0; reblur() }), 5...100)
                 }
-                Toggle("Blur farther things more", isOn: $state.blur.usesDepth).toggleStyle(.checkbox)
+                Toggle("Blur farther things more", isOn: $state.blur.usesDepth).toggleStyle(.checkbox).font(PanelText.row)
                     .help("Goes by the picture’s depth: what stands beside the person stays sharp. Uses a small depth model, downloaded the first time (about 2.6 MB); without it the whole background blurs alike")
                 HStack(spacing: 8) {
                     Button { Task { await session.buildBackgroundBlur(amount: state.blur.amount, usesDepth: state.blur.usesDepth) } } label: {
@@ -1085,7 +1102,7 @@ struct PortraitRetouchPanel: View {
                 }
                 if blurred, state.blur.usesDepth, blurReport.usedDepth == false {
                     Text("The depth model wasn’t available, so the whole background is blurred alike.")
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .noteStyle()
                 }
             }
             PanelCard("Inspect", symbol: "eye") {
@@ -1099,9 +1116,7 @@ struct PortraitRetouchPanel: View {
                 }
                 .disabled(session.retouchLayer(marked: names.inspectionMark) == nil || !session.canEditLayers)
             }
-        }
-        .padding(.trailing, 4) }
-        .scrollIndicators(.automatic)
+        } }
     }
 
     /// A look for the person and another for the background, each a Color Lookup layer behind its own mask.
@@ -1113,8 +1128,13 @@ struct PortraitRetouchPanel: View {
                          set: { if isPerson { personLookOn = $0 } else { backgroundLookOn = $0 } })
         let applied = session.portraitLooks
         return VStack(alignment: .leading, spacing: 12) {
-            CompositorSegmentedPicker("Apply To", selection: $lookTarget, options: PortraitLookTarget.allCases) { Text($0.title) }
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Text("Apply To").nameColumn()
+                CompositorSegmentedPicker("Apply To", selection: $lookTarget, options: PortraitLookTarget.allCases) { Text($0.title) }
+                    .buttonSizing(.flexible)
+            }
+            // In line with the rows inside the card.
+            .padding(.horizontal, 12)
             PanelCard(isPerson ? "A look on the person" : "A look on the background",
                       symbol: isPerson ? "person.crop.circle" : "photo",
                       accessory: {
@@ -1134,20 +1154,21 @@ struct PortraitRetouchPanel: View {
                 .disabled(!on.wrappedValue)
                 .opacity(on.wrappedValue ? 1 : 0.45)
             }
-            HStack(alignment: .center) {
-                Text("Each part is a Color Lookup layer with its own mask: double-click it to change the look, or paint its mask.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if session.isProjectBusy { ProgressView().controlSize(.small) }
-                Button(applied.person != nil || applied.background != nil ? "Update" : "Apply") {
+            Text("Each part is a Color Lookup layer with its own mask: double-click it to change the look, or paint its mask.").noteStyle()
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                Button {
                     Task {
                         await session.applyPortraitLooks(person: personLookOn ? personLook : nil,
                                                          background: backgroundLookOn ? backgroundLook : nil)
                     }
+                } label: {
+                    Text(applied.person != nil || applied.background != nil ? "Update" : "Apply").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(!session.canBuildPortraitRetouch || session.retouchPhotoLayer == nil
                           || (!personLookOn && !backgroundLookOn && applied.person == nil && applied.background == nil))
+                if session.isProjectBusy { ProgressView().controlSize(.small) }
             }
         }
         // What's in the project already, when there is something.
@@ -1181,7 +1202,7 @@ struct PortraitRetouchPanel: View {
     /// A Looks page slider, whose drag is one undo step, as the Auto page's are.
     private func lookSlider(_ title: LocalizedStringKey, value: Binding<Double>, reset: Double, help: LocalizedStringKey) -> some View {
         HStack(spacing: 8) {
-            Text(title).frame(width: 84, alignment: .leading)
+            Text(title).nameColumn()
             AppSlider(value: value, in: ColorLookSettings.range, step: 1, reset: reset) { editing in
                 tuning = editing
                 if editing { session.beginEdit(String(localized: "Portrait Looks")) } else { session.endEdit() }
@@ -1194,12 +1215,9 @@ struct PortraitRetouchPanel: View {
     /// A slider's number, typed into as well as read. What's typed goes the way a drag does, as one undo step.
     private func number(_ value: Binding<Double>, _ range: ClosedRange<Double>, unit: String = "") -> some View {
         let shown = value.wrappedValue.rounded()
-        return HStack(spacing: 1) {
-            // Wide enough for a part turned up by hand past what its slider reaches, so leaving the field keeps it.
-            TypedNumberField(title: "Value", value: shown,
-                             range: min(range.lowerBound, shown)...max(range.upperBound, shown)) { value.wrappedValue = $0 }
-            Text(verbatim: unit).font(.caption).frame(width: 11, alignment: .leading)
-        }
+        // Wide enough for a part turned up by hand past what its slider reaches, so leaving the field keeps it.
+        return TypedNumberField(title: "Value", value: shown,
+                                range: min(range.lowerBound, shown)...max(range.upperBound, shown), unit: unit) { value.wrappedValue = $0 }
     }
 
     private func preset(_ preset: PortraitRetouchOptions) { options = preset }
@@ -1215,25 +1233,26 @@ struct PortraitRetouchPanel: View {
         }
     }
 
-    private func radiusRow(_ title: LocalizedStringKey, auto: Binding<Bool>, value: Binding<Double>,
+    private func radiusRow(_ title: LocalizedStringKey, indent: CGFloat, auto: Binding<Bool>, value: Binding<Double>,
                            range: ClosedRange<Double>, help: LocalizedStringKey) -> some View {
         HStack(spacing: 8) {
-            Text(title).frame(width: 84, alignment: .leading)
-            Toggle("Auto", isOn: auto)
+            Text(title).nameColumn(indent: indent)
+            Toggle("Auto", isOn: auto).font(PanelText.row)
+            Spacer(minLength: 0)
             TextField(title, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = min(range.upperBound, max(range.lowerBound, $0)) }),
                       format: .number.precision(.fractionLength(0...1)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
+                .font(PanelText.row.monospacedDigit()).controlSize(.small)
                 .unitSuffix("px")
                 .disabled(auto.wrappedValue)
-            Spacer(minLength: 0)
         }
         .help(help)
     }
 
-    private func sliderRow(_ title: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>, reset: Double,
+    private func sliderRow(_ title: LocalizedStringKey, indent: CGFloat, value: Binding<Double>, range: ClosedRange<Double>, reset: Double,
                            unit: String, help: LocalizedStringKey, onRelease: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
-            Text(title).frame(width: 84, alignment: .leading)
+            Text(title).nameColumn(indent: indent)
             AppSlider(value: value, in: range, step: 1, reset: reset) { editing in if !editing { onRelease() } }
             number(Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; onRelease() }), range, unit: unit)
         }
@@ -1243,7 +1262,7 @@ struct PortraitRetouchPanel: View {
     private func brushTile(_ title: String, symbol: String, _ brush: RetouchBrush, painting: (brush: RetouchBrush, isReady: Bool)?,
                            session: EditorSession) -> some View {
         let layer = session.retouchLayer(for: brush)
-        return PanelTile(symbol: symbol, title: title.localized, selected: painting?.brush == brush && painting?.isReady == true, height: 50) {
+        return PanelTile(symbol: symbol, title: title.localized, selected: painting?.brush == brush && painting?.isReady == true, height: 46) {
             if let layer { session.setUpRetouchBrush(on: layer.id, mask: brush.isOnMask) }
         }
         .disabled(layer == nil || !session.canEditLayers)
@@ -1259,7 +1278,7 @@ struct PortraitRetouchPanel: View {
         case (_, false)?: "The brush isn’t on what is painted here but on the layer’s other part, where white paints white. Click its button above."
         case nil: "Choose what to paint on."
         }
-        return Text(text).foregroundStyle(painting?.isReady == false ? Color.orange : .secondary)
+        return Text(text).foregroundStyle(painting?.isReady == false ? Color.orange : CompositorAppearance.secondaryText)
     }
 }
 
@@ -1275,6 +1294,7 @@ struct AIPanel: View {
     @State private var left = 0
     @State private var bottom = 0
     @State private var right = 0
+    @FocusState private var promptFocused: Bool
     @Environment(\.openSettings) private var openSettings
     private var generation: AIGeneration { AIGeneration.shared }
     private var store: AIProviderStore { AIProviderStore.shared }
@@ -1285,17 +1305,13 @@ struct AIPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             // The service, set up in Settings › AI.
             PanelCard {
-                HStack(spacing: 10) {
-                    PanelIcon(symbol: "wand.and.stars", tint: store.selected == nil ? .orange : .purple, size: 30)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Service").font(.caption).foregroundStyle(.secondary)
-                        Picker("Service", selection: Binding(get: { store.selectedID }, set: { store.selectedID = $0 })) {
-                            if store.providers.isEmpty { Text("None").tag(UUID?.none) }
-                            ForEach(store.providers) { Text($0.name).tag(Optional($0.id)) }
-                        }
-                        .labelsHidden().fixedSize()
+                HStack(spacing: 8) {
+                    Text("Service").nameColumn()
+                    Picker("Service", selection: Binding(get: { store.selectedID }, set: { store.selectedID = $0 })) {
+                        if store.providers.isEmpty { Text("None").tag(UUID?.none) }
+                        ForEach(store.providers) { Text($0.name).tag(Optional($0.id)) }
                     }
-                    Spacer(minLength: 8)
+                    .labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
                     Button {
                         UserDefaults.standard.set(CompositorSettingsView.aiPage, forKey: CompositorSettingsView.pageKey)
                         openSettings()
@@ -1306,28 +1322,24 @@ struct AIPanel: View {
             // What to do, a tile each.
             HStack(spacing: 8) {
                 ForEach(AIImageTask.allCases, id: \.self) { kind in
-                    PanelTile(symbol: Self.symbol(kind), title: kind.title, selected: task == kind, height: 58) { task = kind }
+                    PanelTile(symbol: Self.symbol(kind), title: kind.title, selected: task == kind) { task = kind }
                 }
             }
             PanelCard {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "info.circle").foregroundStyle(.secondary)
-                        Text(hint).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(.callout)
-                    .frame(height: 40, alignment: .topLeading)
-                    TextField(placeholder, text: $prompt, axis: .vertical)
-                        .lineLimit(3, reservesSpace: true)
-                        .textFieldStyle(.roundedBorder)
-                    // How far to grow, for Expand; the room kept for the other tasks, as the panel is sized once.
-                    expandOptions(session: session)
-                        .opacity(task == .expand ? 1 : 0).disabled(task != .expand).accessibilityHidden(task != .expand)
+                    Text(hint).noteStyle()
+                    promptField
+                    if task == .expand { expandOptions(session: session) }
                 }
+                // The same for every task, as the panel is sized once: the prompt takes what the others leave.
+                .frame(height: 150)
             }
             HStack(spacing: 8) {
-                Stepper(value: $count, in: 1...4) { Text("Results: \(count)") }
-                Spacer()
+                Stepper(value: $count, in: 1...4) { Text("Results: \(count)").rowLabel() }
+                // How it goes is said where the results will be; once they are there, here, and what went wrong at the foot.
+                if generation.thumbnails.isEmpty || generation.error != nil { Spacer(minLength: 0) } else {
+                    message.lineLimit(2).multilineTextAlignment(.trailing).frame(maxWidth: .infinity, alignment: .trailing).help(messageText)
+                }
                 if generation.isRunning {
                     ProgressView().controlSize(.small)
                     Button("Stop") { generation.stop() }.controlSize(.large)
@@ -1341,20 +1353,33 @@ struct AIPanel: View {
                     .disabled(session.document == nil || store.selected == nil)
                 }
             }
-            Group {
-                if let error = generation.error {
-                    Text(error).foregroundStyle(.red)
-                } else {
-                    Text(generation.status).foregroundStyle(.secondary)
-                }
-            }
-            .font(.callout).lineLimit(2).frame(height: 32, alignment: .topLeading)
             results(session: session)
-            Text(privacy(store.selected)).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let error = generation.error, !generation.thumbnails.isEmpty {
+                Text(error).font(PanelText.note).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(privacy(store.selected)).noteStyle()
+            }
         }
         .padding(20)
         .frame(width: 420)
+    }
+
+    /// What to generate, in a box as tall as the task leaves it.
+    private var promptField: some View {
+        TextField(placeholder, text: $prompt, axis: .vertical)
+            .textFieldStyle(.plain).font(PanelText.row).focused($promptFocused)
+            .lineLimit(task == .expand ? 1...2 : 1...5)
+            .padding(.horizontal, 6).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .onTapGesture { promptFocused = true }
+            .fieldBox(focused: promptFocused)
+    }
+
+    /// What went wrong, or how it goes.
+    private var messageText: String { generation.error ?? generation.status }
+    private var message: some View {
+        Text(messageText).font(PanelText.note).foregroundStyle(generation.error == nil ? CompositorAppearance.secondaryText : .red)
     }
 
     private static func symbol(_ task: AIImageTask) -> String {
@@ -1368,11 +1393,12 @@ struct AIPanel: View {
 
     /// Expand's four edges and its presets.
     private func expandOptions(session: EditorSession) -> some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            edge("Top", $top)
-            edge("Bottom", $bottom)
-            edge("Left", $left)
-            edge("Right", $right)
+        HStack(alignment: .top, spacing: 8) {
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                GridRow { edge("Top", $top); edge("Bottom", $bottom) }
+                GridRow { edge("Left", $left); edge("Right", $right) }
+            }
+            Spacer(minLength: 0)
             Menu("Presets") {
                 Button("Each Side by a Quarter") { grow(each: 0.25, session: session) }
                 Divider()
@@ -1409,14 +1435,14 @@ struct AIPanel: View {
         return String(localized: "The area being edited is sent to \(config.name) only when you click Generate. Results go in as a new layer with a mask, so nothing underneath changes.")
     }
 
-    private func edge(_ title: LocalizedStringKey, _ value: Binding<Int>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            TextField(title, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = min(20_000, max(0, $0)) }),
-                      format: .number)
-                .frame(width: 58).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                .unitSuffix("px")
-        }
+    /// Two cells of the edges' grid: the name and the field.
+    @ViewBuilder private func edge(_ title: LocalizedStringKey, _ value: Binding<Int>) -> some View {
+        Text(title).rowLabel()
+        TextField(title, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = min(20_000, max(0, $0)) }),
+                  format: .number)
+            .font(PanelText.row.monospacedDigit()).controlSize(.small)
+            .frame(width: 72).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
+            .unitSuffix("px")
     }
 
     private func grow(each share: Double, session: EditorSession) {
@@ -1438,15 +1464,18 @@ struct AIPanel: View {
         }
     }
 
-    /// The results as thumbnails, the one in use outlined; before any, a place saying where they'll be.
+    /// The results as thumbnails, the one in use outlined; before any, a place saying where they'll be, how it goes and
+    /// what went wrong.
     private func results(session: EditorSession) -> some View {
         let generation = self.generation
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
         return Group {
             if generation.thumbnails.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "photo.on.rectangle.angled").font(.title2).foregroundStyle(.tertiary)
-                    Text("Results show here: click one to use it.").font(.caption).foregroundStyle(.secondary)
+                    if messageText.isEmpty { Text("Results show here: click one to use it.").noteStyle() } else {
+                        message.multilineTextAlignment(.center).lineLimit(3).padding(.horizontal, 12).help(messageText)
+                    }
                 }
                 .frame(maxWidth: .infinity).frame(height: 88)
                 .overlay { shape.strokeBorder(Color.primary.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
@@ -1461,7 +1490,7 @@ struct AIPanel: View {
                                     .clipShape(shape)
                             }
                         }
-                        .frame(width: 88, height: 88)
+                        .frame(maxWidth: .infinity).frame(height: 88)
                         .overlay {
                             if generation.chosen == index { shape.strokeBorder(Color.accentColor, lineWidth: 2) }
                         }
@@ -1475,6 +1504,17 @@ struct AIPanel: View {
                 }
             }
         }
+    }
+}
+
+private extension View {
+    /// A row's name on its one line, a little smaller where the English doesn't fit.
+    func rowName() -> some View { rowLabel().lineLimit(1).allowsTightening(true).minimumScaleFactor(0.75) }
+
+    /// A row's name, in the column all the pages' rows keep for it, so their sliders start together. `indent` is how far in
+    /// the row starts itself, under the one it belongs to.
+    func nameColumn(indent: CGFloat = 0) -> some View {
+        rowName().frame(width: PortraitRetouchPanel.nameWidth - indent, alignment: .leading)
     }
 }
 
@@ -1498,10 +1538,7 @@ private struct HoldToCompare: View {
 
     var body: some View {
         Label(held ? "Showing Original" : "Hold to Compare", systemImage: "rectangle.lefthalf.inset.filled")
-            .font(.callout).frame(maxWidth: .infinity, minHeight: 28)
-            .background(held ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.06),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
+            .holdButton(held: held, height: 28)
             .opacity(session.canCompare || held ? 1 : 0.45)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in

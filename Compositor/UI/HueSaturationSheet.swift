@@ -32,13 +32,15 @@ struct HueSaturationSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
+            // The range and the tools that pick it from the picture, Reset across from them.
+            HStack(spacing: 10) {
                 Picker("Range", selection: settings.range) {
                     ForEach(ColorRange.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.menu).labelsHidden().frame(width: 160, alignment: .leading).disabled(current.colorize)
-                Spacer()
+                .pickerStyle(.menu).labelsHidden().fixedSize().disabled(current.colorize)
                 samplingControls
+                Spacer()
+                Button("Reset") { settings.wrappedValue = current.colorize ? .colorizeStart : HueSaturationSettings() }
             }
             slider("Hue", value: settings.hue, range: hueRange, unit: "°", track: hueTrack, reset: resetValues.hue)
             slider("Saturation", value: settings.saturation, range: saturationRange, unit: "", track: saturationTrack,
@@ -49,35 +51,44 @@ struct HueSaturationSheet: View {
                 SpectrumEditor(settings: settings)
                 Toggle("Apply outside this range instead", isOn: settings.invertRange)
             }
-            HStack(spacing: 18) {
-                Toggle("Colorize", isOn: Binding(get: { current.colorize }, set: { colorize in
-                    // Photoshop starts colorizing at hue 0, saturation 25.
-                    settings.wrappedValue = colorize ? .colorizeStart : HueSaturationSettings()
-                }))
+            Toggle("Colorize", isOn: Binding(get: { current.colorize }, set: { colorize in
+                // Photoshop starts colorizing at hue 0, saturation 25.
+                settings.wrappedValue = colorize ? .colorizeStart : HueSaturationSettings()
+            }))
+            if session.adjustmentOriginal == nil && session.selection != nil {
+                Text("Limited to the selection").noteStyle()
+            }
+            PanelFooter {
                 // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
                 if session.adjustmentOriginal == nil { Toggle("Preview", isOn: preview) }
-                Button("Reset") { settings.wrappedValue = current.colorize ? .colorizeStart : HueSaturationSettings() }
-                Spacer()
-            }
-            if session.adjustmentOriginal == nil && session.selection != nil {
-                Text("Limited to the selection").font(.callout).foregroundStyle(.secondary)
-            }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelHueSaturation() }.configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") { Task { await session.commitHueSaturation() } }
+            } buttons: {
+                Button { session.cancelHueSaturation() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { Task { await session.commitHueSaturation() } } label: { Text("OK").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
             }
         }
         .padding(24).frame(width: 460).fixedSize()
     }
 
-    /// Eyedroppers set the selected range from the image; the targeted tool drags on it.
+    /// The targeted tool drags on the image; eyedroppers set the selected range from it.
     private var samplingControls: some View {
         HStack(spacing: 6) {
+            if !current.colorize {
+                Button {
+                    session.hueSampleMode = nil
+                    session.hueTargeting.toggle()
+                } label: {
+                    Image(systemName: "hand.point.up.left").frame(width: 28, height: 24)
+                }
+                .buttonStyle(.plain)
+                .background(session.hueTargeting ? Color.accentColor.opacity(0.25) : CompositorAppearance.ink.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
+                .help("Targeted adjustment: drag on the image to change that color's saturation, or its hue with Command held")
+                .accessibilityLabel("Targeted adjustment")
+            }
             // Only shown once they do something: a color range is selected, and not Colorize.
             if showsSpectrum {
+                Divider().frame(height: 16)
                 ForEach(HueSampleMode.allCases, id: \.self) { mode in
                     Button {
                         session.hueTargeting = false
@@ -86,25 +97,11 @@ struct HueSaturationSheet: View {
                         eyedropper(mode)
                     }
                     .buttonStyle(.plain)
-                    .background(session.hueSampleMode == mode ? Color.accentColor.opacity(0.25) : .clear,
-                                in: RoundedRectangle(cornerRadius: 4))
+                    .background(session.hueSampleMode == mode ? Color.accentColor.opacity(0.25) : CompositorAppearance.ink.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
                     .help(mode.help)
                     .accessibilityLabel(mode.label)
                 }
-                Divider().frame(height: 16)
-            }
-            if !current.colorize {
-                Button {
-                    session.hueSampleMode = nil
-                    session.hueTargeting.toggle()
-                } label: {
-                    Image(systemName: "hand.point.up.left").frame(width: 24, height: 20)
-                }
-                .buttonStyle(.plain)
-                .background(session.hueTargeting ? Color.accentColor.opacity(0.25) : .clear,
-                            in: RoundedRectangle(cornerRadius: 4))
-                .help("Targeted adjustment: drag on the image to change that color's saturation, or its hue with Command held")
-                .accessibilityLabel("Targeted adjustment")
             }
         }
     }
@@ -119,20 +116,20 @@ struct HueSaturationSheet: View {
                     .offset(x: 3, y: 1)
             }
         }
-        .frame(width: 24, height: 20)
+        .frame(width: 28, height: 24)
     }
 
     /// A colored slider plus an exact field. A double-click on the title or knob resets that one value.
     private func slider(_ title: LocalizedStringResource, value: Binding<Double>, range: ClosedRange<Double>, unit: String,
                         track: CameraRawSliderTrack, reset: Double) -> some View {
         HStack(spacing: 10) {
-            Text(title).frame(width: 76, alignment: .leading)
+            Text(title).rowLabel(.body).frame(width: 76, alignment: .leading)
                 .onTapGesture(count: 2) { value.wrappedValue = reset }
                 .scrubbable(sensitivity: 1, value: value, range: range)
             CameraRawSlider(value: value.wrappedValue, range: range, track: track, help: "\(String(localized: title)). Double-click to reset.",
                             onChange: { value.wrappedValue = $0.rounded() }, onReset: { value.wrappedValue = reset })
             TextField(title, value: value, format: .number.precision(.fractionLength(0)))
-                .frame(width: 48).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
                 .arrowSteps(value: { value.wrappedValue },
                             change: { value.wrappedValue = min(range.upperBound, max(range.lowerBound, $0.rounded())) })
                 // A field's own submit swallows Return, so it confirms the window itself, as OK does.
@@ -140,8 +137,7 @@ struct HueSaturationSheet: View {
                     value.wrappedValue = min(range.upperBound, max(range.lowerBound, value.wrappedValue))
                     Task { await session.commitHueSaturation() }
                 }
-            // A column the same width for every unit, so the fields line up whether or not a row has one.
-            Text(unit).frame(width: 16, alignment: .trailing).padding(.leading, -8)
+                .unitSuffix(unit)
         }
     }
 }
@@ -159,7 +155,7 @@ struct SpectrumEditor: View {
             handles
             spectrum(after: true)
             Text(settings.band.handles.map { "\(Int($0.rounded()))°" }.joined(separator: "   "))
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .font(PanelText.note.monospacedDigit()).foregroundStyle(CompositorAppearance.secondaryText)
         }
     }
 

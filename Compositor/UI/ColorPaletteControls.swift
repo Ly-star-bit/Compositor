@@ -10,7 +10,7 @@ struct ColorSwatch: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         shape.fill(color)
-            .overlay { shape.strokeBorder(.white.opacity(0.26), lineWidth: 1) }
+            .overlay { shape.strokeBorder(CompositorAppearance.swatchEdge, lineWidth: 1) }
             .frame(width: size, height: size)
             .contentShape(shape)
     }
@@ -25,7 +25,7 @@ private struct DefaultColorsIcon: View {
         LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .white, location: 0.5)],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
             .clipShape(shape)
-            .overlay { shape.strokeBorder(.white.opacity(0.5), lineWidth: 0.75) }
+            .overlay { shape.strokeBorder(CompositorAppearance.ink.opacity(0.5), lineWidth: 0.75) }
             .opacity(isEnabled ? 1 : 0.4)
     }
 }
@@ -36,8 +36,10 @@ struct ColorPaletteControls: View {
     private var pickerPanel: ColorPickerPanelController { .shared }
     private let swatchSize = CGSize(width: 24, height: 24)
     private let swatchOffset = CGSize(width: 12, height: 12)
-    /// The swatches, the two small buttons and the gap between them (see `ToolRailLayout.height`).
-    static let height: CGFloat = 36 + 4 + 20
+    /// The gap above them, the swatches, the two small buttons and the gap between them (see `ToolRailLayout.height`).
+    static let height: CGFloat = topGap + 36 + 4 + 20
+    /// Besides the tools' own spacing, so the swatches stand clear of the last tool.
+    private static let topGap: CGFloat = 8
     var body: some View {
         // The buttons' click areas reach well past their small icons, so the gaps here are tight to make up for it.
         VStack(spacing: 4) {
@@ -52,7 +54,7 @@ struct ColorPaletteControls: View {
             HStack(spacing: 2) {
                 Button { session.resetPaletteColors() } label: {
                     DefaultColorsIcon()
-                        .frame(width: 8, height: 8)
+                        .frame(width: 10, height: 10)
                         .frame(width: 22, height: 20)
                         .contentShape(Rectangle())
                 }
@@ -73,6 +75,7 @@ struct ColorPaletteControls: View {
                 .accessibilityLabel("Swap colors")
             }
         }
+        .padding(.top, Self.topGap)
         // While a picker is open the swatches can be sampled into it, even where the palette itself can't change.
         .disabled(!session.canEditPalette && session.colorPicker == nil)
         .popover(isPresented: Binding(get: { choosingMaskBackground != nil }, set: { if !$0 { choosingMaskBackground = nil } })) {

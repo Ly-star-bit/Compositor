@@ -26,19 +26,17 @@ struct ColorPickerSheet: View {
                 }
                 .frame(width: 84, height: fieldSize, alignment: .topLeading)
             }
-            Divider()
-            // The hint fills the footer's left, so Cancel and OK sit together on the right rather than at opposite
-            // ends as in the other panels: spread out across an otherwise empty row, they left the picker looking unfinished.
-            HStack(spacing: 8) {
+            PanelFooter {
                 // A dialog covers the canvas, so there's nothing to sample.
                 if case .dialog = state.target {} else {
-                    Text("Click the canvas to sample").font(.caption).foregroundStyle(.secondary).fixedSize()
+                    Text("Click the canvas to sample").noteStyle()
                 }
-                Spacer(minLength: 12)
-                Button("Cancel") { finish(false) }.configuredNativeShortcut(.escape)
-                Button("OK") { finish(true) }.configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+            } buttons: {
+                Button { finish(false) } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { finish(true) } label: { Text("OK").footerTitle() }.configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
             }
         }
+        .textFieldStyle(.compositor)
         .padding(20)
         .fixedSize()
         .onChange(of: hexFocused) { _, focused in if !focused { state.finishEditingHex() } }
@@ -95,8 +93,8 @@ struct ColorPickerSheet: View {
                 .padding(.horizontal, arrow.width + gap)
                 .padding(.vertical, overhang)
             HStack(spacing: stripWidth + gap * 2) {
-                HueArrow().fill(Color(white: 0.92)).frame(width: arrow.width, height: arrow.height)
-                HueArrow().fill(Color(white: 0.92)).frame(width: arrow.width, height: arrow.height).scaleEffect(x: -1)
+                HueArrow().fill(CompositorAppearance.gray(dark: 0.92, light: 0.35)).frame(width: arrow.width, height: arrow.height)
+                HueArrow().fill(CompositorAppearance.gray(dark: 0.92, light: 0.35)).frame(width: arrow.width, height: arrow.height).scaleEffect(x: -1)
             }
             .shadow(color: .black.opacity(0.5), radius: 0.75, y: 0.5)
             .offset(y: overhang + markerY - arrow.height / 2)
@@ -123,9 +121,9 @@ struct ColorPickerSheet: View {
                 .help("The color before: click to go back to it")
                 .accessibilityLabel("Current color")
         }
-        .frame(width: 64, height: 64)
+        .frame(width: 84, height: 64)
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 1) }
+        .overlay { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(CompositorAppearance.swatchEdge, lineWidth: 1) }
     }
 
     private var fields: some View {
@@ -135,10 +133,10 @@ struct ColorPickerSheet: View {
             channelRow("G", .green, accessibilityLabel: "Green")
             channelRow("B", .blue, accessibilityLabel: "Blue")
             GridRow {
-                Text("#").frame(width: 12, alignment: .leading)
+                Text("#").rowLabel(.body).frame(width: 12, alignment: .leading)
                 TextField("Hex", text: Binding(get: { state.hexDraft }, set: state.editHex))
                     .font(.system(.body, design: .monospaced))
-                    .frame(width: 62)
+                    .frame(width: 64)
                     .focused($hexFocused)
                     // A field's own submit swallows Return, so it confirms the picker itself, as OK does.
                     .onSubmit { state.finishEditingHex(); finish(true) }
@@ -152,10 +150,10 @@ struct ColorPickerSheet: View {
         let channelValue = Binding(get: { state.channelValue(channel) }, set: { state.setChannel(channel, to: $0) })
         let draft = Binding(get: { state.channelDraft(channel) }, set: { state.editChannel(channel, draft: $0) })
         return GridRow {
-            Text(label).frame(width: 12, alignment: .leading)
+            Text(label).rowLabel(.body).frame(width: 12, alignment: .leading)
                 .scrubbable(sensitivity: 1, value: channelValue, range: 0...255)
             TextField(label, text: draft)
-                .frame(width: 52)
+                .frame(width: 64)
                 .focused($focusedChannel, equals: channel)
                 .onSubmit { finish(true) }
                 .arrowSteps(value: { Double(channelValue.wrappedValue) }, change: { state.setChannel(channel, to: Int($0.rounded())) })

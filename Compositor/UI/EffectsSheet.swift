@@ -16,28 +16,21 @@ struct EffectsSheet: View {
             case .innerGlow: innerGlow
             case .fill: fill
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.finishEffectsEditing(commit: false) }
+            PanelFooter {
+                Button { session.finishEffectsEditing(commit: false) } label: { Text("Cancel").footerTitle() }
                     .configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") { session.finishEffectsEditing(commit: true) }
+                Button { session.finishEffectsEditing(commit: true) } label: { Text("OK").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
             }
         }
-        .padding(20).frame(width: 340).fixedSize()
+        .padding(24).frame(width: 380).fixedSize()
         // The picker previews its working color on the layer while it is open.
         .onChange(of: session.colorPicker?.color) { _, _ in session.previewEffectColor() }
     }
 
     @ViewBuilder private var stroke: some View {
-        let effect = session.editingEffects.stroke
-        HStack {
-            Text("Stroke").font(.headline)
-            Spacer()
-            if effect != nil { swatch(.stroke) }
-        }
-        if let effect {
+        if let effect = session.editingEffects.stroke {
+            colorRow(.stroke)
             slider("Size", value: Binding(get: { effect.size }, set: { size in
                 session.changeEffects { $0.stroke?.size = size }
             }), range: 0...20, inputRange: 0...StrokeEffect.maxSize, unit: "px")
@@ -45,7 +38,7 @@ struct EffectsSheet: View {
                 session.changeEffects { $0.stroke?.opacity = Double(value) / 100 }
             }), range: 0...100, unit: "%")
             HStack(spacing: 10) {
-                Text("Position").frame(width: 64, alignment: .leading)
+                Text("Position").rowLabel(.body).frame(width: 60, alignment: .leading)
                 CompositorSegmentedPicker("Position", selection: Binding(get: { effect.inside }, set: { inside in
                     session.changeEffects { $0.stroke?.inside = inside }
                 }),
@@ -58,13 +51,8 @@ struct EffectsSheet: View {
     }
 
     @ViewBuilder private var shadow: some View {
-        let effect = session.editingEffects.shadow
-        HStack {
-            Text("Drop Shadow").font(.headline)
-            Spacer()
-            if effect != nil { swatch(.shadow) }
-        }
-        if let effect {
+        if let effect = session.editingEffects.shadow {
+            colorRow(.shadow)
             slider("Opacity", value: Binding(get: { CGFloat(effect.opacity * 100) }, set: { value in
                 session.changeEffects { $0.shadow?.opacity = Double(value) / 100 }
             }), range: 0...100, unit: "%")
@@ -81,13 +69,8 @@ struct EffectsSheet: View {
     }
 
     @ViewBuilder private var colorOverlay: some View {
-        let effect = session.editingEffects.colorOverlay
-        HStack {
-            Text("Color Overlay").font(.headline)
-            Spacer()
-            if effect != nil { swatch(.colorOverlay) }
-        }
-        if let effect {
+        if let effect = session.editingEffects.colorOverlay {
+            colorRow(.colorOverlay)
             slider("Opacity", value: Binding(get: { CGFloat(effect.opacity * 100) }, set: { value in
                 session.changeEffects { $0.colorOverlay?.opacity = Double(value) / 100 }
             }), range: 0...100, unit: "%")
@@ -95,13 +78,8 @@ struct EffectsSheet: View {
     }
 
     @ViewBuilder private var innerShadow: some View {
-        let effect = session.editingEffects.innerShadow
-        HStack {
-            Text("Inner Shadow").font(.headline)
-            Spacer()
-            if effect != nil { swatch(.innerShadow) }
-        }
-        if let effect {
+        if let effect = session.editingEffects.innerShadow {
+            colorRow(.innerShadow)
             slider("Opacity", value: Binding(get: { CGFloat(effect.opacity * 100) }, set: { value in
                 session.changeEffects { $0.innerShadow?.opacity = Double(value) / 100 }
             }), range: 0...100, unit: "%")
@@ -118,13 +96,8 @@ struct EffectsSheet: View {
     }
 
     @ViewBuilder private var outerGlow: some View {
-        let effect = session.editingEffects.outerGlow
-        HStack {
-            Text("Outer Glow").font(.headline)
-            Spacer()
-            if effect != nil { swatch(.outerGlow) }
-        }
-        if let effect {
+        if let effect = session.editingEffects.outerGlow {
+            colorRow(.outerGlow)
             slider("Size", value: Binding(get: { effect.size }, set: { size in
                 session.changeEffects { $0.outerGlow?.size = size }
             }), range: 0...100, inputRange: 0...500, unit: "px")
@@ -135,13 +108,8 @@ struct EffectsSheet: View {
     }
 
     @ViewBuilder private var innerGlow: some View {
-        let effect = session.editingEffects.innerGlow
-        HStack {
-            Text("Inner Glow").font(.headline)
-            Spacer()
-            if effect != nil { swatch(.innerGlow) }
-        }
-        if let effect {
+        if let effect = session.editingEffects.innerGlow {
+            colorRow(.innerGlow)
             slider("Size", value: Binding(get: { effect.size }, set: { size in
                 session.changeEffects { $0.innerGlow?.size = size }
             }), range: 0...100, inputRange: 0...500, unit: "px")
@@ -152,11 +120,19 @@ struct EffectsSheet: View {
     }
 
     @ViewBuilder private var fill: some View {
-        Text("Fill").font(.headline)
         if let effect = session.editingEffects.fill {
             slider("Opacity", value: Binding(get: { CGFloat(effect.opacity * 100) }, set: { value in
                 session.changeEffects { $0.fill?.opacity = Double(value) / 100 }
             }), range: 0...100, unit: "%")
+        }
+    }
+
+    /// The effect's color, its swatch where the sliders start.
+    private func colorRow(_ kind: LayerEffectKind) -> some View {
+        HStack(spacing: 10) {
+            Text("Color").rowLabel(.body).frame(width: 60, alignment: .leading)
+            swatch(kind)
+            Spacer()
         }
     }
 
@@ -179,7 +155,7 @@ struct EffectsSheet: View {
             value.wrappedValue = min(limits.upperBound, max(limits.lowerBound, CGFloat(amount)))
         }
         return HStack(spacing: 10) {
-            Text(title).frame(width: 64, alignment: .leading)
+            Text(title).rowLabel(.body).frame(width: 60, alignment: .leading)
                 .scrubbable(sensitivity: 1, value: value, range: limits)
             // A manually entered larger value stays intact; only the thumb is pinned
             // to the end of the slider until the user drags it again.
@@ -188,11 +164,10 @@ struct EffectsSheet: View {
             TextField(String(localized: title), value: Binding(get: { Double(value.wrappedValue) },
                                             set: setAmount),
                       format: .number.precision(.fractionLength(0)))
-                .frame(width: 48).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
                 .arrowSteps(value: { Double(value.wrappedValue) },
                             change: setAmount)
-            // A column the same width for every unit, so all the sliders end together and the units meet OK's edge.
-            Text(unit).frame(width: 16, alignment: .trailing).padding(.leading, -8)
+                .unitSuffix(unit)
         }
     }
 }

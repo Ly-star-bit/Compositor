@@ -19,18 +19,19 @@ struct LevelsSheet: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            // The channel at the histogram's left edge, Reset across from it.
-            HStack {
+            // The channel over the histogram, Reset across from it.
+            HStack(spacing: 10) {
+                Text("Channel").rowLabel(.body).frame(width: 60, alignment: .leading)
                 Picker("Channel", selection: Binding(get: { settings.channel }, set: { channel in update { $0.channel = channel } })) {
                     ForEach(LevelsChannel.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.fixedSize()
+                }.labelsHidden().fixedSize()
                 Spacer()
                 Button("Reset") { edit?.sampleMode = nil; update { $0 = LevelsSettings() } }
             }
             VStack(spacing: 2) {
                 histogram.frame(height: 150).toneGraphWell(palette)
                     .overlay(alignment: .topLeading) {
-                        if edit?.histogramReady != true { Text("Loading histogram…").font(.caption).foregroundStyle(.secondary).padding(8) }
+                        if edit?.histogramReady != true { Text("Loading histogram…").noteStyle().padding(8) }
                     }
                 handles(output: false).frame(height: 14)
             }
@@ -50,43 +51,40 @@ struct LevelsSheet: View {
                 Spacer()
                 field("Output white", value(\.outputWhite), decimals: 0)
             }
-            HStack {
-                Text("Sample").font(.caption).foregroundStyle(.secondary)
-                ForEach(LevelsSample.allCases, id: \.self) { mode in
-                    Button {
-                        edit?.sampleMode = edit?.sampleMode == mode ? nil : mode
-                        session.brushRevision += 1
-                    } label: {
-                        Label(mode.title, systemImage: "eyedropper")
-                    }.tint(edit?.sampleMode == mode ? .accentColor : .secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text("Sample").rowLabel(.body).frame(width: 64, alignment: .leading)
+                    ForEach(LevelsSample.allCases, id: \.self) { mode in
+                        Button {
+                            edit?.sampleMode = edit?.sampleMode == mode ? nil : mode
+                            session.brushRevision += 1
+                        } label: {
+                            Label(mode.title, systemImage: "eyedropper")
+                        }.tint(edit?.sampleMode == mode ? Color.accentColor : nil)
+                    }
                 }
-            }
-            if let mode = edit?.sampleMode {
-                Text(sampleHint(mode))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Auto").font(.caption).foregroundStyle(.secondary)
-                HStack {
+                if let mode = edit?.sampleMode {
+                    Text(sampleHint(mode)).noteStyle().padding(.leading, 70)
+                }
+                HStack(spacing: 6) {
+                    Text("Auto").rowLabel(.body).frame(width: 64, alignment: .leading)
                     ForEach(LevelsAuto.allCases, id: \.self) { mode in
                         Button(mode.title) { session.autoLevels(mode) }
                     }
                 }.disabled(edit?.histogramReady != true)
             }
-            // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
-            if session.adjustmentOriginal == nil {
-                Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true }, set: {
-                    session.updateLevels(settings, preview: $0)
-                })).configuredNativeShortcut("p", modifiers: .option)
-            }
-            Text(session.adjustmentOriginal != nil ? "Underlying pixels · alpha-weighted histogram" : session.selection == nil ? "Original pixels · alpha-weighted histogram" : "Original pixels · selection and alpha-weighted histogram")
-                .font(.caption).foregroundStyle(.secondary)
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelLevels() }.configuredNativeShortcut(.escape)
-                Spacer()
+            if session.adjustmentOriginal == nil, session.selection != nil { Text("Limited to the selection").noteStyle() }
+            PanelFooter {
+                // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
+                if session.adjustmentOriginal == nil {
+                    Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true }, set: {
+                        session.updateLevels(settings, preview: $0)
+                    })).configuredNativeShortcut("p", modifiers: .option)
+                }
+            } buttons: {
                 if edit?.committing == true { ProgressView().controlSize(.small) }
-                Button("OK") { Task { await session.commitLevels() } }
+                Button { session.cancelLevels() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { Task { await session.commitLevels() } } label: { Text("OK").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
             }
         }
@@ -96,16 +94,21 @@ struct LevelsSheet: View {
     private func field(_ name: String, _ binding: Binding<Double>, decimals: Int) -> some View {
         let range: ClosedRange<Double> = name == "Gamma" ? 0.1...9.99 : 0...255
         return VStack(alignment: .leading, spacing: 5) {
-            Text(name.localized).font(.caption).foregroundStyle(.secondary)
+            Text(name.localized).rowLabel(PanelText.note)
                 .scrubbable(sensitivity: decimals == 0 ? 1 : 0.01, value: binding, range: range)
             TextField(name.localized, value: binding, format: .number.precision(.fractionLength(decimals)))
-                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 80)
+                .textFieldStyle(.compositor).multilineTextAlignment(.trailing).frame(width: 80)
                 .arrowSteps(ArrowStep.step(in: range), value: { binding.wrappedValue }, change: { stepped in
                     let step = pow(10, Double(decimals))
                     binding.wrappedValue = min(range.upperBound, max(range.lowerBound, (stepped * step).rounded() / step))
                 })
                 .accessibilityIdentifier("levels\(name.replacingOccurrences(of: " ", with: ""))")
         }
+    }
+    /// Which pixels the histogram counts.
+    private var histogramSource: LocalizedStringResource {
+        if session.adjustmentOriginal != nil { return "Underlying pixels · alpha-weighted histogram" }
+        return session.selection == nil ? "Original pixels · alpha-weighted histogram" : "Original pixels · selection and alpha-weighted histogram"
     }
     /// What a click on the layer sets with each eyedropper.
     private func sampleHint(_ mode: LevelsSample) -> LocalizedStringResource {
@@ -138,7 +141,7 @@ struct LevelsSheet: View {
             middle.move(to: CGPoint(x: gamma, y: 0)); middle.addLine(to: CGPoint(x: gamma, y: size.height))
             context.stroke(middle, with: .color(palette.ink.opacity(0.22)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
         }.accessibilityLabel("Original \(settings.channel.title) histogram")
-        .help("Linear histogram with automatic vertical scaling. Tall spikes may extend beyond the graph; all tones from 0 to 255 remain included.")
+        .help(String(localized: histogramSource) + "\n" + String(localized: "Linear histogram with automatic vertical scaling. Tall spikes may extend beyond the graph; all tones from 0 to 255 remain included."))
     }
     private func handles(output: Bool) -> some View {
         GeometryReader { geometry in

@@ -24,8 +24,8 @@ struct CameraRawLensControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text("Lens").frame(minWidth: CameraRawControls.labelWidth, alignment: .leading)
+            HStack(spacing: 8) {
+                Text("Lens").rawName()
                 Button { picks = true } label: {
                     HStack(spacing: 4) {
                         Text(lens?.name ?? String(localized: "Generic")).lineLimit(1).truncationMode(.middle)
@@ -42,17 +42,16 @@ struct CameraRawLensControls: View {
                 }
             }
             if let lens { fields(lens) }
-            status.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            status.noteStyle()
             if let offered {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("The document’s photo: \(offered.name), \(Self.settings(offered))").font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text("The document’s photo: \(offered.name), \(Self.settings(offered))").noteStyle()
                     Spacer(minLength: 4)
                     Button("Use") { session.setLensProfile(offered) }.controlSize(.small)
                         .help("Corrects by the lens and settings the metadata of the document’s first photo names.")
                 }
             }
-            cautions.font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            cautions.font(PanelText.note).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
         .task(id: session.lensPhoto) {
             guard let loaded = await LensProfiles.load(), !Task.isCancelled else { return }
@@ -71,31 +70,35 @@ struct CameraRawLensControls: View {
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
             GridRow {
                 field("Focal Length", lens.focal, 0.5...5000, unit: "mm", help: "The focal length the photo was taken at, not its 35 mm equivalent.") { $0.focal = $1 ?? $0.focal }
+                Spacer(minLength: 0)
                 field("Aperture", lens.aperture, 0.5...200, unit: "f/", isEmptyAt: 0, prompt: "–", help: "The f-number the photo was taken at. Vignetting depends on it, and is only corrected when it’s known.") { $0.aperture = $1 ?? 0 }
             }
             GridRow {
                 field("Distance", lens.distance, 0.01...1000, unit: "m", isEmptyAt: 0, prompt: "∞", help: "How far away the subject was, in meters. Empty: far. It changes the vignetting a little.") { $0.distance = $1 ?? 0 }
+                Spacer(minLength: 0)
                 field("Crop Factor", lens.crop, 0.3...12, unit: "×", help: "How much smaller than a full frame the camera’s sensor is: 1 for a full frame, about 1.5 for APS-C, 2 for Four Thirds.") { $0.crop = $1 ?? $0.crop }
             }
         }
-        .font(.callout)
+        .font(PanelText.row)
         .disabled(measured == nil)
     }
 
     @ViewBuilder private func field(_ title: LocalizedStringResource, _ value: Double, _ range: ClosedRange<Double>, unit: String, isEmptyAt empty: Double? = nil,
                                     prompt: String = "", help: LocalizedStringResource, set: @escaping (inout CameraRawLensProfile, Double?) -> Void) -> some View {
-        Text(title).foregroundStyle(.secondary).help(help)
-        HStack(spacing: 3) {
-            if unit == "f/" { Text(verbatim: unit).foregroundStyle(.secondary) }
-            TextField(title, value: Binding(get: { value == empty ? nil : value }, set: { typed in
-                change { set(&$0, typed.map { min(range.upperBound, max(range.lowerBound, $0)) }) }
-            }), format: .number.precision(.fractionLength(0...2)), prompt: Text(verbatim: prompt))
-                .textFieldStyle(.plain).multilineTextAlignment(.trailing).monospacedDigit().labelsHidden()
-                .frame(width: 44).padding(.horizontal, 5).padding(.vertical, 1)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            if unit != "f/" { Text(verbatim: unit).foregroundStyle(.secondary) }
-        }
-        .help(help)
+        Text(title).rawName().help(help)
+        TextField(title, value: Binding(get: { value == empty ? nil : value }, set: { typed in
+            change { set(&$0, typed.map { min(range.upperBound, max(range.lowerBound, $0)) }) }
+        }), format: .number.precision(.fractionLength(0...2)), prompt: Text(verbatim: prompt))
+            .textFieldStyle(.compositor).multilineTextAlignment(.trailing).monospacedDigit().labelsHidden()
+            .controlSize(.small)
+            // Wider than a slider's: 100.05 mm.
+            .frame(width: 72)
+            .unitSuffix(unit == "f/" ? "" : unit)
+            // This one goes before its number.
+            .overlay(alignment: .leading) {
+                if unit == "f/" { Text(verbatim: unit).foregroundStyle(.secondary).padding(.leading, 6).allowsHitTesting(false).accessibilityHidden(true) }
+            }
+            .help(help)
     }
 
     /// What the picked lens's measurements hold, or why there is none.
@@ -169,7 +172,7 @@ struct LensProfilePicker: View {
         let found = profiles.search(search, maker: maker)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                TextField("Search lenses", text: $search).textFieldStyle(.roundedBorder)
+                TextField("Search lenses", text: $search).textFieldStyle(.compositor)
                 Picker("Maker", selection: $maker) {
                     Text("All Makers").tag(String?.none)
                     Divider()

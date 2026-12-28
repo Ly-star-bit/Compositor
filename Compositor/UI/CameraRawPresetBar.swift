@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The panel's presets and Auto: Auto sets the light and color sliders from the picture, and the menu puts on, keeps and
-/// looks after looks by name.
+/// looks after looks by name. After them, what was applied before, and the panel's own menu.
 struct CameraRawPresetBar: View {
     @Bindable var session: EditorSession
     var store: CameraRawPresetStore = .shared
@@ -29,10 +29,12 @@ struct CameraRawPresetBar: View {
                 Button("Auto") { runAuto() }
                     .disabled(working || isBusy)
                     .help("Set exposure, contrast, highlights, shadows, whites, blacks, vibrance and saturation from the picture. White balance and everything else stay as they are.")
+                    .fixedSize()
                 menu(use)
                     .popover(item: $naming, arrowEdge: .bottom) { naming in
                         CameraRawPresetNaming(session: session, store: store, naming: naming)
                     }
+                CameraRawReuse(session: session)
             }
             .controlSize(.small)
             if let use, use.preset.scales {
@@ -40,9 +42,11 @@ struct CameraRawPresetBar: View {
                              help: "How strongly the preset is on: 0 is not at all, 100 as it was saved, 200 twice as strongly.",
                              set: { session.applyCameraRawPreset(use.preset, amount: $0) },
                              reset: { session.applyCameraRawPreset(use.preset) })
+                    // In line with the sections' rows.
+                    .padding(.horizontal, 8)
             }
             if let message {
-                Text(message).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(message).font(PanelText.note).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
         .onAppear { store.reload() }
@@ -83,10 +87,11 @@ struct CameraRawPresetBar: View {
             }
             .disabled(store.saved.isEmpty)
         } label: {
-            if let use { Text(verbatim: use.preset.title) } else { Text("Presets") }
+            if let use { Text(verbatim: use.preset.title).lineLimit(1) } else { Text("Presets") }
         }
         .disabled(isBusy)
-        .help("Put on a look kept by name. It changes only the sections it was saved with.")
+        // The whole name first, for a long one that's cut.
+        .help((use.map { $0.preset.title + "\n" } ?? "") + String(localized: "Put on a look kept by name. It changes only the sections it was saved with."))
         .accessibilityLabel("Presets")
     }
 
@@ -131,6 +136,39 @@ struct CameraRawPresetBar: View {
     }
 }
 
+/// The settings applied last, to this photo or the one before, and the menu that puts every section back. By itself, as it
+/// goes by all the settings.
+private struct CameraRawReuse: View {
+    let session: EditorSession
+
+    var body: some View {
+        Button("Last Applied") { session.applyLastCameraRaw() }
+            .disabled(session.lastCameraRaw == nil)
+            .help(session.lastCameraRaw == nil
+                  ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied in this document since Compositor was opened."
+                  : "Put on what was last applied in this document. If the picture already has it, it goes on again on top.")
+            .fixedSize()
+        Button("Previous Settings") { session.applyPreviousCameraRaw() }
+            .disabled(session.previousCameraRaw == nil)
+            .help(session.previousCameraRaw == nil
+                  ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied to another photo since Compositor was opened."
+                  : "Put on what was last applied to another photo, except its crop, geometry and Skin Tone")
+            .fixedSize()
+        Spacer(minLength: 0)
+        Menu {
+            Button("Reset All") { session.resetCameraRaw() }
+                .disabled((session.filterEdit?.settings ?? FilterSettings()).cameraRaw == CameraRawSettings())
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Putting every section back to its defaults.")
+        .accessibilityLabel("Camera Raw options")
+    }
+}
+
 /// The popover that names a preset: for a new one with which sections go in, for a saved one just the name.
 struct CameraRawPresetNaming: View {
     @Bindable var session: EditorSession
@@ -149,13 +187,13 @@ struct CameraRawPresetNaming: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(renamed == nil ? "Save Preset" : "Rename Preset").font(.headline)
+            Text(renamed == nil ? "Save Preset" : "Rename Preset").groupTitle(PanelText.heading, first: true)
             TextField("Name", text: $name)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.compositor)
                 .focused($editsName)
                 .onSubmit(finish)
             if renamed == nil {
-                Text("Include").font(.subheadline)
+                Text("Include").groupTitle(first: true)
                 LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
                           alignment: .leading, spacing: 6) {
                     ForEach(groups, id: \.self) { group in
@@ -166,10 +204,10 @@ struct CameraRawPresetNaming: View {
                     }
                 }
                 Text("The preset changes only these sections. One with nothing set in it goes back to its defaults.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
             }
             if let message {
-                Text(message).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(message).font(PanelText.note).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()

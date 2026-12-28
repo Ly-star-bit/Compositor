@@ -112,7 +112,7 @@ struct LayersHeader: View {
                 LayerSearchField(text: $session.layerSearchText) { searching = false }
                     .padding(.trailing, 6)
             } else {
-                Text("Layers").font(.system(size: 12, weight: .semibold))
+                Text("Layers").font(PanelText.heading)
                 Spacer()
             }
             Button {
@@ -132,7 +132,7 @@ struct LayersHeader: View {
         }
         // As tall as the search field, so the row keeps its height when the title turns into one.
         .frame(height: 30)
-        .padding(.leading, 18).padding(.trailing, 10).padding(.vertical, 10)
+        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
         .disabled(session.document?.layers.isEmpty != false)
     }
 
@@ -179,7 +179,6 @@ private struct LayerSearchField: View {
     var end: () -> Void
 
     var body: some View {
-        let box = RoundedRectangle(cornerRadius: 6, style: .continuous)
         // The font list's measurements: 30 points tall, a 13-point magnifier in a 16-point square, 13-point text.
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(.secondary)
@@ -188,7 +187,7 @@ private struct LayerSearchField: View {
         }
         .padding(.leading, 8).padding(.trailing, 6)
         .frame(height: 30)
-        .overlay { box.strokeBorder(Color.accentColor, lineWidth: 1) }
+        .fieldBox(focused: true)
     }
 }
 

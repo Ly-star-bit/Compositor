@@ -49,7 +49,7 @@ struct CurvePointControls: View {
             return given
         }
         return HStack(spacing: 5) {
-            Text(title).foregroundStyle(.secondary)
+            Text(title).rowLabel()
                 .scrubbable(sensitivity: 1, value: Binding(get: { level ?? 0 }, set: { _ = put($0, typed: false) }), range: 0...255, step: 1)
             if let level {
                 CurveLevelField(title: title, level: level, put: put) { change { editor, _ in editor.startsNumber(); return nil } }
@@ -80,7 +80,7 @@ private struct CurveLevelField: View {
     var body: some View {
         TextField(title, text: $text)
             .textFieldStyle(.plain)
-            .curveLevelStyle()
+            .curveLevelStyle(focused: focused)
             .focused($focused)
             .onAppear { text = Self.shown(level) }
             .onChange(of: level) { if !focused { text = Self.shown(level) } }
@@ -99,12 +99,12 @@ private struct CurveLevelField: View {
 
 private extension View {
     /// As `RawValueField` shows its values.
-    func curveLevelStyle() -> some View {
+    func curveLevelStyle(focused: Bool = false) -> some View {
         multilineTextAlignment(.trailing)
-            .font(.callout.monospacedDigit())
-            .frame(width: 50, alignment: .trailing)
-            .padding(.horizontal, 5).padding(.vertical, 1)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .font(PanelText.row.monospacedDigit())
+            .frame(width: 34, height: 20, alignment: .trailing)
+            .padding(.horizontal, 6)
+            .fieldBox(focused: focused)
     }
 }
 

@@ -31,7 +31,7 @@ struct NativeLayerList: NSViewRepresentable {
         table.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
         table.setAccessibilityIdentifier("layersList")
-        let scroll = NSScrollView()
+        let scroll = OverlayScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.documentView = table
@@ -1350,7 +1350,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         nameLabel.maximumNumberOfLines = 1
         nameLabel.font = .systemFont(ofSize: 13)
         nameLabel.wantsLayer = true
-        dimensions.font = .systemFont(ofSize: 10)
+        dimensions.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         dimensions.textColor = .secondaryLabelColor
         for view in [eye, disclosure, thumbnail, linkButton, maskThumbnail, disabledMaskMark, depthTag, nameLabel, dimensions] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -1374,7 +1374,8 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         maskThumbnailWidth = maskThumbnail.widthAnchor.constraint(equalToConstant: 30)
         maskThumbnailHeight = maskThumbnail.heightAnchor.constraint(equalToConstant: 30)
         NSLayoutConstraint.activate([
-            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            // Its symbol starts a point in, at the panel's 12-point margin.
+            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
             eye.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
             eye.widthAnchor.constraint(equalToConstant: 20), eye.heightAnchor.constraint(equalToConstant: 32),
             indentation,
@@ -1399,7 +1400,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             disabledMaskMark.centerXAnchor.constraint(equalTo: maskThumbnail.centerXAnchor),
             disabledMaskMark.centerYAnchor.constraint(equalTo: maskThumbnail.centerYAnchor),
             nameLabel.leadingAnchor.constraint(equalTo: maskSlot.trailingAnchor, constant: 5),
-            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
             dimensions.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             dimensions.trailingAnchor.constraint(lessThanOrEqualTo: nameLabel.trailingAnchor),
@@ -1476,7 +1477,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         if renaming, layerID != layer.id { restoreLabel() }
         if !renaming { nameLabel.stringValue = (layer.maskSourceID == nil ? "" : "↳ ") + layer.name }
         dimensions.stringValue = layer.liveText != nil ? String(localized: "Text · Double-click to edit")
-            : layer.adjustment != nil ? String(localized: "Adjustment · Double-click to edit") : layer.isGroup ? String(localized: "Folder") : layer.sizeLabel
+            : layer.adjustment != nil ? String(localized: "Adjustment · Double-click") : layer.isGroup ? String(localized: "Folder") : layer.sizeLabel
         depthTag.text = layer.depthLabel ?? ""
         depthTag.toolTip = layer.gifAnimation != nil ? String(localized: "Animated GIF: select it to show its frames under the canvas")
             : layer.asset?.isHDR == true ? String(localized: "HDR layer: keeps light brighter than white, shown as white")
@@ -1515,8 +1516,10 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         maskThumbnail.layer?.borderColor = NSColor.controlAccentColor.cgColor
         thumbnail.layer?.borderWidth = active && !mask ? 2 : 0
         maskThumbnail.layer?.borderWidth = active && mask ? 2 : 0
-        // Shown alone on the canvas, the mask is outlined in white rather than the accent.
-        if active, session?.maskAloneLayer?.id == layerID { maskThumbnail.layer?.borderColor = NSColor.white.cgColor }
+        // Shown alone on the canvas, the mask is outlined in the text's color rather than the accent.
+        if active, session?.maskAloneLayer?.id == layerID {
+            effectiveAppearance.performAsCurrentDrawingAppearance { maskThumbnail.layer?.borderColor = NSColor.labelColor.cgColor }
+        }
     }
     /// Types the layer's name in the row: Return keeps it, Escape leaves it as it was, as does clicking away.
     func beginRenaming() {
@@ -1594,6 +1597,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        updateTarget()
         guard let document = session?.document, let layer = document.layers.first(where: { $0.id == layerID }) else { return }
         updateThumbnail(for: layer, canvas: document.size)
     }
@@ -1678,12 +1682,12 @@ private final class LayerEffectRow: NSView, NSDraggingSource {
         label.lineBreakMode = .byTruncatingTail
         for view in [eye, label] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
         NSLayoutConstraint.activate([
-            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 38 + indent),
+            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 41 + indent),
             eye.centerYAnchor.constraint(equalTo: centerYAnchor),
             eye.widthAnchor.constraint(equalToConstant: 20), eye.heightAnchor.constraint(equalToConstant: 22),
             label.leadingAnchor.constraint(equalTo: eye.trailingAnchor, constant: 8),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
         ])
         toolTip = String(localized: "Click to select; double-click to edit; Option-drag to copy \(kind.title.lowercased())")
         setAccessibilityElement(true)
@@ -1861,11 +1865,11 @@ extension LayerThumbnailButton {
         context == .withinApplication ? .copy : []
     }
 }
-/// One device pixel of faint white, ignored by clicks.
+/// One device pixel, faint: white over the dark list, black over the light one. Ignored by clicks.
 private final class RowEdgeLine: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let scale = window?.backingScaleFactor ?? 2
-        NSColor.white.withAlphaComponent(0.06).setFill()
+        (CompositorAppearance.isLight(effectiveAppearance) ? NSColor.black.withAlphaComponent(0.1) : .white.withAlphaComponent(0.06)).setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1 / scale).fill()
     }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The app's slider: a slim track and a narrow upright knob that marks the value like a fader, rather than the
-/// system's wide glass knob, which hid a color track's colors under it. A press on the track puts the knob under the
+/// The app's slider: a slim track and a small round knob, rather than the system's wide glass knob, which hid a color
+/// track's colors under it. Gray while it rests, so a panel full of them doesn't put a color beside the picture being
+/// judged; the one being dragged fills with the accent color. A press on the track puts the knob under the
 /// pointer and drags from there; a press on the knob drags it from where it is.
 struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFloatingPoint {
     @Binding var value: Value
@@ -54,7 +55,9 @@ struct TypedNumberField: View {
     let value: Double
     let range: ClosedRange<Double>
     var decimals = 0
-    var width: CGFloat = 28
+    var width: CGFloat = 50
+    /// After the number, in the box.
+    var unit = ""
     /// Taken as it's typed: for a dialog whose default button takes Return before the field sees it.
     var live = false
     let set: (Double) -> Void
@@ -69,12 +72,11 @@ struct TypedNumberField: View {
                                            draft = typed
                                            if live { take(typed, done: false) }
                                        }))
-            .textFieldStyle(.plain)
+            .textFieldStyle(.compositor)
             .multilineTextAlignment(.trailing)
-            .font(.caption.monospacedDigit())
+            .font(PanelText.row.monospacedDigit())
+            .controlSize(.small)
             .frame(width: width)
-            .padding(.horizontal, 4).padding(.vertical, 1)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .focused($focused)
             .onSubmit { if let draft { take(draft, done: true) } }
             .onChange(of: focused) { _, focused in if !focused, let draft { take(draft, done: true) } }
@@ -88,6 +90,7 @@ struct TypedNumberField: View {
                 if let draft, Self.number(draft, decimals: decimals).map(within) != value { self.draft = nil }
             }
             .arrowSteps(ArrowStep.step(in: range), value: { value }, change: { set(within($0)) })
+            .unitSuffix(unit)
     }
 
     private func take(_ text: String, done: Bool) {
@@ -113,10 +116,10 @@ struct TypedNumberField: View {
 
 /// Where along the track a value sits, and which value a point on the track stands for.
 enum SliderGeometry {
-    static let knobSize = CGSize(width: 10, height: 18)
+    static let knobSize = CGSize(width: 12, height: 12)
     /// The track's thickness: a color track is a little thicker, so its colors read.
-    static let plainTrack: CGFloat = 3
-    static let colorTrack: CGFloat = 4
+    static let plainTrack: CGFloat = 2
+    static let colorTrack: CGFloat = 3
 
     static func fraction(of value: Double, in range: ClosedRange<Double>) -> Double {
         guard range.upperBound > range.lowerBound, value.isFinite else { return 0 }
@@ -149,6 +152,28 @@ enum SliderGeometry {
     }
 }
 
+/// What a slider without colors of its own is drawn in.
+enum SliderColors {
+    static let track = CompositorAppearance.ink.opacity(0.16)
+    static let fill = CompositorAppearance.ink.opacity(0.55)
+}
+
+/// Every slider's knob: solid, and a little larger while it's held. A soft shadow keeps it apart from a dark track, and
+/// in Light a hairline from a light one.
+struct SliderKnob: View {
+    let held: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Circle().fill(colorScheme == .light ? .white : Color(white: 0.92))
+            .shadow(color: .black.opacity(0.4), radius: 1, y: 0.5)
+            .overlay { if colorScheme == .light { Circle().strokeBorder(.black.opacity(0.22), lineWidth: 0.5) } }
+            .frame(width: SliderGeometry.knobSize.width, height: SliderGeometry.knobSize.height)
+            .scaleEffect(held ? 1.2 : 1)
+            .animation(.easeOut(duration: 0.12), value: held)
+    }
+}
+
 /// The drawn slider and its pointer handling, shared by `AppSlider` and Camera Raw's sliders. `colors`, when set,
 /// paint the whole track as a gradient in place of the filled bar.
 struct SliderTrackView: View {
@@ -165,23 +190,6 @@ struct SliderTrackView: View {
     @State private var resetting = false
     @State private var lastKnobPress: Date?
 
-    /// Solid while it rests; held, it turns to Liquid Glass and grows a little, as the system's knob does, so the
-    /// track shows through it. A soft shadow, not an outline, keeps it apart from a light track.
-    private var knob: some View {
-        let shape = RoundedRectangle(cornerRadius: SliderGeometry.knobSize.width / 2, style: .continuous)
-        return Group {
-            if grab != nil {
-                shape.fill(.clear).glassEffect(.clear, in: shape)
-            } else {
-                shape.fill(Color(white: 0.92))
-                    .shadow(color: .black.opacity(0.35), radius: 1, y: 0.5)
-            }
-        }
-        .frame(width: SliderGeometry.knobSize.width, height: SliderGeometry.knobSize.height)
-        .scaleEffect(grab != nil ? 1.25 : 1)
-        .animation(.easeOut(duration: 0.15), value: grab != nil)
-    }
-
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
@@ -194,11 +202,12 @@ struct SliderTrackView: View {
                         .overlay { if colorScheme == .light { Capsule().strokeBorder(.black.opacity(0.14), lineWidth: 0.5) } }
                         .frame(height: thickness)
                 } else {
-                    Capsule().fill(CompositorAppearance.ink.opacity(0.14))
+                    Capsule().fill(SliderColors.track)
                         .frame(height: thickness)
-                    Capsule().fill(Color.accentColor).frame(width: SliderGeometry.fillWidth(fraction: fraction, width: width), height: thickness)
+                    Capsule().fill(grab != nil ? Color.accentColor : SliderColors.fill)
+                        .frame(width: SliderGeometry.fillWidth(fraction: fraction, width: width), height: thickness)
                 }
-                knob
+                SliderKnob(held: grab != nil)
                     .offset(x: center - SliderGeometry.knobSize.width / 2)
             }
             .frame(width: width, height: proxy.size.height)
@@ -231,7 +240,8 @@ struct SliderTrackView: View {
         .frame(height: 22)
         // Its own arrow, so a cursor left behind by something else (a label's left-right scrub cursor) doesn't stay.
         .pointerStyle(.default)
-        .opacity(isEnabled ? 1 : 0.45)
+        // As one picture, so the track doesn't show through the knob.
+        .compositingGroup().opacity(isEnabled ? 1 : 0.45)
         .accessibilityElement()
     }
 }

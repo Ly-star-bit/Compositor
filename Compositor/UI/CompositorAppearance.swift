@@ -36,7 +36,31 @@ enum CompositorAppearance: String, CaseIterable {
     static let darkCheckerboard: (base: CGFloat, alternate: CGFloat) = (0.30, 0.35)
     static let lightCheckerboard: (base: CGFloat, alternate: CGFloat) = (0.85, 0.92)
 
+    /// A color of its own in each appearance: white over the dark panels, black over the light ones, that strong.
+    /// Stronger with the system's Increase Contrast.
+    private static func shade(dark: CGFloat, light: CGFloat) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let more: CGFloat = isHighContrast(appearance) ? 0.35 : 0
+            return isLight(appearance) ? .black.withAlphaComponent(min(1, light + more)) : .white.withAlphaComponent(min(1, dark + more))
+        })
+    }
+
+    private static func isHighContrast(_ appearance: NSAppearance) -> Bool {
+        let strong: [NSAppearance.Name] = [.accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
+        return appearance.bestMatch(from: [.aqua, .darkAqua] + strong).map(strong.contains) ?? false
+    }
+
     static let ink = gray(dark: 1, light: 0)
+    /// Explanations. In Dark, the system's secondary text; in Light that is only 4:1 on a panel and less on a card, so it's a
+    /// little darker here.
+    static let secondaryText = shade(dark: 0.55, light: 0.60)
+    /// The names in front of sliders and fields: quieter than their values, and still easy to read.
+    static let rowText = shade(dark: 0.72, light: 0.72)
+    /// The edge of a color sample: light on a dark panel, dark on a light one, so a white one has an edge too.
+    static let swatchEdge = shade(dark: 0.26, light: 0.28)
+    /// A box to type into: a soft fill in Dark, white in Light.
+    static let fieldFill = Color(nsColor: NSColor(name: nil) { isLight($0) ? .white : .white.withAlphaComponent(0.07) })
+    static let fieldEdge = shade(dark: 0.10, light: 0.16)
     static let editorBackground = gray(dark: 0.14, light: lightEditorWhite)
     static let rulerBackground = gray(dark: 0.2, light: lightRulerWhite)
 }

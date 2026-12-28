@@ -23,8 +23,8 @@ struct ExportPresetList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Presets").font(.title2.bold()).modifier(PanelTitleColor())
-            ScrollView {
+            Text("Presets").font(PanelText.heading).frame(height: 24)
+            PanelScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     row(String(localized: "Current Settings"), isOn: $includesSettings, chosen: false) {
                         Text("Current Settings")
@@ -35,7 +35,7 @@ struct ExportPresetList: View {
                     ForEach(choices.presets) { preset in
                         row(preset.title, isOn: tick(preset), chosen: selected == preset.id) {
                             if renaming == preset.id {
-                                TextField("Name", text: $name).textFieldStyle(.roundedBorder).focused($editsName)
+                                TextField("Name", text: $name).textFieldStyle(.compositor).focused($editsName)
                                     .onSubmit(finishRenaming)
                                     .onExitCommand { renaming = nil }
                                     .onChange(of: editsName) { _, editing in if !editing { finishRenaming() } }
@@ -81,7 +81,7 @@ struct ExportPresetList: View {
             if writesSeveral {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Folder").font(.caption).foregroundStyle(.secondary)
+                    Text("Folder").rowLabel(PanelText.note)
                     HStack(spacing: 6) {
                         if let url = folder?.url {
                             Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 16, height: 16)
@@ -103,7 +103,7 @@ struct ExportPresetList: View {
             Toggle(label, isOn: isOn).toggleStyle(.checkbox).labelsHidden().help("Tick what to export: several go out at once")
             VStack(alignment: .leading, spacing: 2) {
                 title()
-                Text(caption()).font(.caption).foregroundStyle(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                Text(caption()).noteStyle().lineLimit(3)
             }
             Spacer(minLength: 0)
         }

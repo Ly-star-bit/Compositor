@@ -9,8 +9,9 @@ struct MatchColorSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Give this layer the light and color of another picture, as a Color Lookup layer clipped to it.")
-                .fixedSize(horizontal: false, vertical: true)
+                .noteStyle()
             HStack(spacing: 10) {
+                Text("Color From").rowLabel(.body).frame(minWidth: 60, alignment: .leading)
                 Picker("Color From", selection: reference) {
                     if edit.reference == nil { Text("None").tag(MatchColorEdit.Reference?.none) }
                     if edit.hasBeneath { Text("Layers Beneath").tag(MatchColorEdit.Reference?.some(.beneath)) }
@@ -28,6 +29,7 @@ struct MatchColorSheet: View {
                         Section("Image File") { Text(file.lastPathComponent).tag(MatchColorEdit.Reference?.some(.file(file))) }
                     }
                 }
+                .labelsHidden()
                 Button("Image File…") { chooseFile() }.fixedSize()
             }
             .help("Everything beneath the layer suits a person cut out onto a new background; another picture, a set of photos")
@@ -42,12 +44,11 @@ struct MatchColorSheet: View {
                 PanelSlider(title: "Skin Protection", value: tuning(\.skinProtection), range: ColorLookSettings.range, unit: "%")
                     .help("Keep skin its own color: it still takes the light, but less of the cast")
             }
-            Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.updateMatchColor() }))
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelMatchColor() }.configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") { session.commitMatchColor() }
+            PanelFooter {
+                Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.updateMatchColor() }))
+            } buttons: {
+                Button { session.cancelMatchColor() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
+                Button { session.commitMatchColor() } label: { Text("OK").footerTitle() }
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent).disabled(!edit.canFinish)
             }
         }
@@ -59,7 +60,7 @@ struct MatchColorSheet: View {
         ZStack {
             Color.primary.opacity(0.06)
             if let problem = edit.problem {
-                Text(problem).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(12)
+                Text(problem).noteStyle().multilineTextAlignment(.center).padding(12)
             } else if let picture = edit.picture {
                 Image(decorative: picture, scale: 2).resizable().aspectRatio(contentMode: .fit).padding(4)
                     .opacity(edit.isMeasuring ? 0.4 : 1)

@@ -17,9 +17,9 @@ struct AIProvidersSettings: View {
     init() {}
 
     var body: some View {
-        ScrollView {
+        PanelScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("AI").font(.title2.weight(.semibold))
+                SettingsPageTitle(title: "AI")
                 SelfieModelCard()
                 services
                 if let config = store.selected {
@@ -49,7 +49,7 @@ struct AIProvidersSettings: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Services").font(AISettingsText.title)
                     Text("The AI panel uses the one chosen here, and sends it the area you're working on.")
-                        .font(AISettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .noteStyle()
                 }
                 Spacer()
                 Menu("Add Service") {
@@ -62,7 +62,7 @@ struct AIProvidersSettings: View {
             }
             if store.providers.isEmpty {
                 Text("No services yet. Add one that you have an API key for, or a ComfyUI server running on this Mac.")
-                    .font(AISettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
             } else {
                 VStack(spacing: 2) {
                     ForEach(store.providers) { row($0) }
@@ -82,7 +82,7 @@ struct AIProvidersSettings: View {
                         .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(Self.name(config)).font(AISettingsText.name)
-                        Text(config.kind.title).font(AISettingsText.note).foregroundStyle(.secondary)
+                        Text(config.kind.title).noteStyle()
                     }
                     Spacer(minLength: 0)
                 }
@@ -102,14 +102,14 @@ struct AIProvidersSettings: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(chosen ? CompositorAppearance.ink.opacity(0.07) : .clear, in: .rect(cornerRadius: 8))
+        .background(chosen ? CompositorAppearance.ink.opacity(0.07) : .clear, in: .rect(cornerRadius: PanelCorner.control))
     }
 
     private func details(_ config: AIProviderConfig) -> some View {
         AISettingsCard {
             VStack(alignment: .leading, spacing: 3) {
                 Text(config.kind.title).font(AISettingsText.title)
-                Text(config.kind.help).font(AISettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(config.kind.help).noteStyle()
             }
             Divider()
             field("Name") {
@@ -171,7 +171,7 @@ struct AIProvidersSettings: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Workflows").font(AISettingsText.title)
                 Text("ComfyUI runs a workflow of yours for each job. In ComfyUI, choose Workflow › Export (API), then paste the file's contents here or load the file. Compositor fills in these placeholders:")
-                    .font(AISettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
             }
             VStack(alignment: .leading, spacing: 3) {
                 placeholder("{{image}}", "The picture, for a Load Image node: its MASK output is the area to change.")
@@ -182,12 +182,12 @@ struct AIProvidersSettings: View {
                 placeholder("{{count}}", "How many images are still wanted.")
             }
             Text("Write a number's placeholder in quotes, as in \"seed\": \"{{seed}}\": the quotes go when it's filled in, so the file stays valid JSON.")
-                .font(AISettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .noteStyle()
             CompositorSegmentedPicker("Job", selection: $workflowTask, options: AIImageTask.allCases) { Text($0.title) }
             WorkflowEditor(text: Binding(get: { store.selected?.workflows[workflowTask.rawValue] ?? "" }, set: setWorkflow))
                 .frame(height: 160)
-                .background(CompositorAppearance.ink.opacity(0.05), in: .rect(cornerRadius: 8))
-                .clipShape(.rect(cornerRadius: 8))
+                .clipShape(.rect(cornerRadius: PanelCorner.control))
+                .fieldBox(focused: false)
             HStack(alignment: .firstTextBaseline) {
                 Group {
                     if let loadProblem {
@@ -217,14 +217,14 @@ struct AIProvidersSettings: View {
     private func field<Content: View>(_ label: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 10) {
             Text(label).font(AISettingsText.name).frame(width: 72, alignment: .leading)
-            content().textFieldStyle(.roundedBorder).labelsHidden()
+            content().textFieldStyle(.compositor).labelsHidden()
         }
     }
 
     private func placeholder(_ token: String, _ meaning: LocalizedStringKey) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(verbatim: token).font(.system(size: 11, design: .monospaced)).frame(width: 128, alignment: .leading)
-            Text(meaning).font(AISettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(meaning).noteStyle()
         }
     }
 
@@ -354,7 +354,7 @@ struct SelfieModelCard: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Clothes Mask").font(AISettingsText.title)
                 Text("Camera Raw’s Clothes mask is made with a model from Google (MediaPipe Selfie Multiclass, 16 MB) that tells clothes from skin, hair and what is behind them. On a Mac whose macOS can’t find skin and hair by itself, it finds those too. It is downloaded only when you click Download, and then works on this Mac, without the internet.")
-                    .font(AISettingsText.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .noteStyle()
             }
             HStack(spacing: 8) {
                 switch download.state {
@@ -363,7 +363,7 @@ struct SelfieModelCard: View {
                     Spacer()
                     Button("Download") { download.start() }
                 case .downloading(let share):
-                    ProgressView(value: share) { Text("Downloading…").font(AISettingsText.note).foregroundStyle(.secondary) }
+                    ProgressView(value: share) { Text("Downloading…").noteStyle() }
                     Button("Cancel") { download.cancel() }
                 case .ready:
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
@@ -382,23 +382,6 @@ struct SelfieModelCard: View {
     }
 }
 
-/// The Settings window's three kinds of text, as its General page sets them: a card's title, a name, and a note.
-private enum AISettingsText {
-    static let title = Font.system(size: 13, weight: .semibold)
-    static let name = Font.system(size: 13)
-    static let note = Font.system(size: 11)
-}
-
-/// A card as the General page draws them.
-private struct AISettingsCard<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            content
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CompositorAppearance.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
+// The Settings window's cards and kinds of text, as its other pages have them.
+private typealias AISettingsText = SettingsText
+private typealias AISettingsCard = SettingsCard
