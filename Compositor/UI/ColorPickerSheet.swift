@@ -33,7 +33,7 @@ struct ColorPickerSheet: View {
                 }
             } buttons: {
                 Button { finish(false) } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
-                Button { finish(true) } label: { Text("OK").footerTitle() }.configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                Button { finish(true) } label: { Text("OK").footerTitle() }.configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
             }
         }
         .textFieldStyle(.compositor)

@@ -100,7 +100,7 @@ extension EditorSession {
         if case .strayHairs(let edit) = panelEdit { edit } else { nil }
     }
 
-    var canRemoveStrayHairs: Bool { canEditLayers && activeLayer != nil && selectedLayerIDs.count == 1 }
+    var canRemoveStrayHairs: Bool { canEditLayers && effectsEditing == nil && activeLayer != nil && selectedLayerIDs.count == 1 }
 
     /// Opens Filter › Remove Stray Hairs on the active layer: only within the selection, if there is one.
     func beginRemoveStrayHairs(finding find: @escaping @Sendable (CGImage, CGImage?) throws -> StrayHairs.Heads = { try StrayHairs.heads(in: $0, selected: $1) }) {

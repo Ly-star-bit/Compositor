@@ -4,6 +4,12 @@ extension EditorSession {
     /// Uses the ordinary color editors, but sends their changes to layer metadata.
     /// The source is only for the histogram and sampling; it never replaces layer pixels.
     func beginAdjustmentEditing(_ id: UUID) async {
+        // Not over a layer effect's panel, which would be left without a place, its effect unsaved.
+        if effectsEditing != nil, adjustmentEditingID == id, adjustmentOriginal == nil {
+            adjustmentEditingID = nil
+            sayPanelIsOpen()
+            return
+        }
         guard adjustmentEditingID == id, adjustmentOriginal == nil,
               levels == nil, hueSaturation == nil, filterEdit == nil,
               let snapshot = projectSnapshot(),

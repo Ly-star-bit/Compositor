@@ -1059,8 +1059,8 @@ final class CanvasView: NSView {
         super.viewWillDraw()
     }
 
-    private var surroundGray: CGFloat = 0.105
-    private var canvasShadowOpacity: CGFloat = 0.35
+    private var surroundGray: CGFloat = Studio.tableWhite.dark
+    private var canvasShadowOpacity: CGFloat = 0.25
     private var checkerboardTones = CompositorAppearance.darkCheckerboard
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1071,8 +1071,8 @@ final class CanvasView: NSView {
 
     private func updateCanvasAppearance() {
         let light = CompositorAppearance.isLight(effectiveAppearance)
-        surroundGray = light ? CompositorAppearance.lightSurroundWhite : 0.105
-        canvasShadowOpacity = light ? 0.175 : 0.35
+        surroundGray = light ? Studio.tableWhite.light : Studio.tableWhite.dark
+        canvasShadowOpacity = light ? 0.175 : 0.25
         checkerboardTones = light ? CompositorAppearance.lightCheckerboard : CompositorAppearance.darkCheckerboard
     }
 
@@ -3121,6 +3121,14 @@ final class CanvasView: NSView {
         session.zoom(to: session.viewport.zoom * (1 + event.magnification),
                      anchor: convert(event.locationInWindow, from: nil))
     }
+    /// A stroke, an outline, a frame or a move is under way that Escape gives up and Return may finish, before they mean a
+    /// panel's Cancel and OK in the column beside the canvas.
+    var answersKeysItself: Bool {
+        session.brushStroke != nil || session.warpStroke != nil || session.healing != nil || session.lassoDraft != nil
+            || session.shapeDraft != nil || session.guideDrag != nil || session.pixelMove != nil || textBoxAnchor != nil || session.textDraft != nil
+            || (session.tool == .crop && session.cropRect != nil) || session.transformEdit != nil || session.gradientEdit != nil
+    }
+
     override func keyDown(with event: NSEvent) {
         let physicalKey = event.keyCode
         guard let event = ShortcutSettings.shared.canvasEvent(event) else { return }

@@ -331,6 +331,8 @@ extension EditorSession {
         changeCropRatio()
     }
     func commitCrop() async {
+        // What an open effects panel is trying out would be lost with the layers it is on.
+        finishEffectsEditing(commit: true)
         if let corners = cropCorners { return await commitPerspectiveCrop(corners) }
         guard canStartProjectOperation, let rect = cropRect, CropGeometry.valid(rect),
               let snapshot = projectSnapshot() else { return }

@@ -478,7 +478,7 @@ extension EditorSession {
     }
 
     /// Expand / Contract need a non-empty selection to work on.
-    var canModifySelection: Bool { selection?.isEmpty == false && canEditSelection && lassoDraft == nil }
+    var canModifySelection: Bool { selection?.isEmpty == false && canEditSelection && lassoDraft == nil && effectsEditing == nil }
 
     enum SelectionAmountOperation: String, CaseIterable {
         case expand = "Expand", contract = "Contract", feather = "Feather"

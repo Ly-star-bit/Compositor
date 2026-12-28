@@ -381,7 +381,7 @@ struct KeyboardShortcutsSettings: View {
             // Only a conflict takes room here; an empty line left a wide gap above the buttons.
             if let problem {
                 Text(problem)
-                    .foregroundStyle(.orange).font(.callout).lineLimit(2)
+                    .foregroundStyle(CompositorAppearance.warning).font(.callout).lineLimit(2)
                     .frame(height: 22, alignment: .topLeading)
             }
             Divider()
@@ -391,7 +391,7 @@ struct KeyboardShortcutsSettings: View {
                 Button("Revert Changes") { recording = nil; draft = settings.overrides }
                     .disabled(recording == nil && draft == settings.overrides)
                 Button("Save") { settings.save(draft) }.keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.studioPrimary)
                     .disabled(recording != nil || draft == settings.overrides || problem != nil)
             }
         }.padding(24)

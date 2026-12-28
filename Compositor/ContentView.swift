@@ -2,8 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    /// The Layers panel's width, remembered across launches.
-    @AppStorage("layersPanelWidth") private var layersPanelWidth = 261.0
+    /// The right column's width, remembered across launches.
+    @AppStorage(StudioColumn.widthKey) private var columnWidth = StudioColumn.width
     @AppStorage("navigator.visible") private var showsNavigator = false
     @Bindable var session: EditorSession
     var applicationDelegate: CompositorApplicationDelegate? = nil
@@ -16,8 +16,13 @@ struct ContentView: View {
     @State private var filterPanel = FloatingPanelController(name: "filterPanel", sharing: "editPanel")
     @State private var effectsPanel = FloatingPanelController(name: "effectsPanel", sharing: "editPanel")
     @State private var isDropTargeted = false
-    /// The window's width, so the tab strip can use the toolbar's free space.
-    @State private var windowWidth: CGFloat = 1180
+    /// The window's width, so the tab strip can use the toolbar's free space. Until it's known, the least there is: a strip
+    /// too wide at first has the toolbar put itself and the column's pages in a menu.
+    @State private var windowWidth: CGFloat = 800
+    /// What was dragged, as far as this window has room for it.
+    private var shownColumnWidth: Binding<Double> {
+        Binding(get: { StudioColumn.width(columnWidth, in: windowWidth) }, set: { columnWidth = StudioColumn.width($0, in: windowWidth) })
+    }
     /// A layer dragged from this canvas's own tab has nowhere to go, so the canvas doesn't light up for it.
     private var acceptsDrop: Bool {
         guard let workspace = applicationDelegate?.workspace else { return true }
@@ -28,63 +33,69 @@ struct ContentView: View {
         Group {
             if session.tool == .move {
                 TransformInspector(session: session)
-                Divider()
             }
             if session.tool.isBrushTool {
                 BrushControls(session: session)
-                Divider()
             }
             if session.tool.isSelectionTool {
                 LassoControls(session: session)
-                Divider()
             }
             if session.tool == .gradient {
                 GradientControls(session: session)
-                Divider()
             }
             if session.tool == .type {
                 TypeControls(session: session)
-                Divider()
             }
             if session.tool == .shape {
                 ShapeControls(session: session)
-                Divider()
             }
             if session.tool == .eyedropper {
-                HStack(spacing: 12) {
-                    Text("Eyedropper").font(ToolHeaderStyle.titleFont)
-                    Toggle("Sample Ring", isOn: $session.showsSampleRing).toggleStyle(.checkbox)
-                    Spacer()
-                }.padding(.horizontal, 18).toolHeaderBar()
-                Divider()
+                HStack(spacing: 0) {
+                    Text("Eyedropper").toolTitle()
+                    Toggle("Sample Ring", isOn: $session.showsSampleRing).fixedSize().padding(.trailing, StudioOption.gap)
+                    ToolHint(session: session).frame(maxWidth: .infinity, alignment: .leading)
+                }.toolHeaderBar()
             }
             if session.tool == .hand || session.tool == .zoom {
                 NavigationToolHeader(session: session)
-                Divider()
             }
             if session.tool == .crop {
                 CropControls(session: session)
-                Divider()
             }
             // No tool (A) keeps the header, so the canvas doesn't jump.
             if session.tool == .idle {
-                HStack(spacing: 16) {
-                    Text("Select a tool").font(ToolHeaderStyle.titleFont)
-                    Spacer()
-                }.padding(.horizontal, 18).toolHeaderBar()
-                Divider()
+                HStack(spacing: 0) {
+                    Text("Select a tool").toolTitle()
+                    ToolHint(session: session).frame(maxWidth: .infinity, alignment: .leading)
+                }.toolHeaderBar()
             }
         }
     }
 
     @ViewBuilder private var editorStack: some View {
+        HStack(spacing: 0) {
+            table
+            if !session.canvasOnly || StudioColumn.shared.shown(canvasOnly: true) != nil {
+                PanelResizeEdge(width: shownColumnWidth, range: StudioColumn.widths)
+                StudioColumnView(session: session)
+                    .frame(width: shownColumnWidth.wrappedValue)
+                    .padding(.trailing, Studio.margin).padding(.vertical, session.canvasOnly ? Studio.margin : 0)
+                    .padding(.bottom, session.canvasOnly ? 0 : Studio.margin)
+            }
+        }
+        .modifier(WidthReader(width: $windowWidth))
+        .onChange(of: session.canvasOnly) { StudioColumn.shared.showsPortraitAlone = false }
+    }
+
+    /// All but the column: the tool's options over the rail and the canvas, and the bar with the zoom under the canvas.
+    @ViewBuilder private var table: some View {
         VStack(spacing: 0) {
-            if !session.canvasOnly { toolHeaders }
+            if !session.canvasOnly {
+                // Options with no room are behind the bar's "…": it never pushes the column out.
+                toolHeaders.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
+            }
             HStack(spacing: 0) {
-                if !session.canvasOnly {
-                    ToolRail(session: session)
-                    Divider()
-                }
+                if !session.canvasOnly { ToolRail(session: session) }
                 VStack(spacing: 0) {
                     if session.showsRulers, session.hasDocument, !session.canvasOnly {
                         HStack(spacing: 0) {
@@ -115,22 +126,15 @@ struct ContentView: View {
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("editor")) } action: { canvasFrame = $0 }
                     }
-                    if !session.canvasOnly { EditorTimelines(session: session) }
+                    .studioTable(rounded: !session.canvasOnly)
+                    if !session.canvasOnly {
+                        EditorTimelines(session: session)
+                        EditorStatusBar(session: session)
+                    }
                 }
-                if !session.canvasOnly {
-                    PanelResizeEdge(width: $layersPanelWidth, range: LayersPanel.widths)
-                    // Clamped: a width saved when the panel could go narrower is brought into range.
-                    LayersPanel(session: session, width: min(LayersPanel.widths.upperBound, max(LayersPanel.widths.lowerBound, layersPanelWidth)))
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.layersPanelFrame = $0 }
-                }
-            }
-            if !session.canvasOnly {
-                Divider()
-                // Keeps its own height however short the window gets; the tools scroll instead.
-                EditorStatusBar(session: session).fixedSize(horizontal: false, vertical: true)
-                    .modifier(WidthReader(width: $windowWidth))
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
     }
 
     // Split again for 1.1: the chain outgrew the type checker once more.
@@ -138,6 +142,7 @@ struct ContentView: View {
         editorStack
         .background(CompositorAppearance.editorBackground, ignoresSafeAreaEdges: [])
         .background {
+            StudioColumnPlace().frame(width: 0, height: 0)
             if let applicationDelegate, applicationDelegate.projects.workspace == nil {
                 ProjectWindowBridge(controller: applicationDelegate.projects).frame(width: 0, height: 0)
             }
@@ -158,63 +163,38 @@ struct ContentView: View {
         })
         .overlay {
             if isDropTargeted, acceptsDrop {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 3)
+                RoundedRectangle(cornerRadius: 8).strokeBorder(Studio.mark, lineWidth: 3)
                     .frame(width: max(0, canvasFrame.width - 6), height: max(0, canvasFrame.height - 6))
                     .position(x: canvasFrame.midX, y: canvasFrame.midY)
                     .allowsHitTesting(false)
             }
         }
         .onAppear { applicationDelegate?.showEditor = { openWindow(id: "editor") } }
+        .onDisappear { StudioColumn.shared.closeEdit() }
         // Canvas Only (F): the canvas runs up under where the title bar was, so no gray strip is left across the top.
         // The toolbar itself is hidden and shown by the window (see `toggleCanvasOnly`), which lays its buttons out
         // again properly; hidden here instead, it came back with the tabs over the window buttons.
         .ignoresSafeArea(.container, edges: session.canvasOnly ? .top : [])
         .navigationTitle(session.projectURL?.deletingPathExtension().lastPathComponent ?? DefaultName.untitled)
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button { requestNewCanvas() } label: {
-                    Image(systemName: "plus")
-                }
-                    .buttonStyle(EditorToolbarPillStyle(circular: true))
-                    .accessibilityLabel("New canvas")
-                    .help("New canvas (⌘N)").accessibilityIdentifier("newCanvasToolbar")
-                    .disabled(session.isImporting || session.showsBusy || session.levels != nil)
-                    .modifier(NewProjectDropTarget(workspace: applicationDelegate?.workspace))
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.fixed, placement: .navigation)
             if let workspace = applicationDelegate?.workspace {
                 ToolbarItem(placement: .navigation) {
-                    ProjectTabStrip(workspace: workspace)
-                        // As wide as the toolbar allows: the window less the traffic lights and New button before it
-                        // and the zoom controls after it. Bounded, so adding tabs never pushes those aside; the
-                        // strip scrolls instead.
-                        .frame(width: max(200, windowWidth - 352), height: 34, alignment: .center)
+                    ProjectTabStrip(workspace: workspace, newButton: AnyView(newCanvasButton))
+                        // As wide as the toolbar allows: the window less the traffic lights before it and the column's
+                        // pages after it. Bounded, so adding tabs never pushes those aside; those with no room are
+                        // behind a menu of their own instead.
+                        .frame(width: max(200, windowWidth - shownColumnWidth.wrappedValue - 136), height: 34, alignment: .center)
                 }
                 .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .navigation) { newCanvasButton }.sharedBackgroundVisibility(.hidden)
             }
-            // Absorb all remaining navigation-toolbar width before the zoom controls.
+            // Absorb all remaining navigation-toolbar width before the column's pages.
             // Without this spacer, the growing tab strip pushes the primary actions left.
             ToolbarSpacer(.flexible, placement: .navigation)
             ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: 6) {
-                    Button("Fit") { session.fit() }
-                        .help("Fit canvas in window (⌘0)").accessibilityIdentifier("fitCanvas")
-                    Button { session.zoom(to: 1) } label: {
-                        Text("100%").padding(.horizontal, 8)
-                    }
-                        .help("Actual pixels (⌘1)").accessibilityIdentifier("actualPixels")
-                    Button { session.zoomKeyboard(by: 1) } label: {
-                        Image(systemName: "plus.magnifyingglass")
-                    }
-                    .help("Zoom in (⌘+)").accessibilityLabel("Zoom in")
-                    Button { session.zoomKeyboard(by: -1) } label: {
-                        Image(systemName: "minus.magnifyingglass")
-                    }
-                    .help("Zoom out (⌘−)").accessibilityLabel("Zoom out")
-                }
-                .buttonStyle(EditorToolbarPillStyle())
-                .disabled(!session.hasDocument)
+                StudioPages(session: session, workspace: applicationDelegate?.workspace)
+                    .frame(width: shownColumnWidth.wrappedValue)
             }
             .sharedBackgroundVisibility(.hidden)
         }
@@ -228,27 +208,27 @@ struct ContentView: View {
             if closed { levelsPanel.close() }
             else {
                 levelsPanel.onClose = { session.cancelLevels() }
-                levelsPanel.show(title: String(localized: "Levels"), content: LevelsSheet(session: session))
+                levelsPanel.show(title: String(localized: "Levels"), content: LevelsSheet(session: session), column: .contents)
             }
         }
         .onChange(of: session.colorRange == nil) { _, closed in
             if closed { colorRangePanel.close() }
             else {
                 colorRangePanel.onClose = { session.cancelColorRange() }
-                colorRangePanel.show(title: String(localized: "Color Range"), content: ColorRangeSheet(session: session))
+                colorRangePanel.show(title: String(localized: "Color Range"), content: ColorRangeSheet(session: session), column: .contents)
             }
         }
         .onChange(of: session.hueSaturation == nil) { _, closed in
             if closed { adjustmentPanel.close() }
             else {
                 adjustmentPanel.onClose = { session.cancelHueSaturation() }
-                adjustmentPanel.show(title: String(localized: "Hue/Saturation"), content: HueSaturationSheet(session: session))
+                adjustmentPanel.show(title: String(localized: "Hue/Saturation"), content: HueSaturationSheet(session: session), column: .contents)
             }
         }
         .onChange(of: session.effectsEditing) { _, selection in
             if let selection {
                 effectsPanel.onClose = { session.finishEffectsEditing(commit: false) }
-                effectsPanel.show(title: selection.kind.rawValue.localized, content: EffectsSheet(session: session, kind: selection.kind))
+                effectsPanel.show(title: selection.kind.rawValue.localized, content: EffectsSheet(session: session, kind: selection.kind), column: .contents)
             } else { effectsPanel.close() }
         }
         .background { EffectsEditingWatcher(session: session); AdjustmentOpener(session: session) }
@@ -257,7 +237,7 @@ struct ContentView: View {
             if let operation {
                 selectionAmountPanel.onClose = { session.selectionAmountOperation = nil }
                 selectionAmountPanel.show(title: (operation.rawValue + " Selection").localized,
-                    content: SelectionAmountSheet(session: session, operation: operation))
+                    content: SelectionAmountSheet(session: session, operation: operation), column: .contents)
             } else { selectionAmountPanel.close() }
         }
         // Last Filter applies without the panel.
@@ -265,9 +245,9 @@ struct ContentView: View {
             if closed { filterPanel.close() }
             else {
                 filterPanel.onClose = { session.cancelFilter() }
-                let placement: FloatingPanelPlacement = session.filterEdit?.kind == .cameraRaw ? .dockedToMainWindowRight : .automatic
+                let isCameraRaw = session.filterEdit?.kind == .cameraRaw
                 filterPanel.show(title: session.filterEdit?.kind.rawValue.localized ?? String(localized: "Filter"), content: FilterSheet(session: session),
-                                 placement: placement)
+                                 placement: isCameraRaw ? .dockedToMainWindowRight : .automatic, column: isCameraRaw ? .all : .contents)
             }
         }
         .onChange(of: session.hasDocument) { _, open in
@@ -302,6 +282,17 @@ struct ContentView: View {
         .alert("Couldn’t crop", isPresented: Binding(get: { session.cropError != nil },
             set: { if !$0 { session.cropError = nil } })) {
             } message: { Text(session.cropError ?? "") }
+    }
+    private var newCanvasButton: some View {
+        Button { requestNewCanvas() } label: {
+            Image(systemName: "plus").font(.system(size: 13, weight: .medium)).foregroundStyle(CompositorAppearance.rowText)
+                .frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("New canvas")
+        .help("New canvas (⌘N)").accessibilityIdentifier("newCanvasToolbar")
+        .disabled(session.isImporting || session.showsBusy || session.levels != nil)
+        .modifier(NewProjectDropTarget(workspace: applicationDelegate?.workspace))
     }
     private func requestNewCanvas() {
         if let applicationDelegate { Task { await applicationDelegate.projects.newCanvas() } }
@@ -396,48 +387,22 @@ private struct EditorStatusBar: View {
     let session: EditorSession
     /// The note that the history dropped steps for memory, shown for a few seconds after it happened.
     @State private var showingHistoryNotice = false
+    @State private var width: CGFloat = 1000
+    /// What there is to say now is said whole: sooner than for a hint, the rest gives way to it.
+    private var isTight: Bool { width < (session.notice == nil ? 560 : 900) }
 
     var body: some View {
         HStack(spacing: 16) {
-            if let document = session.document {
-                Text(session.viewport.zoom, format: .percent.precision(.fractionLength(0...1)))
-                    // Wide enough for all but a deep zoom, so what follows stays put while zooming.
-                    .frame(minWidth: 42, alignment: .leading).accessibilityIdentifier("zoomStatus")
-                Text(verbatim: "\(document.width) × \(document.height) px").accessibilityIdentifier("canvasDimensions")
-                if let draft = session.shapeDraft, let size = session.dragOutSize {
-                    Text(draft.kind == .line ? String(localized: "Line \(size.text)") : String(localized: "Shape \(size.text)"))
-                        .accessibilityIdentifier("shapeDimensions")
-                } else if let size = session.selectionSize {
-                    Text(session.selectionFeather.map { String(localized: "Selection \(String(size.width)) × \(String(size.height)) px · Feather \(String($0)) px") }
-                         ?? String(localized: "Selection \(String(size.width)) × \(String(size.height)) px"))
-                        .accessibilityIdentifier("selectionDimensions")
-                }
-                Text(session.colorSpaceSummary)
-                if showingHistoryNotice {
-                    Text("Older undo steps were dropped to stay within memory.")
-                        .accessibilityIdentifier("historyTrimmed")
-                }
-                if let notice = session.notice {
-                    Text(notice.text).lineLimit(1).truncationMode(.tail).help(notice.text)
-                        .accessibilityIdentifier("editorNotice")
-                }
-            } else { Text("Ready when you are") }
-            Spacer()
-            if session.showsBusy {
-                ProgressView().controlSize(.mini)
-                Text("Working…")
-            } else if session.isImporting {
-                ProgressView().controlSize(.mini)
-                Text("Importing images…")
-            } else {
-                // One line, cut off at the end when the window is narrow; the whole of it is in the tooltip.
-                Text(toolHint)
-                    .lineLimit(1).truncationMode(.tail)
-                    .help(toolHint)
-            }
+            // Under a narrow canvas what is to be read now has the zoom's place too.
+            if session.document != nil, session.notice == nil || !isTight { StudioZoom(session: session) }
+            texts
+            // The zoom and this stay whole; what is between them gives way.
+            StudioCompare(session: session, isCompact: isTight).layoutPriority(1)
         }
-        .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-        .padding(.horizontal, 18).frame(height: 30)
+        .font(.system(size: 11).monospacedDigit()).foregroundStyle(CompositorAppearance.secondaryText).lineLimit(1)
+        .environment(\.isOnFrame, true)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).frame(height: Studio.viewBarHeight).clipped()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .accessibilityElement(children: .contain)
         .task(id: session.notice?.id) {
             guard session.notice != nil else { return }
@@ -453,8 +418,70 @@ private struct EditorStatusBar: View {
             showingHistoryNotice = false
         }
     }
-    /// The status bar's keys and gestures for the tool in use.
-    private var toolHint: String {
+
+    /// Each whole, or left out where there's no room for all of them; what the app has to say stays longest.
+    private var texts: some View {
+        FittingRow(endsWithLast: true) {
+            if let document = session.document {
+                Text(verbatim: "\(document.width) × \(document.height) px").accessibilityIdentifier("canvasDimensions").fitting(rank: 60, isWhole: true)
+                if let draft = session.shapeDraft, let size = session.dragOutSize {
+                    Text(draft.kind == .line ? String(localized: "Line \(size.text)") : String(localized: "Shape \(size.text)"))
+                        .accessibilityIdentifier("shapeDimensions").fitting(rank: 80, isWhole: true)
+                } else if let size = session.selectionSize {
+                    Text(session.selectionFeather.map { String(localized: "Selection \(String(size.width)) × \(String(size.height)) px · Feather \(String($0)) px") }
+                         ?? String(localized: "Selection \(String(size.width)) × \(String(size.height)) px"))
+                        .accessibilityIdentifier("selectionDimensions").fitting(rank: 80, isWhole: true)
+                }
+                Text(session.colorSpaceSummary).fitting(rank: 50, isWhole: true)
+                if showingHistoryNotice {
+                    Text("Older undo steps were dropped to stay within memory.")
+                        .accessibilityIdentifier("historyTrimmed").fitting(rank: 90, isWhole: true)
+                }
+            } else if session.notice == nil { Text("Ready when you are").fitting(rank: 60, isWhole: true) }
+            if let notice = session.notice {
+                Text(notice.text).truncationMode(.tail).help(notice.text)
+                    .accessibilityIdentifier("editorNotice").fitting(rank: FittingRow.always, isWhole: true)
+            }
+            if session.showsBusy {
+                busy("Working…")
+            } else if session.isImporting {
+                busy("Importing images…")
+            } else if !ToolHint.isInToolBar(session) {
+                ToolHint(session: session).fitting(rank: 0)
+            } else {
+                Color.clear.frame(width: 0, height: 0).fitting(rank: 0)
+            }
+        }
+    }
+
+    private func busy(_ text: LocalizedStringKey) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini)
+            Text(text)
+        }
+        .fitting(rank: FittingRow.always, isWhole: true)
+    }
+}
+
+/// The keys and gestures of the tool in use: in the bar under the canvas, or for a tool without options of its own, where
+/// those would be. One line, of as many of them as there's room for; the whole of it is in the tooltip.
+struct ToolHint: View {
+    let session: EditorSession
+
+    static func isInToolBar(_ session: EditorSession) -> Bool { [.hand, .zoom, .eyedropper, .idle].contains(session.tool) }
+
+    var body: some View {
+        let text = text, parts = text.components(separatedBy: " · ")
+        FittingRow {
+            ForEach(parts.indices, id: \.self) { index in
+                Text(verbatim: (index > 0 ? " · " : "") + parts[index]).lineLimit(1).fitting(rank: -index, gap: 0, isWhole: true)
+            }
+        }
+        .font(PanelText.note).foregroundStyle(CompositorAppearance.secondaryText).help(text)
+        .accessibilityElement(children: .ignore).accessibilityLabel(text).accessibilityAddTraits(.isStaticText)
+    }
+
+    private var text: String {
         switch session.tool {
         case .marquee:
             session.marqueeKind == .ellipse
@@ -530,15 +557,15 @@ private struct EditorStatusBar: View {
     }
 }
 
-/// A panel's divider that resizes the panel to its right: drag left to widen, right to narrow, within `range`.
+/// The gap beside the column, which resizes it: drag left to widen, right to narrow, within `range`.
 private struct PanelResizeEdge: View {
     @Binding var width: Double
     let range: ClosedRange<Double>
     @State private var startWidth: Double?
 
     var body: some View {
-        Divider().overlay {
-            Color.clear.frame(width: 8).contentShape(Rectangle())
+        Color.clear.frame(width: Studio.gap).overlay {
+            Color.clear.frame(width: 10).contentShape(Rectangle())
                 .pointerStyle(.columnResize)
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
@@ -553,9 +580,9 @@ private struct PanelResizeEdge: View {
 }
 
 extension View {
-    /// Bordered buttons and pop-up menus drawn as capsules throughout the app. Borderless and plain buttons (the tool
-    /// rail, the Layers panel footer) have no border to shape, so they're unaffected.
-    func roundedControls() -> some View { buttonBorderShape(.capsule) }
+    /// The app's push buttons, and pop-up menus with corners to match. Borderless and plain buttons (the tool rail, the
+    /// Layers panel footer) say so themselves, so they're unaffected.
+    func roundedControls() -> some View { buttonStyle(.studio).buttonBorderShape(.roundedRectangle(radius: PanelCorner.control)) }
 }
 
 extension View {

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The colored tracks used by Camera Raw's color sliders. Plain sliders keep the system track.
+/// The colored tracks used by Camera Raw's color sliders: soft, as strong ones beside the photo change how its skin looks.
 enum CameraRawSliderTrack: Equatable {
     case plain
     case temperature
@@ -24,27 +24,27 @@ enum CameraRawSliderTrack: Equatable {
         case .plain:
             return nil
         case .temperature:
-            return [NSColor(srgbRed: 0.22, green: 0.46, blue: 0.95, alpha: 1),
-                    NSColor(srgbRed: 0.98, green: 0.82, blue: 0.18, alpha: 1)]
+            return [NSColor(srgbRed: 0.36, green: 0.49, blue: 0.74, alpha: 1), NSColor(srgbRed: 0.52, green: 0.53, blue: 0.54, alpha: 1),
+                    NSColor(srgbRed: 0.77, green: 0.68, blue: 0.38, alpha: 1)]
         case .tint:
-            return [NSColor(srgbRed: 0.28, green: 0.70, blue: 0.34, alpha: 1),
-                    NSColor(srgbRed: 0.70, green: 0.40, blue: 0.64, alpha: 1)]
+            return [NSColor(srgbRed: 0.38, green: 0.60, blue: 0.44, alpha: 1), NSColor(srgbRed: 0.52, green: 0.52, blue: 0.52, alpha: 1),
+                    NSColor(srgbRed: 0.66, green: 0.44, blue: 0.65, alpha: 1)]
         case .chroma:
-            return [NSColor(srgbRed: 0.62, green: 0.62, blue: 0.64, alpha: 1),
-                    NSColor(srgbRed: 0.86, green: 0.18, blue: 0.20, alpha: 1)]
+            return [NSColor(srgbRed: 0.44, green: 0.44, blue: 0.44, alpha: 1), NSColor(srgbRed: 0.57, green: 0.48, blue: 0.47, alpha: 1),
+                    NSColor(srgbRed: 0.72, green: 0.38, blue: 0.35, alpha: 1)]
         case .hue(let degrees):
-            return [Self.color(degrees: degrees - 50, saturation: 0.85, brightness: 0.9),
-                    Self.color(degrees: degrees + 50, saturation: 0.85, brightness: 0.9)]
+            return [Self.color(degrees: degrees - 50, saturation: 0.54, brightness: 0.77),
+                    Self.color(degrees: degrees + 50, saturation: 0.54, brightness: 0.77)]
         case .saturation(let degrees):
             return [NSColor(srgbRed: 0.55, green: 0.55, blue: 0.56, alpha: 1),
-                    Self.color(degrees: degrees, saturation: 0.9, brightness: 0.9)]
+                    Self.color(degrees: degrees, saturation: 0.6, brightness: 0.77)]
         case .luminance(let degrees):
             return [Self.color(degrees: degrees, saturation: 0.55, brightness: 0.18),
                     Self.color(degrees: degrees, saturation: 0.35, brightness: 0.95)]
         case .opposing(let from, let to):
             return [from, to]
         case .spectrum(let degrees):
-            return stride(from: -180.0, through: 180, by: 30).map { Self.color(degrees: degrees + $0, saturation: 0.85, brightness: 0.9) }
+            return stride(from: -180.0, through: 180, by: 30).map { Self.color(degrees: degrees + $0, saturation: 0.54, brightness: 0.77) }
         }
     }
 
@@ -63,13 +63,14 @@ struct CameraRawSlider: View {
     var range: ClosedRange<Double>
     var track: CameraRawSliderTrack
     var help: LocalizedStringResource
+    var moved = true
     var onChange: (Double) -> Void
     var onReset: () -> Void
 
     var body: some View {
         let origin = range.lowerBound < 0 && range.upperBound > 0 ? SliderGeometry.fraction(of: 0, in: range) : 0
         RawTrack(fraction: SliderGeometry.fraction(of: value, in: range), origin: origin,
-                 colors: track.colors?.map { Color(nsColor: $0) },
+                 colors: track.colors?.map { Color(nsColor: $0) }, moved: moved,
                  onChange: { fraction in onChange(range.lowerBound + fraction * (range.upperBound - range.lowerBound)) },
                  onReset: onReset)
             .help(help)
@@ -93,6 +94,8 @@ struct RawTrack: View {
     /// Where the fill starts, as a fraction of the track: zero's place on a two-way slider, else its left end.
     let origin: Double
     let colors: [Color]?
+    /// Moved from its default, which lights the knob.
+    var moved = true
     let onChange: (Double) -> Void
     let onReset: (() -> Void)?
     @Environment(\.isEnabled) private var isEnabled
@@ -114,22 +117,21 @@ struct RawTrack: View {
         GeometryReader { proxy in
             let width = proxy.size.width, middle = proxy.size.height / 2
             let travel = max(0, width - Self.knob)
-            let x = Self.knob / 2 + CGFloat(fraction) * travel, zero = Self.knob / 2 + CGFloat(origin) * travel
+            let x = Self.knob / 2 + CGFloat(fraction) * travel, zero = origin > 0 ? Self.knob / 2 + CGFloat(origin) * travel : 0
             ZStack(alignment: .topLeading) {
                 if let colors, colors.count >= 2 {
                     Capsule().fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
                         .overlay { if colorScheme == .light { Capsule().strokeBorder(.black.opacity(0.14), lineWidth: 0.5) } }
                         .frame(width: width, height: 3).offset(y: middle - 1.5)
                 } else {
-                    Capsule().fill(SliderColors.track).frame(width: width, height: 2).offset(y: middle - 1)
-                    Capsule().fill(grab != nil ? Color.accentColor : SliderColors.fill)
-                        .frame(width: abs(x - zero), height: 2).offset(x: min(x, zero), y: middle - 1)
-                    if origin > 0, origin < 1 {
-                        Capsule().fill(CompositorAppearance.ink.opacity(0.4)).frame(width: 1.5, height: 7)
-                            .offset(x: zero - 0.75, y: middle - 3.5)
-                    }
+                    Capsule().fill(SliderColors.track).frame(width: width, height: 3).offset(y: middle - 1.5)
+                    Capsule().fill(grab != nil ? SliderColors.held : moved ? SliderColors.fill : CompositorAppearance.ink.opacity(0.22))
+                        .frame(width: abs(x - zero), height: 3).offset(x: min(x, zero), y: middle - 1.5)
                 }
-                SliderKnob(held: grab != nil)
+                if origin > 0, origin < 1 {
+                    Rectangle().fill(CompositorAppearance.ink.opacity(0.36)).frame(width: 1, height: 7).offset(x: zero - 0.5, y: middle - 3.5)
+                }
+                SliderKnob(held: grab != nil, resting: !moved)
                     .offset(x: x - Self.knob / 2, y: middle - Self.knob / 2)
             }
             .frame(width: width, height: proxy.size.height, alignment: .topLeading)
@@ -208,33 +210,38 @@ struct RawSliderRow: View {
 
     private var content: some View {
         let step = pow(10, Double(decimals))
-        return HStack(spacing: 8) {
+        return HStack(spacing: 0) {
             Text(title).rawName(moved: value != defaultValue)
                 .help(help)
                 .onTapGesture(count: 2, perform: reset)
                 .scrubbable(sensitivity: 1 / step, value: Binding(get: { value }, set: set), range: range)
-            CameraRawSlider(value: value, range: range, track: track, help: help,
+            CameraRawSlider(value: value, range: range, track: track, help: help, moved: value != defaultValue,
                             onChange: { raw in
                                 if let drag { drag(raw) } else { set((raw * step).rounded() / step) }
                             },
                             onReset: reset)
             RawValueField(title: title, value: value, range: range, decimals: decimals, moved: value != defaultValue, set: set)
-                .help(help)
+                .help(help).padding(.leading, 10)
         }
-        .frame(height: 24)
+        .frame(height: CameraRawControls.rowHeight)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
 }
 
 extension View {
-    /// The name in front of one of Camera Raw's rows, in the column they all have: quiet until the row is moved.
-    func rawName(moved: Bool = false) -> some View {
-        foregroundStyle(moved ? AnyShapeStyle(.primary) : AnyShapeStyle(CompositorAppearance.secondaryText)).rowLabel()
-            .lineLimit(1).minimumScaleFactor(0.8)
+    /// The name in front of one of Camera Raw's rows, in the column they all have: quiet until the row is moved, bright where nothing says that it is.
+    func rawName(moved: Bool? = nil) -> some View {
+        foregroundStyle(moved == nil ? AnyShapeStyle(CompositorAppearance.rowText) : moved == true ? AnyShapeStyle(.primary) : AnyShapeStyle(CompositorAppearance.secondaryText)).rowLabel()
+            .lineLimit(1).minimumScaleFactor(0.8).padding(.trailing, 6)
             .frame(width: CameraRawControls.labelWidth, alignment: .leading)
             .contentShape(Rectangle())
     }
+}
+
+extension View {
+    /// A line or two among the rows, about the one above.
+    func rawNote() -> some View { noteStyle().padding(.top, 2).padding(.bottom, 6) }
 }
 
 /// A Camera Raw value, as text that takes typing: signed where it can go below zero, brighter once moved.
@@ -256,11 +263,11 @@ struct RawValueField: View {
             .textFieldStyle(.plain)
             .multilineTextAlignment(.trailing)
             .font(PanelText.row.monospacedDigit())
-            .frame(width: CompositorFieldStyle.sliderWidth - 12)
+            .frame(width: CameraRawControls.valueWidth - 12, height: 21)
             // The digits themselves: a text field keeps its own color, whatever style it's given.
-            .opacity(moved || focused ? 1 : 0.65)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .fieldBox(focused: focused)
+            .opacity(moved || focused ? 1 : 0.55)
+            .padding(.leading, 5).padding(.trailing, 7)
+            .fieldBox(focused: focused, radius: PanelCorner.small)
             .focused($focused)
             .arrowSteps(ArrowStep.step(in: range), value: { value }, change: { stepped in
                 set(min(range.upperBound, max(range.lowerBound, (stepped * step).rounded() / step)))
@@ -274,17 +281,15 @@ struct RawChoiceRow<Choice: View>: View {
     @ViewBuilder let choice: Choice
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Text(title).rawName()
-            choice.labelsHidden()
-            Spacer(minLength: 0)
+            HStack(spacing: 8) { choice.labelsHidden() }.frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 24)
+        .frame(minHeight: 28)
     }
 }
 
-/// The name of a group of rows in a section, a hairline running from it to the rows' right edge, and at the end of that
-/// what goes for the whole group, as an eyedropper.
+/// The name of a group of rows in a section, and at the rows' right edge what goes for the whole group, as an eyedropper.
 struct RawGroupTitle<Accessory: View>: View {
     let title: LocalizedStringResource
     /// It opens the section, so it needs no space above it.
@@ -294,10 +299,10 @@ struct RawGroupTitle<Accessory: View>: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(title).groupTitle(first: true)
-            Rectangle().fill(CompositorAppearance.ink.opacity(0.1)).frame(height: 1)
+            Spacer(minLength: 0)
             accessory
         }
-        .frame(minHeight: 20).padding(.top, first ? 0 : 8)
+        .frame(height: 24).padding(.top, first ? 0 : 8)
     }
 }
 

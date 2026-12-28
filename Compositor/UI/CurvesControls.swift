@@ -19,13 +19,13 @@ struct CurvesControls: View {
         if let after = action(&editor, before), after != before { settings.channels[settings.channel.index] = after }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        PanelRows {
             // As in Levels: the channel over the graph, Reset across from it.
-            HStack(spacing: 10) {
-                Text("Channel").rowLabel(.body).frame(width: 60, alignment: .leading)
-                Picker("Channel", selection: $settings.channel) {
+            PanelRow("Channel") {
+                StudioPopUp("Channel", selection: $settings.channel, shows: settings.channel.title) {
                     ForEach(LevelsChannel.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.labelsHidden().fixedSize().onChange(of: settings.channel) { _, _ in editor.deselect() }
+                }.onChange(of: settings.channel) { _, _ in editor.deselect() }
+                StudioInfo("Click to add a point. Drag to adjust, or off the graph to remove it.")
                 Spacer()
                 // On RGB, where the color channels show too, it resets them all; on a color channel, just that one.
                 Button(settings.channel == .rgb ? "Reset all" : "Reset curve") {
@@ -39,19 +39,19 @@ struct CurvesControls: View {
                 }
             }
             // Ramps along the output and input axes, lined up with the plot, as in Photoshop: black to white, or on a
-            // color channel from its opposite to itself.
+            // color channel from its opposite to itself, softer than the graph's own lines.
             let ends = ToneGraph.rampEnds(channel: settings.channel.index)
             VStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    ToneGraph.ramp(ends.0, ends.1, vertical: true).frame(width: 8)
+                    ToneGraph.ramp(ends.0, ends.1, vertical: true).saturation(0.6).frame(width: 8)
                         .padding(.vertical, ToneGraph.inset)
                     graph.aspectRatio(1, contentMode: .fit)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                ToneGraph.ramp(ends.0, ends.1, vertical: false).frame(height: 8)
+                ToneGraph.ramp(ends.0, ends.1, vertical: false).saturation(0.6).frame(height: 8)
                     .padding(.horizontal, ToneGraph.inset).padding(.leading, 12)
             }
-            Text("Click to add a point. Drag to adjust, or off the graph to remove it.").noteStyle()
+            .rowGap(4)
             CurvePointControls(editor: editor, points: points, change: change)
         }
     }

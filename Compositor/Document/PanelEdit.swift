@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// A command whose panel stays open over the canvas while its result shows in the document itself: OK keeps that as one
+/// A command whose panel stays open beside the canvas while its result shows in the document itself: OK keeps that as one
 /// undo step, Cancel puts the layers back. Only one is open at a time, and nothing else edits the document meanwhile.
 enum PanelEdit {
     case matchColor(MatchColorEdit)

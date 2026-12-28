@@ -215,9 +215,9 @@ struct EffectsPanelTests {
         #expect(try SnapshotCompositor.composite(try #require(session.projectSnapshot())).dataProvider?.data as Data? == plain)
     }
 
-    /// So do the panels that show their result in the layers themselves: the effects one was left open over a layer without
-    /// its effect, its sliders doing nothing.
-    @Test(arguments: [false, true]) func anotherPanelEndsIt(_ commit: Bool) async throws {
+    /// The panels that show their result in the layers themselves wait for its OK or Cancel: begun over it, they left it open
+    /// over a layer without its effect, its sliders doing nothing.
+    @Test(arguments: [false, true]) func anotherPanelWaitsForIt(_ commit: Bool) async throws {
         let session = EditorSession()
         session.createDocument(width: 40, height: 30)
         session.insert(try photo())
@@ -225,9 +225,12 @@ struct EffectsPanelTests {
         let steps = session.history.undoCount
         try tryStroke(20, on: session)
         session.beginRefineEdge()
-        #expect(session.panelEdit != nil && session.effectsEditing == nil)
-        if commit { await session.commitRefineEdge() } else { session.cancelRefineEdge() }
-        #expect(session.panelEdit == nil && session.document?.layers.allSatisfy { $0.effects == nil } == true)
+        #expect(session.panelEdit == nil && session.effectsEditing != nil && session.document?.layers.contains { $0.effects != nil } == true)
+        session.finishEffectsEditing(commit: commit)
+        session.beginRefineEdge()
+        #expect(session.panelEdit != nil)
+        session.cancelRefineEdge()
+        #expect(session.panelEdit == nil && session.document?.layers.contains { $0.effects != nil } == commit)
         #expect(session.history.undoCount == steps + (commit ? 1 : 0))
     }
 

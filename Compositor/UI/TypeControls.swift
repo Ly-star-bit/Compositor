@@ -15,125 +15,116 @@ struct TypeControls: View {
         })
     }
     var body: some View {
-        HStack(spacing: 12) {
-            Text("Type").font(ToolHeaderStyle.titleFont)
-            ScrollView(.horizontal) {
-                HStack(spacing: 16) {
-                    TypeFontPicker(fontName: Binding(get: {
-                        guard let draft = session.textDraft else { return session.currentTextStyle.fontName }
-                        let selection = draft.selection
-                        if selection.length == 0 {
-                            return draft.style.fontName(at: max(0, selection.location - 1))
-                        }
-                        // No single face: an empty title, so choosing the first letter's face still applies to the rest.
-                        return draft.style.uniformFontName(in: selection) ?? ""
-                    }, set: { name in
-                        let selection = session.textDraft?.selection ?? NSRange()
-                        session.changeTextStyle { $0.setFont(name, in: selection) }
-                    }), preview: { step in
-                        switch step {
-                        case .show(let name): session.previewFont(name)
-                        case .revert: session.endFontPreview()
-                        case .keep: session.keepFontPreview()
-                        }
-                    })
-                        .frame(width: 210).help("Font face, including bold and italic variants")
-                    HStack(spacing: 6) {
-                        Text("Size").rowLabel().scrubbable(sensitivity: 1, value: value(\.fontSize), range: 1...2000, step: 1)
-                        TextField("Size", value: number(\.fontSize), format: .number).frame(width: 52)
-                            .focused($editingSize)
-                            // Return applies the size and hands the keys back: to the text being edited, or the canvas.
-                            .onSubmit { editingSize = false; session.canvasFocusRequest += 1 }
-                            .arrowSteps(value: { Double(session.currentTextStyle.fontSize) },
-                                        change: { stepped in session.changeTextStyle { $0.fontSize = CGFloat(min(2000, max(1, stepped))) } })
-                    }
-                    HStack(spacing: 6) {
-                        Text("Color").rowLabel()
-                        Button { session.openTextColorPicker() } label: {
-                            let color = session.typeColor
-                            ColorSwatch(color: Color(red: color.red, green: color.green, blue: color.blue))
-                        }
-                        .buttonStyle(.plain).help("Text color").accessibilityLabel("Text color")
-                    }
-                    Divider().frame(height: 18)
-                    HStack(spacing: 2) {
-                        ForEach([false, true], id: \.self) { vertical in
-                            let selected = session.currentTextStyle.isVertical == vertical
-                            Button { session.setTextVertical(vertical) } label: {
-                                HStack(spacing: 1) {
-                                    Image(systemName: "character")
-                                    Image(systemName: vertical ? "arrow.down" : "arrow.right").imageScale(.small)
-                                }
-                                .frame(width: 34, height: 24)
-                                .background(selected ? CompositorAppearance.ink.opacity(0.14) : .clear,
-                                            in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(vertical ? String(localized: "Vertical text, in columns from right to left") : String(localized: "Horizontal text"))
-                            .accessibilityLabel(vertical ? String(localized: "Vertical text") : String(localized: "Horizontal text"))
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                    }
-                    HStack(spacing: 2) {
-                        ForEach(TextAlignment.allCases, id: \.self) { alignment in
-                            let selected = session.currentTextStyle.alignment == alignment
-                            let vertical = session.currentTextStyle.isVertical
-                            Button {
-                                session.changeTextStyle { $0.alignment = alignment }
-                            } label: {
-                                Image(systemName: alignment == .left ? "text.alignleft" : alignment == .center ? "text.aligncenter" : "text.alignright")
-                                    // Turned a quarter, the lines are the columns, from right to left.
-                                    .rotationEffect(.degrees(vertical ? 90 : 0))
-                                    .frame(width: 30, height: 24)
-                                    .background(selected ? CompositorAppearance.ink.opacity(0.14) : .clear,
-                                                in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
-                                    // Without this the glyph's own strokes are the only thing a click lands on.
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(Self.alignTitle(alignment, vertical: vertical))
-                            .accessibilityLabel(Self.alignTitle(alignment, vertical: vertical))
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                    }
-                    HStack(spacing: 6) {
-                        Text("Tracking").rowLabel().scrubbable(sensitivity: 1, value: value(\.tracking), range: -100...1000, step: 1)
-                        TextField("Tracking", value: number(\.tracking), format: .number).frame(width: 52)
-                            .arrowSteps(value: { Double(session.currentTextStyle.tracking) },
-                                        change: { stepped in session.changeTextStyle { $0.tracking = CGFloat(stepped) } })
-                    }
-                    HStack(spacing: 6) {
-                        Text("Leading").rowLabel().scrubbable(sensitivity: 1, value: value(\.leading), range: 0...5000, step: 1)
-                        // 0 means Auto: the field is left empty so its "Auto" placeholder shows through.
-                        TextField("Leading", text: Binding(get: {
-                            let leading = session.currentTextStyle.leading
-                            return leading > 0 ? String(Int(leading.rounded())) : ""
-                        }, set: { typed in
-                            let value = Double(typed.trimmingCharacters(in: .whitespaces)) ?? 0
-                            session.changeTextStyle { $0.leading = CGFloat(max(0, min(5000, value))) }
-                        }), prompt: Text("Auto"))
-                            .frame(width: 52)
-                            .arrowSteps(value: { Double(session.currentTextStyle.lineHeight) },
-                                        change: { stepped in session.changeTextStyle { $0.leading = CGFloat(max(0, stepped)) } })
-                            .help(session.currentTextStyle.isVertical
-                                  ? String(localized: "Column width, middle to middle. Empty or 0 is Auto: 120% of the font size.")
-                                  : String(localized: "Line height, baseline to baseline. Empty or 0 is Auto: 120% of the font size."))
-                    }
-                }
-            }.scrollIndicators(.never)
-            if session.textDraft != nil {
-                HStack(spacing: 8) {
+        StudioOptionsBar("Type", session: session) { options } buttons: {
+            HStack(spacing: 8) {
+                if session.textDraft != nil {
                     Button("Cancel") { session.cancelText() }
-                    Button("Done") { _ = session.finishText() }.buttonStyle(.borderedProminent)
+                    Button("Done") { _ = session.finishText() }.buttonStyle(.studioPrimary)
+                } else {
+                    Button("Edit Text") { session.editActiveText() }.disabled(session.activeLayer?.liveText == nil)
                 }
-            } else {
-                Button("Edit Text") { session.editActiveText() }.disabled(session.activeLayer?.liveText == nil)
             }
+            .padding(.leading, StudioOption.gap)
         }
-        .textFieldStyle(.compositor).multilineTextAlignment(.trailing).padding(.horizontal, 18).toolHeaderBar()
+        .toolHeaderBar()
         .disabled(!session.hasDocument || session.showsBusy)
         .onChange(of: session.colorPicker?.color) { _, _ in session.previewTextColor() }
+    }
+
+    @StudioOptions var options: [StudioOption] {
+        StudioOption("font", "Font", rank: FittingRow.always, flexes: true) {
+            TypeFontPicker(fontName: Binding(get: {
+                guard let draft = session.textDraft else { return session.currentTextStyle.fontName }
+                let selection = draft.selection
+                if selection.length == 0 {
+                    return draft.style.fontName(at: max(0, selection.location - 1))
+                }
+                // No single face: an empty title, so choosing the first letter's face still applies to the rest.
+                return draft.style.uniformFontName(in: selection) ?? ""
+            }, set: { name in
+                let selection = session.textDraft?.selection ?? NSRange()
+                session.changeTextStyle { $0.setFont(name, in: selection) }
+            }), preview: { step in
+                switch step {
+                case .show(let name): session.previewFont(name)
+                case .revert: session.endFontPreview()
+                case .keep: session.keepFontPreview()
+                }
+            })
+                .modifier(FontPickerPlate())
+                .frame(minWidth: 120, idealWidth: 200, maxWidth: 200).help("Font face, including bold and italic variants")
+        }
+        StudioOption("size", rank: 100, naming: .inside) {
+            Text("Size").scrubbable(sensitivity: 1, value: value(\.fontSize), range: 1...2000, step: 1)
+        } content: {
+            StudioBarField(36, ideal: 48) {
+                TextField("Size", value: number(\.fontSize), format: .number)
+                    .focused($editingSize)
+                    // Return applies the size and hands the keys back: to the text being edited, or the canvas.
+                    .onSubmit { editingSize = false; session.canvasFocusRequest += 1 }
+                    .arrowSteps(value: { Double(session.currentTextStyle.fontSize) },
+                                change: { stepped in session.changeTextStyle { $0.fontSize = CGFloat(min(2000, max(1, stepped))) } })
+            }
+        }
+        StudioOption("color", rank: 95, naming: .before, flexes: false) {
+            Text("Color")
+        } content: {
+            Button { session.openTextColorPicker() } label: {
+                let color = session.typeColor
+                ColorSwatch(color: Color(red: color.red, green: color.green, blue: color.blue))
+            }
+            .buttonStyle(.plain).help("Text color").accessibilityLabel("Text color")
+        }
+        StudioOption("direction", "Direction", rank: 60) {
+            StudioSegments(selection: Binding(get: { session.currentTextStyle.isVertical }, set: { session.setTextVertical($0) }), options: [false, true]) { vertical in
+                HStack(spacing: 1) {
+                    Image(systemName: "character")
+                    Image(systemName: vertical ? "arrow.down" : "arrow.right").imageScale(.small)
+                }
+                .help(vertical ? String(localized: "Vertical text, in columns from right to left") : String(localized: "Horizontal text"))
+                .accessibilityLabel(vertical ? String(localized: "Vertical text") : String(localized: "Horizontal text"))
+            }
+            .fixedSize()
+        }
+        StudioOption("alignment", "Align", rank: 80) {
+            let vertical = session.currentTextStyle.isVertical
+            StudioSegments(selection: value(\.alignment), options: TextAlignment.allCases) { alignment in
+                Image(systemName: alignment == .left ? "text.alignleft" : alignment == .center ? "text.aligncenter" : "text.alignright")
+                    // Turned a quarter, the lines are the columns, from right to left.
+                    .rotationEffect(.degrees(vertical ? 90 : 0)).frame(width: 16)
+                    .help(Self.alignTitle(alignment, vertical: vertical))
+                    .accessibilityLabel(Self.alignTitle(alignment, vertical: vertical))
+            }
+            .fixedSize()
+        }
+        StudioOption("tracking", rank: 50, naming: .inside) {
+            Text("Tracking").scrubbable(sensitivity: 1, value: value(\.tracking), range: -100...1000, step: 1)
+        } content: {
+            StudioBarField(30, ideal: 40) {
+                TextField("Tracking", value: number(\.tracking), format: .number)
+                    .arrowSteps(value: { Double(session.currentTextStyle.tracking) },
+                                change: { stepped in session.changeTextStyle { $0.tracking = CGFloat(stepped) } })
+            }
+        }
+        StudioOption("leading", rank: 40, gap: StudioOption.closeGap, naming: .inside) {
+            Text("Leading").scrubbable(sensitivity: 1, value: value(\.leading), range: 0...5000, step: 1)
+        } content: {
+            StudioBarField(30, ideal: 40) {
+                // 0 means Auto: the field is left empty so its "Auto" placeholder shows through.
+                TextField("Leading", text: Binding(get: {
+                    let leading = session.currentTextStyle.leading
+                    return leading > 0 ? String(Int(leading.rounded())) : ""
+                }, set: { typed in
+                    let value = Double(typed.trimmingCharacters(in: .whitespaces)) ?? 0
+                    session.changeTextStyle { $0.leading = CGFloat(max(0, min(5000, value))) }
+                }), prompt: Text("Auto"))
+                    .arrowSteps(value: { Double(session.currentTextStyle.lineHeight) },
+                                change: { stepped in session.changeTextStyle { $0.leading = CGFloat(max(0, stepped)) } })
+                    .help(session.currentTextStyle.isVertical
+                          ? String(localized: "Column width, middle to middle. Empty or 0 is Auto: 120% of the font size.")
+                          : String(localized: "Line height, baseline to baseline. Empty or 0 is Auto: 120% of the font size."))
+            }
+        }
     }
 
     private static func alignTitle(_ alignment: TextAlignment, vertical: Bool) -> String {
@@ -205,6 +196,21 @@ enum FontMenuFaces {
     }
 }
 
+/// The plate and the arrows of the bar's other menus, under and over the font's name.
+private struct FontPickerPlate: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
+        content.frame(height: ToolHeaderStyle.controlHeight)
+            .overlay(alignment: .trailing) {
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+                    .padding(.trailing, 11).opacity(isEnabled ? 1 : 0.4).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .background { shape.fill(Studio.raised).opacity(isEnabled ? 1 : 0.4) }
+            .overlay { StudioEdge(shape: shape) }
+    }
+}
+
 /// Keep the installed-font catalog out of SwiftUI's per-keystroke view updates.
 /// The closed control needs only the current name; the list is built when it opens (see `FontListPanel`).
 struct TypeFontPicker: NSViewRepresentable {
@@ -219,7 +225,9 @@ struct TypeFontPicker: NSViewRepresentable {
     func makeNSView(context: Context) -> NSPopUpButton {
         let button = FixedWidthPopUpButton(frame: .zero, pullsDown: false)
         if !fontName.isEmpty { Self.show(fontName, in: button) }
-        button.borderShape = .capsule
+        button.isBordered = false
+        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+        button.font = .systemFont(ofSize: 12, weight: .medium)
         // A long font name is cut off at its end rather than widening the control or scrolling its start away.
         button.cell?.lineBreakMode = .byTruncatingTail
         button.cell?.usesSingleLineMode = true
@@ -277,6 +285,13 @@ struct TypeFontPicker: NSViewRepresentable {
     /// below it rather than the pop-up's own menu, so the list's search box can stay put while the faces scroll.
     final class FixedWidthPopUpButton: NSPopUpButton {
         var open: (() -> Void)?
+        /// The name where a plate's words start, and clear of the arrows drawn at its other end.
+        final class InsetCell: NSPopUpButtonCell {
+            override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in view: NSView) -> NSRect {
+                super.drawTitle(title, withFrame: NSRect(x: 11, y: frame.minY, width: max(0, view.bounds.width - 34), height: frame.height), in: view)
+            }
+        }
+        override class var cellClass: AnyClass? { get { InsetCell.self } set { } }
         override var intrinsicContentSize: NSSize {
             NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
         }

@@ -17,7 +17,7 @@ struct CameraRawCurveControls: View {
     private static let dividerStrip: CGFloat = 14
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             // The channels beside the pages where they fit, else under them.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { pages; channels; Spacer(minLength: 0); target }
@@ -29,25 +29,23 @@ struct CameraRawCurveControls: View {
             .onChange(of: edit?.cameraRawPointChannel) { _, _ in edit?.curveEditor.deselect() }
             curveGraph
                 .aspectRatio(4 / 3, contentMode: .fit)
-                .padding(.vertical, 4)
+                .padding(.vertical, 8)
                 .help(edit?.cameraRawCurvePage == .parametric
                       ? "Drag up or down to lift or lower those tones. Drag a divider along the bottom to change which tones each region covers."
                       : "Drag a point, the black and white points too. Click to add one. Double-click a point, drag it off the graph or press Delete to remove it. The arrow keys move the selected point, ten levels at a time with Shift.")
             if edit?.cameraRawCurvePage != .point {
                 Text("This page moves whole ranges of tones up and down. For a curve you shape freely, use Point.")
-                    .noteStyle()
+                    .noteStyle().padding(.bottom, 6)
                 amount("Highlights", \.highlights, "Lifts or lowers the brightest tones.")
                 amount("Lights", \.lights, "Lifts or lowers the light tones.")
                 amount("Darks", \.darks, "Lifts or lowers the dark tones.")
                 amount("Shadows", \.shadows, "Lifts or lowers the darkest tones.")
             } else {
-                if let edit { CurvePointControls(editor: edit.curveEditor, points: currentPoints, change: changeCurve) }
+                if let edit { CurvePointControls(editor: edit.curveEditor, points: currentPoints, change: changeCurve).padding(.bottom, 4) }
                 RawChoiceRow(title: "Preset") {
-                    Picker("Preset", selection: Binding(get: { CurvePreset.matching(currentPoints) }, set: applyPreset)) {
-                        Text("Custom").tag(CurvePreset.custom)
-                        Text("Linear").tag(CurvePreset.linear)
-                        Text("Medium Contrast").tag(CurvePreset.medium)
-                        Text("Strong Contrast").tag(CurvePreset.strong)
+                    let preset = CurvePreset.matching(currentPoints)
+                    StudioPopUp("Preset", selection: Binding(get: { preset }, set: applyPreset), shows: preset.title) {
+                        ForEach(CurvePreset.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
                     }
                 }
                 .help("Replaces this curve with a straight line or a contrast curve.")
@@ -123,7 +121,7 @@ struct CameraRawCurveControls: View {
                         handle.closeSubpath()
                         var active = false
                         if case .divider(index) = drag { active = true }
-                        context.fill(handle, with: .color(active ? Color.accentColor : palette.ink.opacity(0.7)))
+                        context.fill(handle, with: .color(active ? Studio.mark : palette.ink.opacity(0.7)))
                     }
                     ToneGraph.strokeCurve(context, ToneGraph.curve((0..<128).map { curveSettings.parametric(Double($0) / 127) }, in: plot),
                                           color: palette.ink)
@@ -157,7 +155,7 @@ struct CameraRawCurveControls: View {
                 changeCurve { $0.doubleClick($1) }
             })
         }
-        .toneGraphWell(palette)
+        .scopeWell(palette)
         // On its own: what the tones are counted from changes with sliders outside the curve.
         .background { OnItsOwn { Color.clear
             .task(id: edit?.curveTones, priority: .utility) {
@@ -269,15 +267,22 @@ private struct TargetButton: View {
 
     var body: some View {
         Button(action: action) { Image(systemName: "scope") }
-            .buttonStyle(.bordered)
-            .tint(armed ? Color.accentColor : nil)
+            .buttonStyle(StudioButtonStyle(on: armed))
             .help(String(localized: "Targeted Adjustment") + "\n" + String(localized: help))
             .accessibilityLabel("Targeted Adjustment")
     }
 }
 
-private enum CurvePreset: Hashable {
+private enum CurvePreset: CaseIterable {
     case custom, linear, medium, strong
+    var title: String {
+        switch self {
+        case .custom: String(localized: "Custom")
+        case .linear: String(localized: "Linear")
+        case .medium: String(localized: "Medium Contrast")
+        case .strong: String(localized: "Strong Contrast")
+        }
+    }
     var points: [CurvePoint]? {
         switch self {
         case .custom: return nil
@@ -305,7 +310,7 @@ struct CameraRawMixerControls: View {
     @State private var selected: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 CompositorSegmentedPicker("Mixer", selection: Binding(get: { edit?.cameraRawMixerPage ?? .hsl }, set: { session.filterEdit?.cameraRawMixerPage = $0 }),
                                          options: CameraRawMixerPage.allCases) {
@@ -318,7 +323,7 @@ struct CameraRawMixerControls: View {
                     session.filterEdit?.targetsCameraRawMixer.toggle()
                 }
             }
-            .padding(.bottom, 4)
+            .padding(.bottom, 8)
             switch edit?.cameraRawMixerPage ?? .hsl {
             case .hsl:
                 CompositorSegmentedPicker("Component", selection: Binding(get: { edit?.cameraRawMixerTab ?? .hue }, set: { session.filterEdit?.cameraRawMixerTab = $0 }),
@@ -326,7 +331,7 @@ struct CameraRawMixerControls: View {
                     Text($0.title)
                 }
                 .help("Hue shifts the color, Saturation its strength, and Luminance its brightness.")
-                .padding(.bottom, 4)
+                .padding(.bottom, 6)
                 ForEach(0..<8, id: \.self) { index in familySlider(index) }
             case .color:
                 swatches
@@ -370,7 +375,7 @@ struct CameraRawMixerControls: View {
                 Button {
                     session.filterEdit?.cameraRawMixerSwatch = index
                 } label: {
-                    Circle().fill(Color(hue: CameraRawMixerSettings.centers[index] / 360, saturation: 0.8, brightness: 0.9))
+                    Circle().fill(Color(hue: CameraRawMixerSettings.centers[index] / 360, saturation: 0.64, brightness: 0.82))
                         .frame(width: 18, height: 18)
                         .chosenRing(edit?.cameraRawMixerSwatch == index)
                 }
@@ -379,12 +384,12 @@ struct CameraRawMixerControls: View {
             }
         }
         // The colors, not their rings, in line with the names under them.
-        .padding(.leading, -3)
+        .padding(.leading, -3).padding(.bottom, 6)
     }
 
     private var pointColor: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
                 Button {
                     let picks = edit?.samplesPointColor == true && edit?.addsPointColor != true
                     session.filterEdit?.samplesPointColor = !picks
@@ -392,9 +397,10 @@ struct CameraRawMixerControls: View {
                     session.brushRevision += 1
                 } label: { Image(systemName: "eyedropper") }
                 .help(mixer.points.isEmpty ? "Click the picture to pick a color." : "Click the picture to pick another color in place of the one chosen here. Its sliders stay as they are.")
-                .tint(edit?.samplesPointColor == true && edit?.addsPointColor != true ? Color.accentColor : nil)
+                .buttonStyle(StudioButtonStyle(on: edit?.samplesPointColor == true && edit?.addsPointColor != true))
                 .accessibilityLabel("Eyedropper")
-                ForEach(mixer.points.indices, id: \.self) { index in
+                // Close together: all eight have room beside the buttons in the narrowest panel.
+                HStack(spacing: 0) { ForEach(mixer.points.indices, id: \.self) { index in
                     let color = mixer.points[index].color
                     Button { session.chooseCameraRawPointColor(index) } label: {
                         Circle().fill(Color(red: color.red, green: color.green, blue: color.blue))
@@ -404,10 +410,10 @@ struct CameraRawMixerControls: View {
                     }
                     .buttonStyle(.plain)
                     .help("Select this picked color.")
-                }
+                } }
                 if !mixer.points.isEmpty {
                     Button { session.addCameraRawPointColor() } label: { Image(systemName: "plus") }
-                        .tint(edit?.addsPointColor == true ? Color.accentColor : nil)
+                        .buttonStyle(StudioButtonStyle(on: edit?.addsPointColor == true))
                         .disabled(mixer.points.count >= 8)
                         .help("Add a color: the next click on the picture picks it. Up to eight colors.")
                         .accessibilityLabel("Add Color")
@@ -418,6 +424,7 @@ struct CameraRawMixerControls: View {
                         .accessibilityLabel("Remove Color")
                 }
             }
+            .padding(.bottom, 6)
             if mixer.points.indices.contains(edit?.cameraRawPointIndex ?? 0) {
                 pointSlider("Hue Shift", \.hueShift, help: "Shifts the picked color around the color wheel.",
                            track: .hue(mixer.points[edit?.cameraRawPointIndex ?? 0].hue))
@@ -433,7 +440,7 @@ struct CameraRawMixerControls: View {
                 Toggle("Visualize Range", isOn: Binding(get: { mixer.points[edit?.cameraRawPointIndex ?? 0].visualize },
                                                        set: { value in updatePoint { $0.visualize = value } }))
                     .help("Dims the picture outside this color's range. It is not kept when you press OK.")
-                    .frame(minHeight: 22)
+                    .frame(minHeight: CameraRawControls.rowHeight)
             }
         }
     }
@@ -483,29 +490,21 @@ struct CameraRawGradingControls: View {
     private var page: CameraRawGradePage { session.filterEdit?.cameraRawGradePage ?? .threeWay }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Five segments spelled out want 453 points and the docked panel has 374, so the
-            // choice is a menu rather than a row that runs past the panel's edge.
-            Picker("Grading", selection: Binding(get: { page }, set: { session.filterEdit?.cameraRawGradePage = $0 })) {
-                ForEach(CameraRawGradePage.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .fixedSize()
+        VStack(alignment: .leading, spacing: 0) {
+            PanelTabs(selection: Binding(get: { page }, set: { session.filterEdit?.cameraRawGradePage = $0 }), options: CameraRawGradePage.allCases) { $0.title }
+            .accessibilityElement(children: .contain).accessibilityLabel("Grading")
             .help("Three-Way shows shadows, midtones, and highlights. The other choices show one wheel.")
             if page == .threeWay {
-                // The first and the last end where the rows do.
-                HStack(spacing: 0) {
+                // As large as the panel has room for: the first and the last end where the rows do.
+                HStack(spacing: 14) {
                     wheel("Shadows", \.shadows)
-                    Spacer(minLength: 8)
                     wheel("Midtones", \.midtones)
-                    Spacer(minLength: 8)
                     wheel("Highlights", \.highlights)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 8)
             } else {
-                wheel(LocalizedStringResource(String.LocalizationValue(page.rawValue)), pageKey, size: 160)
-                    .frame(maxWidth: .infinity).padding(.vertical, 4)
+                wheel(LocalizedStringResource(String.LocalizationValue(page.rawValue)), pageKey).frame(width: 160)
+                    .frame(maxWidth: .infinity).padding(.vertical, 8)
             }
             slider("Blending", grading.blending, 0...100, 50, "Controls how much the three tonal wheels overlap.") { value in
                 update { $0.grading.blending = value }
@@ -525,23 +524,20 @@ struct CameraRawGradingControls: View {
         }
     }
 
-    private func wheel(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawGradingSettings, CameraRawGradeWheel>,
-                       size: CGFloat = 108) -> some View {
+    private func wheel(_ title: LocalizedStringResource, _ key: WritableKeyPath<CameraRawGradingSettings, CameraRawGradeWheel>) -> some View {
         let wheel = grading[keyPath: key]
         return VStack(spacing: 4) {
-            Text(title).rowLabel().help("Drag inside the wheel. Angle sets hue, distance sets saturation.")
+            Text(title).rowLabel().lineLimit(1).minimumScaleFactor(0.8).help("Drag inside the wheel. Angle sets hue, distance sets saturation.")
             GradeWheel(hue: wheel.hue, saturation: wheel.saturation,
                        set: { hue, saturation in update { $0.grading[keyPath: key].hue = hue; $0.grading[keyPath: key].saturation = saturation } },
                        reset: { update { $0.grading[keyPath: key].hue = 0; $0.grading[keyPath: key].saturation = 0 } })
-                .frame(width: size, height: size)
+                .aspectRatio(1, contentMode: .fit)
             Text("\(Int(wheel.hue.rounded()))°  \(Int(wheel.saturation.rounded()))")
-                .font(PanelText.note.monospacedDigit()).foregroundStyle(CompositorAppearance.secondaryText)
+                .font(PanelText.note.monospacedDigit()).foregroundStyle(wheel.saturation > 0 ? CompositorAppearance.rowText : CompositorAppearance.secondaryText)
                 .help("Hue and saturation of this wheel.")
-            // As wide as its wheel: on its own it takes all it can get.
-            CameraRawSlider(value: wheel.luminance, range: -100...100, track: .plain, help: "Brightness added by this wheel.",
+            CameraRawSlider(value: wheel.luminance, range: -100...100, track: .plain, help: "Brightness added by this wheel.", moved: wheel.luminance != 0,
                             onChange: { value in update { $0.grading[keyPath: key].luminance = value } },
                             onReset: { update { $0.grading[keyPath: key].luminance = 0 } })
-                .frame(width: size)
         }
     }
 
@@ -573,9 +569,9 @@ private struct GradeWheel: View {
                 // angular gradient runs clockwise, so its stops go through the hues backwards.
                 // Muted, as Camera Raw's wheels are, fading to gray in the middle where there's no color.
                 Circle().fill(AngularGradient(gradient: Gradient(colors: stride(from: 360.0, through: 0, by: -30).map {
-                    Color(hue: $0.truncatingRemainder(dividingBy: 360) / 360, saturation: 0.62, brightness: 0.82)
+                    Color(hue: $0.truncatingRemainder(dividingBy: 360) / 360, saturation: 0.5, brightness: 0.72)
                 }), center: .center))
-                Circle().fill(RadialGradient(colors: [Color(white: 0.5), Color(white: 0.5).opacity(0)], center: .center,
+                Circle().fill(RadialGradient(colors: [Color(white: 0.48), Color(white: 0.48).opacity(0)], center: .center,
                                              startRadius: 0, endRadius: radius))
                 Circle().stroke(CompositorAppearance.ink.opacity(0.35), lineWidth: 1)
                 // A cross through the middle, where the wheel adds nothing.

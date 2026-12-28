@@ -97,10 +97,9 @@ struct ColorLookBrowser: View {
             // panel wider.
             ViewThatFits(in: .horizontal) {
                 CompositorSegmentedPicker("Look", selection: $category, options: categories) { Text($0.title) }.buttonSizing(.flexible)
-                Picker("Look", selection: $category) {
+                StudioPopUp("Look", selection: $category, shows: category.title) {
                     ForEach(categories, id: \.self) { Text($0.title).tag($0) }
                 }
-                .labelsHidden().fixedSize()
             }
             // The same height for every family, two rows and a little of the third, so a family of more scrolls rather
             // than resizing the panel.
@@ -143,7 +142,7 @@ struct ColorLookBrowser: View {
                 }
             }
             }
-            .frame(height: 206)
+            .frame(height: 190)
             if let importError {
                 Text(importError).font(PanelText.note).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
@@ -163,7 +162,7 @@ struct ColorLookBrowser: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
                 ZStack {
-                    Rectangle().fill(.quaternary)
+                    Studio.well
                     if let image = thumbnails[key] {
                         Image(decorative: image, scale: 1).resizable().scaledToFill()
                     }
@@ -172,7 +171,7 @@ struct ColorLookBrowser: View {
                 .clipShape(RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
-                        .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: selected ? 2 : 0.5)
+                        .strokeBorder(selected ? Studio.mark : Color.primary.opacity(0.12), lineWidth: selected ? 2 : 0.5)
                 }
                 Text(title).font(PanelText.tiny).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(selected ? Color.primary : CompositorAppearance.secondaryText)

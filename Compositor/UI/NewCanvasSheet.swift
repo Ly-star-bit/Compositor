@@ -107,8 +107,8 @@ struct NewCanvasSheet: View {
                         Text("A project or a picture from this Mac").noteStyle()
                     }
                     Spacer(minLength: 12)
-                    Button("Import") { session.showsImporter = true }.buttonStyle(.bordered)
-                    Button("Open") { onOpen?() }.buttonStyle(.bordered)
+                    Button("Import") { session.showsImporter = true }.buttonStyle(.studio)
+                    Button("Open") { onOpen?() }.buttonStyle(.studio)
                 }
             }
         }
@@ -174,7 +174,7 @@ struct NewCanvasSheet: View {
                 if !valid {
                     Text(unit == .pixels ? "Enter whole numbers from 1 to \(DocumentLimits.maxSide.formatted()) pixels."
                                          : "Enter a size up to \(DocumentLimits.maxSide.formatted()) pixels at this DPI.")
-                        .font(.callout).foregroundStyle(.orange)
+                        .font(.callout).foregroundStyle(CompositorAppearance.warning)
                 }
                 // In a line with the button while there's room for both.
                 ViewThatFits(in: .horizontal) {
@@ -218,7 +218,7 @@ struct NewCanvasSheet: View {
             lastWidth = w
             lastHeight = h
         }
-        .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+        .configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
         .disabled(!valid).accessibilityIdentifier("createCanvas").fixedSize()
     }
     /// The preset the fields match, or nil (Custom); choosing one fills them in, in the unit in use.

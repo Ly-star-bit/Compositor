@@ -9,15 +9,11 @@ struct LayerAppearanceControls: View {
     @State private var percentageLayerID: UUID?
     @State private var stepper = ArrowStepper()
     @FocusState private var focused: Bool
-    private static let labelWidth: CGFloat = 50
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Blend").rowLabel().frame(width: Self.labelWidth, alignment: .leading)
-                BlendModePicker(session: session)
-            }.disabled(!session.canEditAppearance)
-            HStack(spacing: 8) {
-                Text("Opacity").rowLabel().frame(width: Self.labelWidth, alignment: .leading)
+        HStack(spacing: 0) {
+            BlendModeMenu(session: session).disabled(!session.canEditAppearance)
+            HStack(spacing: 0) {
+                Text("Opacity").rowLabel().lineLimit(1).fixedSize().padding(.leading, 12).padding(.trailing, 8)
                     .scrubbable(sensitivity: 1,
                                 value: Binding<Double>(get: { (session.activeLayer?.opacity ?? 1) * 100 }, set: step),
                                 range: 0...100,
@@ -27,16 +23,17 @@ struct LayerAppearanceControls: View {
                                       set: { session.setLayerOpacity($0) }), in: 0...1,
                        onEditingChanged: { if $0 { session.beginOpacityEdit() } else { session.finishOpacityEdit() } })
                 TextField("Opacity percent", text: $percentage)
-                    .textFieldStyle(.compositor).frame(width: ToolHeaderStyle.percent).focused($focused)
+                    .textFieldStyle(.compositor).font(PanelText.row.monospacedDigit()).controlSize(.small)
+                    .frame(width: ToolHeaderStyle.percent).focused($focused)
                     .onSubmit { releaseFocus() }
                     .onExitCommand { releaseFocus() }
                     .onChange(of: focused) { _, isFocused in if !isFocused { applyPercentage() } }
                     .arrowSteps(editing: focused, stepper: stepper,
                                 value: { ((session.activeLayer?.opacity ?? 1) * 100).rounded() },
                                 change: { step($0) })
-                    .unitSuffix("%")
+                    .unitSuffix("%").padding(.leading, 6)
             }
-        }.padding(12).disabled(!session.canEditOpacity)
+        }.frame(height: 28).padding(.horizontal, columnMargin).disabled(!session.canEditOpacity)
             .onAppear { sync() }
             .onChange(of: session.activeLayer?.opacity) { _, _ in if !focused { sync() } }
             .onChange(of: layerID) { _, _ in

@@ -569,22 +569,13 @@ final class TransformOverlay: NSView {
         path.move(to: geometry.handles[0])
         for index in [2, 4, 6] { path.addLine(to: geometry.handles[index]) }
         path.closeSubpath()
-        // Just the accent line: a dark line behind it read as a grey halo around the box.
-        context.addPath(path)
-        context.setStrokeColor(NSColor.controlAccentColor.cgColor)
-        context.setLineWidth(1)
-        context.strokePath()
-        context.setFillColor(NSColor.white.cgColor)
-        context.setStrokeColor(NSColor.controlAccentColor.cgColor)
-        for point in geometry.handles {
-            let rect = CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7)
-            context.fill(rect)
-            context.stroke(rect)
-        }
+        context.strokeFrame(path)
+        for point in geometry.handles { context.drawFrameHandle(at: point, size: 7) }
         // The reference point, while a transform is under way: a ring with a cross through it, to drag elsewhere.
         if session.transformEdit != nil {
             let point = geometry.pivot
             context.setFillColor(NSColor.white.cgColor)
+            context.setStrokeColor(CGContext.frameEdge)
             context.fillEllipse(in: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10))
             context.strokeEllipse(in: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10))
             context.setLineWidth(1)
@@ -791,5 +782,31 @@ final class TransformOverlay: NSView {
             }
         }
         context.restoreGState()
+    }
+}
+
+extension CGContext {
+    /// The edge of a handle.
+    static let frameEdge = CGColor(gray: 0.1, alpha: 0.9)
+
+    /// The frame round a layer or a text box: a white line, which takes no color to the photo, between two fainter dark ones,
+    /// so it's seen on a white picture too. `unit` is a point on screen.
+    func strokeFrame(_ path: CGPath, unit: CGFloat = 1) {
+        for (width, color) in [(2.0, CGColor(gray: 0, alpha: 0.35)), (1.0, CGColor(gray: 1, alpha: 1))] {
+            addPath(path)
+            setStrokeColor(color)
+            setLineWidth(width * unit)
+            strokePath()
+        }
+    }
+
+    /// One of its handles: a white square with a dark edge.
+    func drawFrameHandle(at point: CGPoint, size: CGFloat) {
+        let rect = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
+        setFillColor(CGColor(gray: 1, alpha: 1))
+        fill(rect)
+        setStrokeColor(Self.frameEdge)
+        setLineWidth(size / 7)
+        stroke(rect)
     }
 }

@@ -89,44 +89,43 @@ struct CanvasSizeSheet: View {
         return CanvasExtensionColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
     }
 
-    var body: some View { sheet.roundedControls().panelSurface().toggleStyle(.checkbox) }
+    var body: some View { sheet.roundedControls().panelSurface().toggleStyle(.studio) }
     @ViewBuilder private var sheet: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        PanelRows {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Canvas Size").font(PanelText.heading)
                 Text(String(localized: "Current: \(draft.originalWidth) × \(draft.originalHeight) pixels") + " · "
                      + String(localized: "\(bytes(draft.originalWidth, draft.originalHeight)) uncompressed RGBA canvas"))
                     .noteStyle()
             }
-            HStack(spacing: 10) {
-                Text("Units").rowLabel(.body).frame(width: 75, alignment: .leading)
-                Picker("Units", selection: $draft.unit) {
+            PanelRow("Units") {
+                StudioPopUp("Units", selection: $draft.unit, shows: draft.unit.rawValue.localized) {
                     ForEach(CanvasUnit.allCases, id: \.self) { Text($0.rawValue.localized).tag($0) }
-                }.labelsHidden().fixedSize()
+                }
             }
+            .rowGap(10)
             HStack(spacing: 10) {
-                Text("Width").rowLabel(.body).frame(width: 75, alignment: .leading)
+                Text("Width").panelRowName()
                     .scrubbable(sensitivity: scrubSensitivity(true), value: dimension(true), range: scrubRange(true), step: 1)
                 TextField("Width", value: dimension(true), format: SizeFormat())
                     .frame(width: 140).unitSuffix(draft.unit.short)
                     .arrowSteps(value: { dimension(true).wrappedValue }, change: { stepDimension(true, to: $0) })
             }
             HStack(spacing: 10) {
-                Text("Height").rowLabel(.body).frame(width: 75, alignment: .leading)
+                Text("Height").panelRowName()
                     .scrubbable(sensitivity: scrubSensitivity(false), value: dimension(false), range: scrubRange(false), step: 1)
                 TextField("Height", value: dimension(false), format: SizeFormat())
                     .frame(width: 140).unitSuffix(draft.unit.short)
                     .arrowSteps(value: { dimension(false).wrappedValue }, change: { stepDimension(false, to: $0) })
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Relative to current dimensions", isOn: $draft.relative)
-                Toggle("Lock original aspect ratio", isOn: $draft.locked)
-                    .onChange(of: draft.locked) { _, locked in
-                        if locked { draft.set(draft.displayed(widthAxis: true), widthAxis: true) }
-                    }
-            }.padding(.leading, 85)
+            Toggle("Relative to current dimensions", isOn: $draft.relative).panelRowInset()
+            Toggle("Lock original aspect ratio", isOn: $draft.locked)
+                .onChange(of: draft.locked) { _, locked in
+                    if locked { draft.set(draft.displayed(widthAxis: true), widthAxis: true) }
+                }
+                .panelRowInset()
             HStack(alignment: .top, spacing: 10) {
-                Text("Anchor").rowLabel(.body).frame(width: 75, height: 26, alignment: .leading)
+                Text("Anchor").panelRowName().frame(height: 25)
                 Grid(horizontalSpacing: 3, verticalSpacing: 3) {
                     ForEach(0..<3) { row in
                         GridRow {
@@ -136,7 +135,7 @@ struct CanvasSizeSheet: View {
                                     Image(systemName: index == anchor ? "circle.fill" : "circle")
                                         .frame(width: 18, height: 18)
                                 }
-                                .tint(index == anchor ? Color.accentColor : nil)
+                                .buttonStyle(StudioButtonStyle(on: index == anchor))
                                 .help(anchorNames[index]).accessibilityLabel(anchorNames[index])
                                 .accessibilityValue(index == anchor ? "Selected" : "")
                             }
@@ -148,22 +147,23 @@ struct CanvasSizeSheet: View {
                     Text("Keeps this point fixed. Artwork is not scaled; cropped content remains outside the canvas.").noteStyle()
                 }.padding(.leading, 6).padding(.top, 5)
             }
-            HStack(spacing: 10) {
-                Text("Canvas extension").rowLabel(.body).fixedSize(horizontal: false, vertical: true).frame(width: 75, alignment: .leading)
-                Picker("Canvas extension", selection: $extensionChoice) {
+            .rowGap()
+            PanelRow("Canvas extension") {
+                StudioPopUp("Canvas extension", selection: $extensionChoice, shows: extensionChoice.localized) {
                     ForEach(["Transparent", "Foreground", "Background", "Black", "White", "Custom"], id: \.self) { Text($0.localized) }
-                }.labelsHidden().fixedSize()
+                }
                 if extensionChoice == "Custom" {
                     DialogColorSwatch(title: "Extension Color", color: $customColor, session: session)
                         .help("Color for the added canvas")
                 }
             }
+            .rowGap()
             if draft.valid {
                 Text("New: \(Int(draft.width.rounded())) × \(Int(draft.height.rounded())) pixels · \(bytes(Int(draft.width.rounded()), Int(draft.height.rounded()))) uncompressed")
                     .noteStyle()
             } else {
                 Text("Final dimensions must be 1–\(DocumentLimits.maxSide.formatted()) pixels per side.")
-                    .font(PanelText.note).foregroundStyle(.orange)
+                    .font(PanelText.note).foregroundStyle(CompositorAppearance.warning)
             }
             PanelFooter {
                 Button { DialogColorSwatch.closePicker(session); finish(nil) } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
@@ -171,9 +171,10 @@ struct CanvasSizeSheet: View {
                     guard draft.valid else { return }
                     DialogColorSwatch.closePicker(session)
                     finish(CanvasSizeOptions(width: Int(draft.width.rounded()), height: Int(draft.height.rounded()), anchor: anchor, fill: fill))
-                } label: { Text("OK").footerTitle() }.configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                } label: { Text("OK").footerTitle() }.configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
                     .disabled(!draft.valid)
             }
+            .rowGap()
         }.textFieldStyle(.compositor).padding(24).frame(width: 430)
     }
 }

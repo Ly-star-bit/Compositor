@@ -44,7 +44,7 @@ struct RecoveredProjectsList: View {
             PanelFooter {
                 Button { close() } label: { Text("Later").footerTitle() }.configuredNativeShortcut(.escape)
                 Button { Task { await recover(autosave.recovered) } } label: { Text("Recover All").footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
             }
         }
         .disabled(isWorking)

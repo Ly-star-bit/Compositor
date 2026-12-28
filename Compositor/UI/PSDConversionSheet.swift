@@ -44,7 +44,7 @@ struct PSDConversionSheet: View {
             }
             PanelFooter {
                 Button { finish(false) } label: { Text("Cancel").footerTitle() }.keyboardShortcut(.cancelAction)
-                Button { finish(true) } label: { Text(request.confirmTitle).footerTitle() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                Button { finish(true) } label: { Text(request.confirmTitle).footerTitle() }.keyboardShortcut(.defaultAction).buttonStyle(.studioPrimary)
                     .disabled(request.isReading)
             }
         }

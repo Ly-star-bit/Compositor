@@ -52,6 +52,9 @@ private enum TabDragPhase {
 
 struct ProjectTabStrip: View {
     let workspace: ProjectWorkspace
+    /// Right after the tabs: the button for another.
+    var newButton: AnyView?
+    private static let newButtonWidth: CGFloat = 28 + 4
     /// An external pasteboard drag (a file, or a layer from the panel) is in the air over the app.
     @State private var dragging = false
     @State private var dragChangeCount = NSPasteboard(name: .drag).changeCount
@@ -68,14 +71,18 @@ struct ProjectTabStrip: View {
     /// could inflate would let it feed back into itself and get stuck believing it has unlimited room.
     @State private var slotWidth: CGFloat = 0
 
-    private func widths() -> [UUID: CGFloat] {
-        Dictionary(uniqueKeysWithValues: workspace.tabs.map {
+    /// Alike for short names while there's room for all of them so, else each as wide as its name.
+    private func widths(availableWidth: CGFloat) -> [UUID: CGFloat] {
+        let own = Dictionary(uniqueKeysWithValues: workspace.tabs.map {
             ($0.id, projectTabPillWidth($0, active: workspace.selectedID == $0.id, closable: workspace.canClose($0)))
         })
+        let alike = own.mapValues { max($0, projectTabUsualWidth) }
+        return alike.values.reduce(0, +) + projectTabSpacing * CGFloat(alike.count - 1) <= availableWidth ? alike : own
     }
     private func overflow(availableWidth: CGFloat) -> ProjectTabOverflow {
-        projectTabOverflow(order: workspace.tabs.map(\.id), widths: widths(), selectedID: workspace.selectedID,
-                           availableWidth: availableWidth, pillWidth: projectTabOverflowPillWidth)
+        let availableWidth = max(0, availableWidth - (newButton == nil ? 0 : Self.newButtonWidth))
+        return projectTabOverflow(order: workspace.tabs.map(\.id), widths: widths(availableWidth: availableWidth), selectedID: workspace.selectedID,
+                                  availableWidth: availableWidth, pillWidth: projectTabOverflowPillWidth)
     }
     private func contentWidth(_ layout: ProjectTabOverflow) -> CGFloat {
         layout.contentWidth + (dragging ? dropSlotWidth + projectTabSpacing : 0)
@@ -95,6 +102,7 @@ struct ProjectTabStrip: View {
                 tabs(layout: layout, contentWidth: width)
                     .frame(maxWidth: width, alignment: .leading)
                     .layoutPriority(1)
+                if let newButton { newButton.fixedSize().padding(.leading, 4).layoutPriority(1) }
                 TitleBarDragArea()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -143,7 +151,7 @@ struct ProjectTabStrip: View {
     @ViewBuilder private func tabView(for slot: ProjectTabSlot, contentWidth: CGFloat) -> some View {
         if let tab = workspace.tabs.first(where: { $0.id == slot.id }) {
             let isDragged = reorder?.id == slot.id
-            ProjectTabButton(workspace: workspace, tab: tab) { handleReorder(tab.id, $0) }
+            ProjectTabButton(workspace: workspace, tab: tab, width: slot.width) { handleReorder(tab.id, $0) }
                 .frame(width: slot.width, height: 28)
                 .offset(x: renderX(for: slot, contentWidth: contentWidth), y: 3)
                 .zIndex(isDragged ? 1 : 0)
@@ -187,7 +195,7 @@ struct ProjectTabStrip: View {
 
     private func makeReorderState(for id: UUID) -> TabReorderState {
         let layout = currentLayout
-        let tabWidths = widths()
+        let tabWidths = Dictionary(uniqueKeysWithValues: layout.visible.map { ($0.id, $0.width) })
         let others = layout.visible.map(\.id).filter { $0 != id }
         let startX = layout.visible.first?.x ?? 0
         var x = startX
@@ -226,9 +234,14 @@ private func projectTabLabelWidth(_ tab: ProjectTab, active: Bool) -> CGFloat {
 }
 
 private func projectTabPillWidth(_ tab: ProjectTab, active: Bool, closable: Bool) -> CGFloat {
-    // 11 px leading, 8 px trailing, 16 px close button, 5 px after close; with no close button, 11 px each side.
-    projectTabLabelWidth(tab, active: active) + (closable ? 40 : 22)
+    projectTabLabelWidth(tab, active: active) + projectTabMargins(closable: closable)
 }
+
+/// 11 px leading, 8 px trailing, 16 px close button, 5 px after close; with no close button, 11 px each side.
+private func projectTabMargins(closable: Bool) -> CGFloat { closable ? 40 : 22 }
+
+/// What a tab with a short name takes while there's room.
+private let projectTabUsualWidth: CGFloat = 148
 
 /// Sized the same way the tab pills are: text measured at the same weight, plus the chevron and padding.
 private func projectTabOverflowPillWidth(hiddenCount: Int) -> CGFloat {
@@ -261,10 +274,10 @@ private struct NewTabDropSlot: View {
         Label("New", systemImage: "plus")
             .font(.system(size: 12, weight: .medium))
             .padding(.horizontal, 14).frame(height: 28)
-            .background(targeted ? Color.accentColor.opacity(0.3) : CompositorAppearance.ink.opacity(0.04), in: Capsule())
-            .overlay(Capsule().strokeBorder(targeted ? Color.accentColor : Color.secondary,
+            .background(targeted ? Studio.mark.opacity(0.3) : CompositorAppearance.ink.opacity(0.04), in: EditorToolbarPillStyle.shape)
+            .overlay(EditorToolbarPillStyle.shape.strokeBorder(targeted ? Studio.mark : Color.secondary,
                 style: StrokeStyle(lineWidth: targeted ? 2 : 1, dash: targeted ? [] : [4, 3])))
-            .contentShape(Capsule())
+            .contentShape(EditorToolbarPillStyle.shape)
             .fixedSize()
             .help("Drop to open in a new canvas")
             .accessibilityLabel("Drop into new canvas")
@@ -288,7 +301,7 @@ private struct OverflowTabsPill: View {
         .frame(height: 28)
         .foregroundStyle(EditorToolbarPillStyle.inactiveTabText)
         .opacity(workspace.canSwitch ? 1 : 0.5)
-        .background(EditorToolbarPillStyle.inactiveTabFill, in: Capsule())
+        .background(EditorToolbarPillStyle.inactiveTabFill, in: EditorToolbarPillStyle.shape)
         // A SwiftUI Menu draws its own label, chevron first; this keeps the pill reading "3 more tabs ⌄".
         .overlay(OverflowMenuAnchor(label: label) {
             guard workspace.canSwitchNow() else { return [] }
@@ -339,37 +352,25 @@ private struct OverflowMenuAnchor: NSViewRepresentable {
     }
 }
 
-struct EditorToolbarPillStyle: ButtonStyle {
-    /// The strip they lie on, a step darker than the tool bar under it in Light as in Dark.
-    static let strip = CompositorAppearance.gray(dark: 31.0 / 255, light: CompositorAppearance.lightRulerWhite)
-    static let fill = CompositorAppearance.gray(dark: 0.19, light: 0.98)
-    static let inactiveTabFill = CompositorAppearance.gray(dark: 45.0 / 255.0, light: 0.94)
-    private static let pressedFill = CompositorAppearance.gray(dark: 0.25, light: 0.84)
+enum EditorToolbarPillStyle {
+    /// The strip they lie on: the frame, which goes on into the bar under it.
+    static let strip = Studio.frame
+    static let fill = Studio.raised
+    static let inactiveTabFill = Studio.control
+    static let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
     static let inactiveTabText = Color.secondary.opacity(0.85)
-    var circular = false
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let fill = configuration.isPressed ? Self.pressedFill : Self.fill
-        return configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .frame(minWidth: circular ? 28 : 42)
-            .frame(height: 28)
-            .foregroundStyle(enabled ? Color.primary : Color.secondary)
-            .background(fill, in: Capsule())
-            .contentShape(Capsule())
-    }
 }
 
 private struct ProjectTabButton: View {
     let workspace: ProjectWorkspace
     let tab: ProjectTab
+    let width: CGFloat
     let onReorder: (TabDragPhase) -> Void
     @State private var targeted = false
     private var active: Bool { workspace.selectedID == tab.id }
     private var inactiveText: Color { EditorToolbarPillStyle.inactiveTabText }
     private var tabFill: Color {
-        if targeted { return Color.accentColor.opacity(0.3) }
+        if targeted { return Studio.mark.opacity(0.3) }
         return active ? EditorToolbarPillStyle.fill : EditorToolbarPillStyle.inactiveTabFill
     }
     var body: some View {
@@ -381,7 +382,7 @@ private struct ProjectTabButton: View {
                     }
                     Text(tab.title).font(.system(size: 12, weight: active ? .semibold : .medium)).lineLimit(1)
                 }
-                .frame(width: projectTabLabelWidth(tab, active: active), alignment: .leading)
+                .frame(width: max(0, width - projectTabMargins(closable: workspace.canClose(tab))), alignment: .leading)
                 .padding(.leading, 11).padding(.trailing, workspace.canClose(tab) ? 8 : 11)
                 .frame(height: 28)
                 .contentShape(Rectangle())
@@ -409,8 +410,8 @@ private struct ProjectTabButton: View {
         }
         .frame(height: 28)
         .foregroundStyle(active ? Color.primary : inactiveText)
-        .background(tabFill, in: Capsule())
-        .overlay(Capsule().strokeBorder(targeted ? Color.accentColor : .clear, lineWidth: 2))
+        .background(tabFill, in: EditorToolbarPillStyle.shape)
+        .overlay(EditorToolbarPillStyle.shape.strokeBorder(targeted ? Studio.mark : .clear, lineWidth: 2))
         .help(targeted ? String(localized: "Add to \(tab.title)") : tab.title)
         .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier, ProjectWorkspace.layerType], delegate:
             ProjectTabDropDelegate(workspace: workspace, destination: tab.id, targeted: $targeted))
@@ -422,7 +423,7 @@ struct NewProjectDropTarget: ViewModifier {
     @State private var targeted = false
     func body(content: Content) -> some View {
         content
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(targeted ? Color.accentColor : .clear, lineWidth: 2))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(targeted ? Studio.mark : .clear, lineWidth: 2))
             .help(targeted ? "Open in a new project tab" : "New canvas (⌘N) · Drop images here for new tabs")
             .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier, ProjectWorkspace.layerType], delegate:
                 ProjectTabDropDelegate(workspace: workspace, destination: nil, targeted: $targeted))

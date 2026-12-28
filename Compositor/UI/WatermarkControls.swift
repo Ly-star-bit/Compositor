@@ -12,7 +12,7 @@ struct WatermarkRows: View {
 
     var body: some View {
         GridRow {
-            Text("Watermark").rowLabel(.body)
+            Text("Watermark").rowLabel().frame(minHeight: 25)
             HStack(spacing: 8) {
                 CompositorSegmentedPicker("Watermark", selection: $watermark.kind, options: ExportWatermark.Kind.allCases) {
                     Text($0.rawValue.localized)
@@ -70,13 +70,12 @@ struct WatermarkPlacing: View {
                          String(localized: "Bottom left"), String(localized: "Bottom center"), String(localized: "Bottom right")]
 
     var body: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 12) {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
             share("Size", $watermark.size, ExportWatermark.sizes)
                 .help("The watermark’s longer side, measured against the picture’s shorter side, so it looks the same on pictures of any size")
             share("Opacity", $watermark.opacity, 0.05...1)
-            Divider().gridCellUnsizedAxes(.horizontal)
             GridRow {
-                Text("Arrange").rowLabel(.body)
+                Text("Arrange").rowLabel().frame(minHeight: 25)
                 CompositorSegmentedPicker("Arrange", selection: $watermark.tiles, options: [false, true]) {
                     $0 ? Text("Tiled") : Text("Single")
                 }.fixedSize()
@@ -86,7 +85,7 @@ struct WatermarkPlacing: View {
                 share("Spacing", $watermark.spacing, ExportWatermark.spacings)
             } else {
                 GridRow {
-                    Text("Position").rowLabel(.body)
+                    Text("Position").rowLabel().frame(minHeight: 25)
                     Grid(horizontalSpacing: 3, verticalSpacing: 3) {
                         ForEach(0..<3) { row in
                             GridRow {
@@ -106,7 +105,7 @@ struct WatermarkPlacing: View {
         return Button { watermark.position = index } label: {
             Image(systemName: chosen ? "circle.fill" : "circle").frame(width: 18, height: 18)
         }
-        .tint(chosen ? Color.accentColor : nil)
+        .buttonStyle(StudioButtonStyle(on: chosen))
         .help(names[index]).accessibilityLabel(names[index])
         .accessibilityValue(chosen ? "Selected" : "")
     }
@@ -117,10 +116,10 @@ struct WatermarkPlacing: View {
     private func slider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>, step: Double,
                         shown: @escaping (Double) -> String) -> some View {
         GridRow {
-            Text(title).rowLabel(.body)
+            Text(title).rowLabel().frame(minHeight: 25)
             HStack {
                 AppSlider(value: value, in: range, step: step).accessibilityLabel(Text(title))
-                Text(shown(value.wrappedValue)).monospacedDigit().frame(width: 42, alignment: .trailing)
+                Text(shown(value.wrappedValue)).font(PanelText.row.monospacedDigit()).frame(width: 42, alignment: .trailing)
             }
         }
     }

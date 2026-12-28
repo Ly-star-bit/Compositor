@@ -109,8 +109,8 @@ struct HistogramPanelView: View {
     static func size(for modes: [CameraRawScopeMode]) -> CGSize {
         let around: CGFloat = 100
         switch modes.count {
-        case 0, 1: return CGSize(width: 340, height: (modes.first ?? .histogram).height + around)
-        case 2: return CGSize(width: 360, height: modes.reduce(0) { $0 + min($1.height, 200) + 20 } + around)
+        case 0, 1: return CGSize(width: 340, height: max(110, (modes.first ?? .histogram).height) + around)
+        case 2: return CGSize(width: 360, height: modes.reduce(0) { $0 + min(max(110, $1.height), 200) + 20 } + around)
         default: return CGSize(width: 620, height: 2 * 220 + around)
         }
     }
@@ -171,10 +171,11 @@ struct HistogramPanelView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Menu { scopeChoices } label: {
-                Text(modes.count == 1 ? modes[0].title : String(localized: "Scopes")).font(.system(size: 13, weight: .semibold))
+                ScopeMenuLabel {
+                    Text(modes.count == 1 ? modes[0].title : String(localized: "Scopes")).font(PanelText.heading).foregroundStyle(CompositorAppearance.ink.opacity(0.92))
+                }
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
+            .scopeMenu()
             .help("Choose what the panel shows: one scope or several at once.")
             .accessibilityLabel("Scope options")
             ScopeRegionMenu(region: region != .whole && scopes.has(region) ? region : .whole, isFinding: scopes.findsSkin, has: { scopes.has($0) }) { chosen in
@@ -192,10 +193,12 @@ struct HistogramPanelView: View {
                 Toggle("Show Reference", isOn: Binding(get: { scopes.showsReference }, set: { shows in act { scopes.showsReference = shows } })).disabled(scopes.reference == nil)
                 Button("Remove Reference") { act(scopes.removeReference) }.disabled(scopes.reference == nil)
             } label: {
-                Text(Image(systemName: "photo.on.rectangle")).foregroundStyle(scopes.reference == nil || !scopes.showsReference ? AnyShapeStyle(.primary) : AnyShapeStyle(palette.reference))
+                ScopeMenuLabel {
+                    Image(systemName: "photo.on.rectangle").font(PanelText.row)
+                        .foregroundStyle(scopes.reference == nil || !scopes.showsReference ? CompositorAppearance.ink.opacity(0.72) : palette.reference)
+                }
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
+            .scopeMenu()
             .help("A picture to match this one by: its scopes are drawn under this one’s.")
             .accessibilityLabel("Reference")
         }
@@ -239,10 +242,8 @@ struct HistogramPanelView: View {
     private func graph(_ mode: CameraRawScopeMode, isNamed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             if isNamed { Text(mode.title).font(.caption).foregroundStyle(.secondary) }
-            // The tones of a small copy fall in clumps, which a larger sample does not even out: the line is evened twice
-            // here, so the panel reads the picture's shape rather than each bin's own count.
-            ScopeGraph(mode: mode, scope: scopes.scope, reference: scopes.showsReference ? scopes.referenceScope : nil, showsSkinLine: showsSkinLine, evened: 2)
-                .toneGraphWell(palette)
+            ScopeGraph(mode: mode, scope: scopes.scope, reference: scopes.showsReference ? scopes.referenceScope : nil, showsSkinLine: showsSkinLine)
+                .scopeWell(palette)
                 .overlay { ScopePointer(scopes: scopes, mode: mode) }
                 .overlay(alignment: .topTrailing) {
                     if mode == .vectorscope { ScopeZoomButton(zoom: zoom) { zoom in act { zoomStored = zoom } } }
@@ -362,8 +363,8 @@ private struct ScopePointerReadout: View {
     let scopes: DocumentScopes
     var body: some View {
         if let mark = scopes.mark {
-            Text(verbatim: "R \(mark.red)  G \(mark.green)  B \(mark.blue)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.7).help("Red, green, and blue under the pointer, evened over the pixels next to it in a large picture.")
+            ScopeReadout(red: mark.red, green: mark.green, blue: mark.blue)
+                .help("Red, green, and blue under the pointer, evened over the pixels next to it in a large picture.")
         }
     }
 }

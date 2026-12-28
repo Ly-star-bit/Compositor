@@ -53,11 +53,10 @@ struct PeopleChoice: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             button(chosen: isEveryones, label: "Everyone".localized, help: everyoneHelp) { choose(nil) } content: {
-                Text("Everyone").font(.system(size: 10)).lineLimit(1).fixedSize()
-                    .foregroundStyle(isEveryones ? Color.accentColor : Color.primary)
+                Text("Everyone").font(PanelText.note).lineLimit(1).fixedSize()
+                    .foregroundStyle(CompositorAppearance.ink.opacity(isEveryones ? 0.95 : 0.78))
                     .padding(.horizontal, 8).frame(height: 30)
-                    .background(isEveryones ? Color.accentColor.opacity(0.16) : CompositorAppearance.ink.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .studioChoice(isEveryones)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 30, maximum: 30), spacing: 4)], alignment: .leading, spacing: 4) {
                 ForEach(heads) { head in
@@ -91,7 +90,7 @@ struct PeopleChoice: View {
         }
         .opacity(head.isOut ? 0.35 : 1)
         .frame(width: 30, height: 30)
-        .overlay { Circle().strokeBorder(head.id == chosen ? Color.accentColor : .clear, lineWidth: 2) }
+        .overlay { Circle().strokeBorder(head.id == chosen ? CompositorAppearance.ink.opacity(0.92) : .clear, lineWidth: 1.5) }
         .overlay(alignment: .bottomTrailing) {
             if head.isOut {
                 Image(systemName: "minus.circle.fill").font(.system(size: 11)).symbolRenderingMode(.palette).foregroundStyle(.white, .gray)

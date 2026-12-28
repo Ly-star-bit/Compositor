@@ -473,15 +473,11 @@ final class InlineTextEditor: NSView, NSTextViewDelegate, NSTextStorageDelegate 
         return super.hitTest(point)
     }
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.controlAccentColor.setStroke()
-        let box = NSBezierPath(rect: bounds.insetBy(dx: handleSize / 12, dy: handleSize / 12))
-        box.lineWidth = handleSize / 6
-        box.stroke()
-        for unit in LayerTransform.handles {
-            let rect = CGRect(x: unit.x * bounds.width - handleSize / 2, y: unit.y * bounds.height - handleSize / 2,
-                              width: handleSize, height: handleSize)
-            NSColor.white.setFill(); rect.fill()
-            NSColor.controlAccentColor.setStroke(); NSBezierPath(rect: rect).stroke()
+        if let context = NSGraphicsContext.current?.cgContext {
+            context.strokeFrame(CGPath(rect: bounds.insetBy(dx: handleSize / 12, dy: handleSize / 12), transform: nil), unit: handleSize / 6)
+            for unit in LayerTransform.handles {
+                context.drawFrameHandle(at: CGPoint(x: unit.x * bounds.width, y: unit.y * bounds.height), size: handleSize)
+            }
         }
         // Text that doesn't fit is marked by a plus drawn in the bottom-right handle, as in Photoshop.
         if let container = textView.textContainer, let layout = textView.layoutManager {
@@ -607,9 +603,6 @@ extension CanvasView {
         guard let rect = textBoxRect, let document = session.document else { return }
         let origin = session.viewport.viewPoint(from: rect.origin, documentSize: document.size)
         let scale = session.viewport.pointsPerPixel
-        NSColor.controlAccentColor.setStroke()
-        let path = NSBezierPath(rect: CGRect(origin: origin, size: CGSize(width: rect.width * scale, height: rect.height * scale)))
-        path.lineWidth = 1
-        path.stroke()
+        NSGraphicsContext.current?.cgContext.strokeFrame(CGPath(rect: CGRect(origin: origin, size: CGSize(width: rect.width * scale, height: rect.height * scale)), transform: nil))
     }
 }

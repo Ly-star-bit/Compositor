@@ -98,16 +98,17 @@ extension EditorSession {
 }
 
 /// The Layers panel's title row: "Layers", with a magnifier that turns the title into a search field for layer names
-/// (and itself into a close button), and a funnel that opens the type filter (blue while one is on). Escape on an
+/// (and itself into a close button), and a funnel that opens the type filter (lit while one is on). Escape on an
 /// empty search, or the close button, puts the title back.
 struct LayersHeader: View {
     @Bindable var session: EditorSession
+    var fold: (() -> Void)? = nil
     @State private var searching = false
     /// Whether the funnel's type-filter panel is open.
     @State private var isPresentingFilter = false
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             if searching {
                 LayerSearchField(text: $session.layerSearchText) { searching = false }
                     .padding(.trailing, 6)
@@ -129,17 +130,22 @@ struct LayersHeader: View {
             .buttonStyle(.plain)
             .help("Show only some kinds of layer").accessibilityLabel("Filter the layer list")
             .popover(isPresented: $isPresentingFilter) { typeFilterPopover }
+            if let fold {
+                Button(action: fold) { Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 22, height: 26).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Fold the layers away").accessibilityLabel("Fold the layers away")
+            }
         }
-        // As tall as the search field, so the row keeps its height when the title turns into one.
-        .frame(height: 30)
-        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
+        // Taller than the search field, so the row keeps its height when the title turns into one.
+        .frame(height: 34)
+        .padding(.leading, columnMargin).padding(.trailing, 9)
         .disabled(session.document?.layers.isEmpty != false)
     }
 
     /// A title-row icon with room around it to click: the whole square, not just the glyph.
     private func headerIcon(_ name: String, active: Bool = false) -> some View {
-        Image(systemName: name)
-            .foregroundStyle(active ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+        Image(systemName: name).font(.system(size: 12))
+            .foregroundStyle(active ? AnyShapeStyle(Studio.mark) : AnyShapeStyle(.secondary))
             .frame(width: 26, height: 26)
             .contentShape(Rectangle())
     }
@@ -158,6 +164,7 @@ struct LayersHeader: View {
             Divider()
             typeToggle(.selected)
         }
+        .font(PanelText.row).toggleStyle(.studio)
         .padding()
     }
 
@@ -172,21 +179,19 @@ struct LayersHeader: View {
     }
 }
 
-/// The Layers panel's search field, styled as the font list's: a magnifier and plain text in a box with a thin accent
-/// border. It takes the keyboard when it appears; `end` runs once it's left empty, by Escape or a click elsewhere.
+/// The Layers panel's search field: a magnifier and plain text in a box with a thin light border. It takes the keyboard when it appears; `end` runs once it's left empty, by Escape or a click elsewhere.
 private struct LayerSearchField: View {
     @Binding var text: String
     var end: () -> Void
 
     var body: some View {
-        // The font list's measurements: 30 points tall, a 13-point magnifier in a 16-point square, 13-point text.
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(.secondary)
                 .frame(width: 16, height: 16)
             PlainSearchText(text: $text, end: end)
         }
-        .padding(.leading, 8).padding(.trailing, 6)
-        .frame(height: 30)
+        .padding(.leading, 6).padding(.trailing, 6)
+        .frame(height: 24)
         .fieldBox(focused: true)
     }
 }
@@ -202,7 +207,7 @@ private struct PlainSearchText: NSViewRepresentable {
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: NSFont.systemFontSize)
+        field.font = .systemFont(ofSize: 12)
         field.placeholderString = String(localized: "Search Layers")
         field.cell?.usesSingleLineMode = true
         field.cell?.isScrollable = true

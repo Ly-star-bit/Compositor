@@ -1,30 +1,27 @@
 import SwiftUI
 
-/// How the tool rail lays out its tools: one column as it always has, or two for a rail about half as tall when one
-/// doesn't fit.
+/// How the tool rail lays out its tools: always in two columns, so a tool is in the same place whatever the window's height,
+/// with a thin line between what selects, what retouches, what draws and what looks.
 enum ToolRailLayout {
-    static let buttonSize: CGFloat = 36
-    static let columnSpacing: CGFloat = 8
-    static let rowSpacing: CGFloat = 10
-    static let topPadding: CGFloat = 16
+    static let buttonSize = CGSize(width: 36, height: 34)
+    static let spacing: CGFloat = 4
+    static let columns = 2
+    static let width: CGFloat = 90
+    /// Left clear above and below a line between groups, besides the rows' own spacing.
+    static let lineMargin: CGFloat = 5
+    static let topPadding: CGFloat = 2
     static let bottomPadding: CGFloat = 12
+    /// Above the color swatches.
+    static let swatchGap: CGFloat = 12
+    /// The first tool of each group after the first.
+    private static let groupStarts: [ToolRailItem] = [.tool(.crop), .tool(.gradient), .tool(.hand)]
 
-    /// 56 pt in one column; 92 in two (two buttons, the gap between them and 6 pt margins each side).
-    static func width(columns: Int) -> CGFloat {
-        columns >= 2 ? buttonSize * 2 + columnSpacing + 12 : 56
+    /// The tools in rows of two, in the rail's order read left to right.
+    static func rows<Item>(_ tools: [Item]) -> [[Item]] {
+        stride(from: 0, to: tools.count, by: columns).map { Array(tools[$0..<min($0 + columns, tools.count)]) }
     }
 
-    /// How tall the rail's contents are: a row of buttons and a gap for each row of tools, then the color swatches.
-    static func height(tools: Int, columns: Int) -> CGFloat {
-        let rows = CGFloat(rows(Array(repeating: 0, count: tools), columns: columns).count)
-        return topPadding + rows * (buttonSize + rowSpacing) + ColorPaletteControls.height + bottomPadding
-    }
-
-    /// The tools in rows of `columns`, in the rail's order read left to right.
-    static func rows<Item>(_ tools: [Item], columns: Int) -> [[Item]] {
-        let count = min(2, max(1, columns))
-        return stride(from: 0, to: tools.count, by: count).map { Array(tools[$0..<min($0 + count, tools.count)]) }
-    }
+    static func startsGroup(_ row: [ToolRailItem]) -> Bool { row.first.map(groupStarts.contains) ?? false }
 }
 
 /// What the rail shows: the tools, and Liquify beside Smear, the tool it's a mode of, with a button of its own. Liquify's
@@ -37,45 +34,31 @@ enum ToolRailItem: Hashable {
         .flatMap { $0 == .blur ? [ToolRailItem.tool($0), .liquify] : [.tool($0)] }
 }
 
-/// The tools down the left of the window, with the color swatches under them: in one column while it fits the
-/// window's height, otherwise in two, which scroll if the window is shorter still.
+/// The tools down the left of the window, with the color swatches under them. They scroll when the window is too short
+/// for every tool, rather than pushing the bars above and below away.
 struct ToolRail: View {
     @Bindable var session: EditorSession
-    /// Whether one column fits. Worked out from the rail's height, not by `ViewThatFits`, which built both columns anew
-    /// to measure them each time anything in the window changed: every step of a drag on the canvas.
-    @State private var fitsOneColumn = true
 
     var body: some View {
-        Group {
-            if fitsOneColumn {
-                ToolRailStack(session: session, columns: 1)
-            } else {
-                // Scrolls when the window is too short for every tool, rather than pushing the bars above and below away.
-                IndicatorlessScrollView { ToolRailStack(session: session, columns: 2) }
-                    .frame(width: ToolRailLayout.width(columns: 2))
-            }
-        }
-        // No taller than it's offered, so a column that doesn't fit can't make room for itself.
-        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
-        .onGeometryChange(for: Bool.self) {
-            $0.size.height >= ToolRailLayout.height(tools: ToolRailItem.all.count, columns: 1)
-        } action: { fitsOneColumn = $0 }
+        IndicatorlessScrollView { ToolRailStack(session: session) }
+            .frame(width: ToolRailLayout.width)
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
     }
 }
 
 /// The rail's contents: the tools in rows, and the color swatches.
 struct ToolRailStack: View {
     @Bindable var session: EditorSession
-    let columns: Int
 
     private var liquifying: Bool { session.tool == .blur && session.blurMode == .liquify }
 
     var body: some View {
-        let width = ToolRailLayout.width(columns: columns)
-        let inner = columns >= 2 ? ToolRailLayout.buttonSize * 2 + ToolRailLayout.columnSpacing : ToolRailLayout.buttonSize
-        VStack(spacing: ToolRailLayout.rowSpacing) {
-            ForEach(Array(ToolRailLayout.rows(ToolRailItem.all, columns: columns).enumerated()), id: \.offset) { _, row in
-                HStack(spacing: ToolRailLayout.columnSpacing) {
+        VStack(spacing: ToolRailLayout.spacing) {
+            ForEach(Array(ToolRailLayout.rows(ToolRailItem.all).enumerated()), id: \.offset) { _, row in
+                if ToolRailLayout.startsGroup(row) {
+                    Studio.line.frame(width: 56, height: 1).padding(.vertical, ToolRailLayout.lineMargin)
+                }
+                HStack(spacing: ToolRailLayout.spacing) {
                     ForEach(row, id: \.self) { item in
                         switch item {
                         case .tool(let tool): toolButton(tool)
@@ -84,12 +67,12 @@ struct ToolRailStack: View {
                     }
                 }
                 // A lone last tool stays in the left column.
-                .frame(width: inner, alignment: .leading)
+                .frame(width: ToolRailLayout.buttonSize.width * 2 + ToolRailLayout.spacing, alignment: .leading)
             }
-            ColorPaletteControls(session: session)
+            ColorPaletteControls(session: session).padding(.top, ToolRailLayout.swatchGap)
         }
         .padding(.top, ToolRailLayout.topPadding).padding(.bottom, ToolRailLayout.bottomPadding)
-        .frame(width: width)
+        .frame(width: ToolRailLayout.width)
     }
 
     /// Smear's button is Blur or Smudge, Liquify having its own.
@@ -97,14 +80,9 @@ struct ToolRailStack: View {
 
     private var liquifyButton: some View {
         Button { session.selectLiquify(session.brushSettings.liquify) } label: {
-            Image(systemName: "hand.draw").font(.system(size: 17))
-                .frame(width: ToolRailLayout.buttonSize, height: ToolRailLayout.buttonSize)
-                .background(liquifying ? CompositorAppearance.ink.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(liquifying ? CompositorAppearance.ink.opacity(0.14) : .clear) }
-                .contentShape(Rectangle())
+            Image(systemName: "hand.draw").font(.system(size: 16.5)).railButton(selected: liquifying)
         }
         .buttonStyle(.plain).help("Liquify".localized).accessibilityLabel("Liquify".localized)
-        .foregroundStyle(.primary)
         .accessibilityAddTraits(liquifying ? .isSelected : [])
     }
 
@@ -121,24 +99,26 @@ struct ToolRailStack: View {
                 // The Marquee's icon follows its shape: a dashed circle in Ellipse mode.
                 else {
                     Image(systemName: tool == .marquee && session.marqueeKind == .ellipse ? "circle.dashed" : session.symbol(for: tool))
-                        .font(.system(size: 17))
+                        .font(.system(size: 16.5))
                         // Type's letters stay letters: in Chinese the symbol is drawn as the word 格式, as wide as two buttons.
                         .environment(\.locale, Locale(identifier: "en"))
                         // The hand turned so its thumb is on the left, as a left hand grabbing the canvas.
                         .scaleEffect(x: tool == .hand ? -1 : 1, y: 1)
                 }
             }
-            .frame(width: ToolRailLayout.buttonSize, height: ToolRailLayout.buttonSize)
-            .background(isSelected(tool) ? CompositorAppearance.ink.opacity(0.12) : .clear,
-                        in: RoundedRectangle(cornerRadius: 7))
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(isSelected(tool) ? CompositorAppearance.ink.opacity(0.14) : .clear)
-            }
-            .contentShape(Rectangle())
+            .railButton(selected: isSelected(tool))
         }
         .buttonStyle(.plain).help(tool.label).accessibilityLabel(tool.label)
-        .foregroundStyle(.primary)
         .accessibilityAddTraits(isSelected(tool) ? .isSelected : [])
+    }
+}
+
+private extension View {
+    /// A tool's icon in its square, on a raised plate while it's the tool in use.
+    func railButton(selected: Bool) -> some View {
+        frame(width: ToolRailLayout.buttonSize.width, height: ToolRailLayout.buttonSize.height)
+            .foregroundStyle(CompositorAppearance.ink.opacity(selected ? 1 : 0.78))
+            .background { if selected { StudioChosen(radius: 7) } }
+            .contentShape(Rectangle())
     }
 }

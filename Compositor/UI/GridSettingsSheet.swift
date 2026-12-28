@@ -51,34 +51,30 @@ struct GridSettingsSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("Color").rowLabel(.body).frame(width: 110, alignment: .leading)
-                Picker("Color", selection: $appearance.preset) {
+        PanelRows {
+            PanelRow("Color") {
+                StudioPopUp("Color", selection: $appearance.preset, shows: appearance.preset.rawValue.localized) {
                     ForEach(GridAppearance.Preset.allCases) { Text($0.rawValue.localized).tag($0) }
-                }.labelsHidden()
+                }
                 DialogColorSwatch(title: Self.colorPickerTitle, color: swatchColor, session: session)
                     .help("Choose a custom grid color")
             }
-            HStack {
-                Text("Style").rowLabel(.body).frame(width: 110, alignment: .leading)
-                Picker("Style", selection: $appearance.style) {
+            PanelRow("Style") {
+                StudioPopUp("Style", selection: $appearance.style, shows: appearance.style.rawValue.localized) {
                     ForEach(GridAppearance.Style.allCases) { Text($0.rawValue.localized).tag($0) }
-                }.labelsHidden()
+                }
             }
-            HStack {
-                Text("Opacity").rowLabel(.body).frame(width: 110, alignment: .leading)
+            HStack(spacing: 10) {
+                Text("Opacity").panelRowName()
                     .scrubbable(sensitivity: 0.5, value: $appearance.opacity, range: GridAppearance.opacityRange)
                 AppSlider(value: Binding(get: { Double(appearance.opacity) }, set: { appearance.opacity = Int($0.rounded()) }),
                        in: Double(GridAppearance.opacityRange.lowerBound)...Double(GridAppearance.opacityRange.upperBound))
                 TextField("Opacity", value: Binding(get: { appearance.opacity }, set: setOpacity), format: .number)
-                    .frame(width: CompositorFieldStyle.sliderWidth).multilineTextAlignment(.trailing)
+                    .sliderField("%")
                     .arrowSteps(value: { Double(appearance.opacity) }, change: { setOpacity(Int($0.rounded())) })
-                    .unitSuffix("%")
             }
-            Divider()
-            HStack {
-                Text("Gridline every").rowLabel(.body).frame(width: 110, alignment: .leading)
+            HStack(spacing: 10) {
+                Text("Gridline every").panelRowName()
                     .scrubbable(sensitivity: 1, value: $spacing, range: LayoutGrid.spacingRange)
                 TextField("Gridline every", value: $spacing, format: .number)
                     .arrowSteps(value: { Double(spacing) }, change: {
@@ -86,8 +82,9 @@ struct GridSettingsSheet: View {
                     })
                     .unitSuffix("px")
             }
-            HStack {
-                Text("Subdivisions").rowLabel(.body).frame(width: 110, alignment: .leading)
+            .rowGap()
+            HStack(spacing: 10) {
+                Text("Subdivisions").panelRowName()
                     .scrubbable(sensitivity: 0.2, value: $subdivisions, range: LayoutGrid.subdivisionRange)
                 TextField("Subdivisions", value: $subdivisions, format: .number).multilineTextAlignment(.trailing)
                     .arrowSteps(value: { Double(subdivisions) }, change: {
@@ -97,7 +94,7 @@ struct GridSettingsSheet: View {
             }
             Text(valid ? "A subdivision every \(Double(grid.step).formatted(.number.precision(.fractionLength(0...2)))) pixels."
                        : "Use gridlines every \(LayoutGrid.spacingRange.lowerBound)–\(LayoutGrid.spacingRange.upperBound.formatted()) pixels and \(LayoutGrid.subdivisionRange.lowerBound)–\(LayoutGrid.subdivisionRange.upperBound) subdivisions, no more than the pixels between gridlines.")
-                .font(PanelText.note).foregroundStyle(valid ? CompositorAppearance.secondaryText : .orange)
+                .font(PanelText.note).foregroundStyle(valid ? CompositorAppearance.secondaryText : CompositorAppearance.warning)
                 .fixedSize(horizontal: false, vertical: true)
             PanelFooter {
                 Button("Restore Defaults") {
@@ -117,9 +114,10 @@ struct GridSettingsSheet: View {
                     finish((grid, appearance))
                 } label: { Text("OK").footerTitle() }
                 .configuredNativeShortcut(.return)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.studioPrimary)
                 .disabled(!valid)
             }
+            .rowGap()
         }
         .textFieldStyle(.compositor).padding(24).frame(width: 360)
         .onChange(of: appearance) { preview(grid, appearance) }

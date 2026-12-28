@@ -82,7 +82,7 @@ struct RawDevelopSheet: View {
                     Button("Camera Raw…") { session.finishRawDevelop(settings, openingCameraRaw: true, forTheRest: forTheRest) }
                         .help("Import, then open the Camera Raw Filter")
                     Button { session.finishRawDevelop(settings, forTheRest: forTheRest) } label: { Text("Import").footerTitle() }
-                        .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction).buttonStyle(.studioPrimary)
                 }
                 .roundedControls()
             }
@@ -90,7 +90,7 @@ struct RawDevelopSheet: View {
         }
         .padding(24).fixedSize()
         .panelSurface()
-        .toggleStyle(.checkbox)
+        .toggleStyle(.studio)
         .interactiveDismissDisabled(session.rawImporting)
         .task(id: revision) { await refreshPreview() }
         .onChange(of: settings) { _, _ in revision += 1 }

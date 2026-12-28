@@ -49,12 +49,12 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         case .bloomGlow: return "sun.max"
         case .rgbSplit: return "rainbow"
         case .vignette: return "circle.dashed.inset.filled"
-        case .lensEffects: return "camera.aperture"
+        case .lensEffects: return "circle.hexagongrid"
         case .tonalContrast: return "circle.lefthalf.striped.horizontal"
         case .sharpen: return "triangle.lefthalf.filled"
         case .reduceNoise: return "circle.dotted.and.circle"
         case .colorLookup: return "camera.filters"
-        case .cameraRaw: return "camera.badge.ellipsis"
+        case .cameraRaw: return "camera.aperture"
         case .liquify: return "person.and.background.dotted"
         }
     }
@@ -364,7 +364,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
 
 extension EditorSession {
     func addAdjustment(_ kind: AdjustmentKind, opensEditor: Bool = true) {
-        guard canEditLayers, let document, document.layers.count < 10_000 else { return }
+        guard canEditLayers, effectsEditing == nil, let document, document.layers.count < 10_000 else { return }
         var layer = ImageLayer(name: kind.title, blankSize: document.size)
         var adjustment = LayerAdjustment(kind: kind)
         // A new Gradient Map runs from the foreground to the background color, as in Photoshop;

@@ -86,7 +86,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Skin Tone (Auto page) makes the face's and the body's skin fairer or more tanned, warmer or cooler; Aegyo-sal (Makeup page) adds the fullness under the eyes
 - Background Blur (Filter menu, and the panel's Tools page) keeps the person sharp and blurs what's behind them, more the farther it lies when the depth model is on hand, as a layer with a mask to paint
 - Remove Stray Hairs (Filter menu) clears flyaway strands round the head onto a new layer with a mask to paint; it works best on plain and blurred backgrounds, and does less on busy ones
-- Hold to Compare (the panel's button, or the \ key held over the canvas) shows the photo without its adjustment and retouch layers (Curves, Camera Raw, Color Lookup and the rest; text, shapes and other pictures stay) for as long as it is held, changing nothing in the project
+- Hold to Compare (the button under the photo, or the \ key held over the canvas) shows the photo without its adjustment and retouch layers (Curves, Camera Raw, Color Lookup and the rest; text, shapes and other pictures stay) for as long as it is held, changing nothing in the project
 - Layers are named as the compositor-retouch skill names its own, by the emoji they begin with, so each recognizes what the other made
 
 ### AI
@@ -114,7 +114,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Live previews, limited to the selection when there is one
 - Undo and redo inside a filter's or Hue/Saturation's panel, for its settings, apart from the document's history
 - Last Filter (⌃⌘F) runs the last filter again with the same settings
-- A filter opens with the settings last used, in whichever tab that was; Camera Raw opens at its defaults, since what it applied before is in the pixels, or with the grade you just undid. Last Applied in its panel puts back what was last applied in this document, and Previous Settings what was last applied to another photo, without the crop, geometry and Skin Tone
+- A filter opens with the settings last used, in whichever tab that was; Camera Raw opens at its defaults, since what it applied before is in the pixels, or with the grade you just undid. Last Applied, under Reuse Settings in its panel, puts back what was last applied in this document, and Previous Settings what was last applied to another photo, without the crop, geometry and Skin Tone
 
 ### Film simulation
 - Film Simulation (Filter menu) opens its own window, on the active layer or on a camera RAW file, and works the picture out as a photograph on film: developed to a negative on a chosen stock, then printed on a chosen paper, from each material's measured curves and dyes rather than a color table. The preview follows the settings, and holding a button shows the original

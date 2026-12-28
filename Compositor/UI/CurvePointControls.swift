@@ -121,7 +121,7 @@ extension View {
     /// ten with Shift, Delete removes it, and + adds one. The rim lights up while it listens.
     func curveKeys(_ focus: FocusState<Bool>.Binding, isActive: Bool = true, change: @escaping (CurveChange) -> Void) -> some View {
         let shape = RoundedRectangle(cornerRadius: ToneGraph.cornerRadius, style: .continuous)
-        return overlay { if focus.wrappedValue, isActive { shape.strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1) } }
+        return overlay { if focus.wrappedValue, isActive { shape.strokeBorder(Studio.mark.opacity(0.7), lineWidth: 1) } }
             .focusable(isActive)
             .focused(focus)
             .focusEffectDisabled()

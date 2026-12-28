@@ -91,7 +91,7 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
                 window.close()
                 return nil
             }
-            guard self.session.canvasOnly, self.session.escapeHasNothingToCancel, NSApp.keyWindow === self.projects.window,
+            guard self.session.canvasOnly, self.session.escapeHasNothingToCancel, StudioColumn.shared.edit == nil, NSApp.keyWindow === self.projects.window,
                   !(NSApp.keyWindow?.firstResponder is NSText) else { return event }
             self.toggleCanvasOnly()
             return nil

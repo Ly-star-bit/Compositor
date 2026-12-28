@@ -134,7 +134,7 @@ struct ExportAsSheet: View {
             sheet
         }
         .fixedSize(horizontal: false, vertical: true)
-        .textFieldStyle(.compositor).roundedControls().panelSurface()
+        .font(PanelText.row).textFieldStyle(.compositor).roundedControls().panelSurface()
         // Changing a setting is meant to be exported; putting a preset's in is only looking at it.
         .onChange(of: export) { _, new in
             if !choices.presets.contains(where: { $0.id == selectedPreset && $0.settings == new }) { includesSettings = true }
@@ -168,19 +168,19 @@ struct ExportAsSheet: View {
             }
             .padding(.bottom, -8)
             ZStack {
-                Color(white: 0.12)
+                CompositorAppearance.gray(dark: 0.12, light: Studio.tableWhite.light)
                 if let result {
                     JPEGPreview(image: result.settings.format == .gif ? gifPreviewImage ?? result.preview : result.preview,
                                 pixelWidth: result.pixels.width, pixelHeight: result.pixels.height, zoom: $zoom)
                 }
                 if !isReady && error == nil {
-                    ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
                 }
             }.frame(width: JPEGPreview.frame.width, height: JPEGPreview.frame.height).clipped()
                 .help("Enabled masks apply here, as on the canvas. Drag or scroll to move around; double-click switches between Fit and 100%.")
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 12) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
                 GridRow {
-                    Text("Format").rowLabel(.body)
+                    Text("Format").rowLabel().frame(minHeight: 25)
                     // The everyday formats side by side, JPEG first; the rest (PDF, and EXR with an HDR layer) in a menu beside them,
                     // which takes the chosen one's name.
                     HStack(spacing: 12) {
@@ -194,7 +194,7 @@ struct ExportAsSheet: View {
                 // A Photoshop file keeps every layer as it is, at the document's size.
                 if format != .psd {
                 GridRow {
-                    Text("Size").rowLabel(.body)
+                    Text("Size").rowLabel().frame(minHeight: 25)
                     HStack(spacing: 6) {
                         sizeMenu
                         if export.size.rule != .full {
@@ -207,7 +207,7 @@ struct ExportAsSheet: View {
                         Text("\(String(width)) × \(String(height)) px").foregroundStyle(.secondary).monospacedDigit().padding(.leading, 6)
                             .help("The size of the file, keeping the picture’s proportions")
                         if export.size.rule != .full {
-                            Toggle("Allow enlarging", isOn: $export.size.enlarges).toggleStyle(.checkbox).padding(.leading, 6)
+                            Toggle("Allow enlarging", isOn: $export.size.enlarges).toggleStyle(.studio).padding(.leading, 6)
                                 .help("Off, a picture smaller than this goes out at its own size")
                         }
                     }
@@ -215,21 +215,21 @@ struct ExportAsSheet: View {
                 }
                 if format == .psd, hasPhotoshopAdjustments {
                     GridRow {
-                        Text("Layers").rowLabel(.body)
-                        Toggle("Keep adjustment layers", isOn: $export.keepsAdjustments).toggleStyle(.checkbox)
+                        Text("Layers").rowLabel().frame(minHeight: 25)
+                        Toggle("Keep adjustment layers", isOn: $export.keepsAdjustments).toggleStyle(.studio)
                             .help("Adjustments Photoshop also has are written as its own adjustment layers, still editable there. Off, only the flattened picture in the file shows them.")
                     }
                 }
                 if format == .psd, let notes = snapshot.flatMap({ PSDWriter.summary(PSDWriter.notes(for: $0, keepsAdjustments: export.keepsAdjustments)) }) {
                     GridRow {
-                        Text("Changes").rowLabel(.body)
+                        Text("Changes").rowLabel().frame(minHeight: 25)
                         Text(notes).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: 420, alignment: .leading)
                     }
                 }
                 if format.hasQuality {
                     GridRow {
-                        Text("Quality").rowLabel(.body)
+                        Text("Quality").rowLabel().frame(minHeight: 25)
                         HStack {
                             // Under a limit it's what was found, shown and not chosen.
                             AppSlider(value: export.isLimited ? .constant(foundQuality ?? export.quality) : $export.quality, in: 0...1, step: 0.01)
@@ -246,7 +246,7 @@ struct ExportAsSheet: View {
                         GridRow {
                             Color.clear.frame(width: 0, height: 0)
                             HStack(spacing: 10) {
-                                Toggle("Make the picture smaller if needed", isOn: $export.limit.shrinks).toggleStyle(.checkbox).fixedSize()
+                                Toggle("Make the picture smaller if needed", isOn: $export.limit.shrinks).toggleStyle(.studio).fixedSize()
                                     .help("Rather than take the quality below \(ExportFileLimit.lowestKept)%, the picture is made with fewer pixels until the file fits")
                                 limitNote
                             }
@@ -255,17 +255,17 @@ struct ExportAsSheet: View {
                 }
                 if format.takesSixteenBits, deepRaster != nil {
                     GridRow {
-                        Text("Depth").rowLabel(.body)
+                        Text("Depth").rowLabel().frame(minHeight: 25)
                         // CMYK is written at 8 bits a channel.
                         Toggle("16 bits per channel", isOn: Binding(get: { export.writesSixteenBits }, set: { export.sixteenBit = $0 }))
                             .disabled(takesCMYK && cmyk)
-                            .toggleStyle(.checkbox)
+                            .toggleStyle(.studio)
                             .help("Keep the 16-bit layers' full precision, in a file about twice the size")
                     }
                 }
                 if takesCMYK {
                     GridRow {
-                        Text("Color").rowLabel(.body)
+                        Text("Color").rowLabel().frame(minHeight: 25)
                         HStack(spacing: 10) {
                             colorMenu
                             // CMYK goes through View › CMYK › Profile's profile, named under the settings; a printer's own
@@ -280,20 +280,20 @@ struct ExportAsSheet: View {
                 if format == .channelPack {
                     ForEach(Array(ChannelPack.Channel.allCases.enumerated()), id: \.offset) { index, channel in
                         GridRow {
-                            Text(channel.rawValue.localized).rowLabel(.body)
+                            Text(channel.rawValue.localized).rowLabel().frame(minHeight: 25)
                             channelPicker(index, channel: channel)
                         }
                     }
                 }
                 if format == .pdf {
                     GridRow {
-                        Text("Page").rowLabel(.body)
+                        Text("Page").rowLabel().frame(minHeight: 25)
                         Text(pageSize).foregroundStyle(.secondary)
                     }
                 }
                 if format == .gif {
                     GridRow {
-                        Text("Loop").rowLabel(.body)
+                        Text("Loop").rowLabel().frame(minHeight: 25)
                         CompositorSegmentedPicker("Loop", selection: $export.gif.loopsForever,
                                                  options: [true, false]) {
                             $0 ? Text("Forever") : Text("Once")
@@ -301,13 +301,13 @@ struct ExportAsSheet: View {
                             .disabled(!gifHasAnimation)
                     }
                     GridRow {
-                        Text("Transparency").rowLabel(.body)
+                        Text("Transparency").rowLabel().frame(minHeight: 25)
                         Toggle("Keep transparent areas", isOn: $export.gif.keepsTransparency)
-                            .toggleStyle(.checkbox)
+                            .toggleStyle(.studio)
                             .help("GIF keeps fully transparent or opaque pixels; soft edges use a 50% threshold.")
                     }
                     GridRow {
-                        Text("Frames").rowLabel(.body)
+                        Text("Frames").rowLabel().frame(minHeight: 25)
                         Text(gifSummary).foregroundStyle(.secondary)
                     }
                 }
@@ -316,7 +316,7 @@ struct ExportAsSheet: View {
                     WatermarkRows(watermark: $export.watermark, session: session) { error = $0 }
                 }
                 GridRow {
-                    Text("Suffix").rowLabel(.body)
+                    Text("Suffix").rowLabel().frame(minHeight: 25)
                     HStack(spacing: 8) {
                         TextField("None", text: $export.suffix).frame(width: 110)
                             .help("Added to the file’s name, so several sizes of one picture can sit in one folder")
@@ -326,13 +326,13 @@ struct ExportAsSheet: View {
                 }
                 if format.holdsPhotoMetadata, let photo = raster.photo, !photo.isEmpty {
                     GridRow {
-                        Text("Camera Data").rowLabel(.body)
+                        Text("Camera Data").rowLabel().frame(minHeight: 25)
                         HStack(spacing: 12) {
                             Text(photo.summary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                 .frame(maxWidth: photo.hasLocation ? 320 : 440, alignment: .leading)
                                 .help("The camera, lens, exposure, date, author, copyright, caption and keywords go in the file")
                             if photo.hasLocation {
-                                Toggle("Include location", isOn: $export.includesLocation).toggleStyle(.checkbox)
+                                Toggle("Include location", isOn: $export.includesLocation).toggleStyle(.studio)
                                     .help("Also put in the file where the photo was taken (GPS)")
                             }
                         }
@@ -341,7 +341,7 @@ struct ExportAsSheet: View {
                 // JPEG has no transparency, and a PDF's page shows through it, so both fill it with a color.
                 if format == .jpeg || format == .pdf || (format == .tiff && cmyk) || (format == .gif && !export.gif.keepsTransparency) {
                     GridRow {
-                        Text("Background").rowLabel(.body)
+                        Text("Background").rowLabel().frame(minHeight: 25)
                         DialogColorSwatch(title: "Export Background", color: format == .gif ? gifMatte : matte, session: session)
                             .help("Color that fills transparent areas")
                             // Level with its label: a swatch has no text to line up by.
@@ -360,7 +360,7 @@ struct ExportAsSheet: View {
                 }
                 Button { DialogColorSwatch.closePicker(session); finish(nil) } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
                 Button { exportTicked() } label: { Text(exportTitle).footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
                     .disabled(outputs.isEmpty || (!isReady && outputs.contains { $0.makesSameFile(as: export) }))
             }
             if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).frame(maxWidth: JPEGPreview.frame.width, alignment: .leading) }
@@ -470,11 +470,11 @@ struct ExportAsSheet: View {
     /// RGB or CMYK: one small menu, as few need CMYK. The profile CMYK goes through is View › CMYK › Profile's, named in
     /// the line under the settings.
     private var colorMenu: some View {
-        Menu(cmyk ? "CMYK" : "RGB") {
+        Menu {
             Toggle("RGB", isOn: Binding(get: { !cmyk }, set: { if $0 { export.cmyk = false } }))
             Toggle("CMYK", isOn: Binding(get: { cmyk }, set: { if $0 { export.cmyk = true } }))
-        }
-        .menuStyle(.button).buttonStyle(.bordered).fixedSize()
+        } label: { StudioPopUpLabel(cmyk ? "CMYK" : "RGB") }
+        .menuStyle(.button).buttonStyle(.studio).fixedSize()
         .help("CMYK writes a printer's inks through the profile in View › CMYK › Profile")
     }
 
@@ -487,7 +487,7 @@ struct ExportAsSheet: View {
         catch { self.error = error.localizedDescription }
     }
 
-    /// Animation formats, HEIC, TIFF, PDF, and EXR with an HDR layer: a menu beside PNG and JPEG, blue with the chosen one's name while it's chosen,
+    /// Animation formats, HEIC, TIFF, PDF, and EXR with an HDR layer: a menu beside PNG and JPEG, lit and with the chosen one's name while it's chosen,
     /// as the selected segment beside it would be.
     @ViewBuilder private var moreFormats: some View {
         let others = formats.filter { $0 != .png && $0 != .jpeg }
@@ -498,19 +498,24 @@ struct ExportAsSheet: View {
             }
             .pickerStyle(.inline).labelsHidden()
         } label: {
-            Text(chosen ? format.title : String(localized: "More"))
+            StudioPopUpLabel(chosen ? format.title : String(localized: "More"))
         }
         .menuStyle(.button).fixedSize()
         .help(others.contains(.exr)
               ? "Other formats: WebP for the web, HEIC, TIFF, PDF and GIF, EXR to keep light brighter than white, Channel Pack for game textures, and PSD to keep the layers for Photoshop"
               : "Other formats: WebP for the web, HEIC, TIFF, PDF and GIF, Channel Pack for game textures, and PSD to keep the layers for Photoshop")
-        if chosen { menu.buttonStyle(.borderedProminent) } else { menu.buttonStyle(.bordered) }
+        menu.buttonStyle(StudioButtonStyle(on: chosen))
     }
 
     /// A channel's source: one of the document's layers or groups, top first, or solid black or white.
     private func channelPicker(_ index: Int, channel: ChannelPack.Channel) -> some View {
         let layers = snapshot?.manifest.layers ?? []
-        return Picker(channel.rawValue.localized, selection: $channels[index]) {
+        let shown = switch channels[index] {
+        case .black: String(localized: "Black")
+        case .white: String(localized: "White")
+        case .layer(let id): layers.first { $0.id == id }?.name ?? ""
+        }
+        return StudioPopUp("\(channel.rawValue.localized)", selection: $channels[index], shows: shown) {
             Text("Black").tag(ChannelPack.Source.black)
             Text("White").tag(ChannelPack.Source.white)
             Divider()
@@ -518,7 +523,7 @@ struct ExportAsSheet: View {
                 Text(layer.name).tag(ChannelPack.Source.layer(layer.id))
             }
         }
-        .labelsHidden().frame(width: 260)
+        .frame(maxWidth: 260, alignment: .leading)
         .help(Self.channelHelp(channel))
     }
 
@@ -537,19 +542,19 @@ struct ExportAsSheet: View {
     /// "Limit file size 500 KB", beside the quality it takes the place of.
     private var limitControls: some View {
         HStack(spacing: 6) {
-            Toggle("Limit file size", isOn: $export.limit.isOn).toggleStyle(.checkbox).fixedSize()
+            Toggle("Limit file size", isOn: $export.limit.isOn).toggleStyle(.studio).fixedSize()
                 .help("Finds the highest quality that keeps the file under this size")
             if export.limit.isOn {
                 TextField("", value: limitValue, format: SizeFormat(decimals: 2))
                     .frame(width: 52).multilineTextAlignment(.trailing)
                     .arrowSteps(value: { export.limit.value }, change: { limitValue.wrappedValue = $0 })
                     .accessibilityLabel("Largest file size")
-                Menu(export.limit.unit.rawValue) {
+                Menu {
                     ForEach(ExportFileLimit.Unit.allCases, id: \.self) { unit in
                         Toggle(unit.rawValue, isOn: Binding(get: { export.limit.unit == unit }, set: { if $0 { export.limit.unit = unit } }))
                     }
-                }
-                .menuStyle(.button).buttonStyle(.bordered).fixedSize()
+                } label: { StudioPopUpLabel(export.limit.unit.rawValue) }
+                .menuStyle(.button).buttonStyle(.studio).fixedSize()
             }
         }
     }
@@ -560,7 +565,7 @@ struct ExportAsSheet: View {
     @ViewBuilder private var limitNote: some View {
         if isReady, let made = result?.limited {
             if made.isOverLimit {
-                Text("Too large even at the lowest quality").foregroundStyle(.orange).lineLimit(1)
+                Text("Too large even at the lowest quality").foregroundStyle(CompositorAppearance.warning).lineLimit(1)
             } else if made.width != width || made.height != height {
                 Text("Now \(String(made.width)) × \(String(made.height)) px").foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
             }
@@ -571,7 +576,7 @@ struct ExportAsSheet: View {
 
     /// The size's rule, with the everyday percentages a click away.
     private var sizeMenu: some View {
-        Menu(export.size.rule.title) {
+        Menu {
             ruleToggle(.full)
             Divider()
             ForEach([25, 50, 75, 200], id: \.self) { percent in
@@ -580,8 +585,8 @@ struct ExportAsSheet: View {
             ruleToggle(.percent)
             Divider()
             ForEach([ExportSize.Rule.longEdge, .shortEdge, .width, .height], id: \.self) { ruleToggle($0) }
-        }
-        .menuStyle(.button).buttonStyle(.bordered).fixedSize()
+        } label: { StudioPopUpLabel(export.size.rule.title) }
+        .menuStyle(.button).buttonStyle(.studio).fixedSize()
         .help("How the file’s size is set. The document stays as it is.")
     }
     private func ruleToggle(_ rule: ExportSize.Rule) -> some View {

@@ -7,7 +7,7 @@ struct CameraRawGeometryControls: View {
     private var geometry: CameraRawGeometrySettings { session.filterEdit?.panelGeometry ?? CameraRawGeometrySettings() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             RawChoiceRow(title: "Upright") {
                 CompositorSegmentedPicker("Upright", selection: uprightBinding,
                                          options: CameraRawUprightMode.allCases) {
@@ -16,7 +16,7 @@ struct CameraRawGeometryControls: View {
             }
             .help("Off leaves the picture as it is. Guided straightens from lines you draw on the picture.")
             if geometry.upright == .guided {
-                HStack(spacing: 8) {
+                let buttons = HStack(spacing: 8) {
                     Button {
                         session.filterEdit?.drawingCameraRawGeometryGuide.toggle()
                         session.brushRevision += 1
@@ -24,7 +24,7 @@ struct CameraRawGeometryControls: View {
                         Label("Draw Guides", systemImage: "line.diagonal")
                     }
                     .help("Draw two or more lines on the preview that should be level or vertical.")
-                    .tint(session.filterEdit?.drawingCameraRawGeometryGuide == true ? Color.accentColor : nil)
+                    .buttonStyle(StudioButtonStyle(on: session.filterEdit?.drawingCameraRawGeometryGuide == true))
                     if !geometry.guides.isEmpty {
                         Button("Clear Guides") {
                             update { $0.cameraRaw.geometry.guides = [] }
@@ -32,14 +32,14 @@ struct CameraRawGeometryControls: View {
                         .help("Remove every guide line.")
                     }
                 }
-                // Under the choice they belong to.
-                .padding(.leading, CameraRawControls.labelWidth + 8)
+                // Under the choice they belong to, if there is room for both.
+                ViewThatFits(in: .horizontal) { buttons.padding(.leading, CameraRawControls.labelWidth); buttons }.padding(.vertical, 3)
                 if session.filterEdit?.drawingCameraRawGeometryGuide == true {
-                    Text("Drag on the layer to place a guide. Draw at least two lines.").noteStyle()
+                    Text("Drag on the layer to place a guide. Draw at least two lines.").rawNote()
                 }
             }
             RawChoiceRow(title: "Projection") {
-                Picker("Projection", selection: binding(\.projection)) {
+                StudioPopUp("Projection", selection: binding(\.projection), shows: geometry.projection.title) {
                     ForEach(CameraRawProjection.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             }
@@ -53,7 +53,7 @@ struct CameraRawGeometryControls: View {
             geometrySlider("Offset Y", \.offsetY, help: "Moves the picture up or down.")
             Toggle("Constrain Crop", isOn: binding(\.constrainCrop))
                 .help("Crops empty edges after the transform and fits the result back into the frame.")
-                .frame(minHeight: 22)
+                .frame(minHeight: CameraRawControls.rowHeight)
         }
     }
 
@@ -88,15 +88,15 @@ struct CameraRawCalibrationControls: View {
     private var calibration: CameraRawCalibrationSettings { session.filterEdit?.panelCalibration ?? CameraRawCalibrationSettings() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             RawChoiceRow(title: "Process") {
-                Picker("Process", selection: binding(\.process)) {
+                StudioPopUp("Process", selection: binding(\.process), shows: calibration.process.title) {
                     ForEach(CameraRawProcessVersion.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             }
             .help("Chooses how strongly the calibration sliders below are applied. Version 6 is the current default.")
             Text(calibration.process.summary)
-                .noteStyle()
+                .rawNote()
                 .help(calibration.process.summary)
             RawGroupTitle(title: "Shadows")
             calibrationSlider("Tint", \.shadowTint, help: "Adds green or magenta to the darkest tones.")

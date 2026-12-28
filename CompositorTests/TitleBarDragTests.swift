@@ -38,6 +38,34 @@ struct TitleBarDragTests {
         #expect(window.dragCount == 1)
     }
 
+    /// However many tabs there are, the button for another is after them and in sight.
+    @Test func theButtonForAnotherTabStaysInSight() async throws {
+        let workspace = ProjectWorkspace()
+        for count in [1, 5, 15] {
+            while workspace.tabs.count < count { workspace.newCanvas() }
+            let hosting = NSHostingView(rootView: ProjectTabStrip(workspace: workspace, newButton: AnyView(Marker().frame(width: 28, height: 28))))
+            hosting.sizingOptions = []
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 340, height: 34), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            defer { window.contentView = nil }
+            for width in [340, 900, 340] {
+                window.setContentSize(NSSize(width: width, height: 34))
+                for _ in 0..<10 { window.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+                let button = try #require(find(MarkerView.self, in: hosting)), dragArea = try #require(find(TitleBarDragView.self, in: hosting))
+                let frame = button.convert(button.bounds, to: hosting)
+                #expect(hosting.bounds.contains(frame) && frame.minX > 35, "\(count) tabs in \(width): \(frame)")
+                #expect(dragArea.convert(dragArea.bounds, to: hosting).minX >= frame.maxX)
+            }
+        }
+    }
+
+    private final class MarkerView: NSView {}
+    private struct Marker: NSViewRepresentable {
+        func makeNSView(context: Context) -> MarkerView { MarkerView() }
+        func updateNSView(_ view: MarkerView, context: Context) {}
+    }
+
     private func host(_ workspace: ProjectWorkspace, width: CGFloat) async throws -> (DragRecordingWindow, NSView) {
         let hosting = NSHostingView(rootView: ProjectTabStrip(workspace: workspace)
             .frame(width: width, height: 34, alignment: .leading))

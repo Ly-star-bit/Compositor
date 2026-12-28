@@ -2,24 +2,26 @@ import SwiftUI
 
 struct LayersPanel: View {
     @Bindable var session: EditorSession
-    /// Dragging the panel's left edge sets it, within `widths`.
+    /// The column's: the names give way as it narrows.
     var width: CGFloat = 261
-    /// No narrower than the footer: its icons can't shrink, and a footer wider than the panel pushed everything in
-    /// it out past both edges, over the edge that resizes it.
+    /// The least is what the footer takes: its icons can't shrink, and a footer wider than the panel pushed everything in
+    /// it out past both edges.
     static let widths: ClosedRange<Double> = 261...372
+    /// Folds the panel to one line, where it lies under another.
+    var fold: (() -> Void)? = nil
+    /// Between the blend and opacity controls and the first layer.
+    private static let listGap: CGFloat = 6
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            LayersHeader(session: session)
-            Divider()
+            LayersHeader(session: session, fold: fold)
             LayerAppearanceControls(session: session, layerID: session.activeLayerID)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.layerControlsFrame = $0 }
                 // A layer drag that left the list and comes back over the controls is the list's again.
-                // It reaches a few points down, over the divider and the list's top edge: in the gap between the two, the
+                // It reaches a few points down, over the gap under it and the list's top edge: between the two, the
                 // window's own drop briefly took the drag, showing it small with a "+". It's put in place as the row is
                 // picked up, rather than as the drag leaves the list, which came a frame late for a drag turned straight back.
-                .overlay { if session.layerDragIsOutside { LayerDropForwarder(session: session).padding(.bottom, -6) } }
-            Divider()
+                .overlay { if session.layerDragIsOutside { LayerDropForwarder(session: session).padding(.bottom, -Self.listGap - 5) } }
             if let layers = session.document?.layers, !layers.isEmpty {
                 if session.isFilteringLayers, session.filteredLayerRows.isEmpty {
                     LayersUnavailableView("No layers match the filter.", systemImage: "line.3.horizontal.decrease.circle.fill") {
@@ -27,19 +29,16 @@ struct LayersPanel: View {
                             session.clearLayerSearch()
                             session.clearLayerTypeFilter()
                         }
-                        .controlSize(.large)
                     }
                 } else {
-                    NativeLayerList(session: session)
+                    NativeLayerList(session: session).padding(.top, Self.listGap)
                 }
             } else {
                 LayersUnavailableView("No layers yet", systemImage: "square.3.layers.3d") {
                     Text(session.document == nil ? "Create a canvas or import a file." : "Import a file or add a blank layer.")
                 }
             }
-            Divider()
             LayersFooter(session: session)
-
         }
         .frame(width: width)
     }
@@ -59,23 +58,23 @@ private struct LayersUnavailableView<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: systemImage).font(.system(size: 25, weight: .light))
-            Text(title).font(.callout.weight(.medium))
+            Image(systemName: systemImage).font(.system(size: 22, weight: .light))
+            Text(title).font(PanelText.row.weight(.medium))
             content()
-                .font(.caption).multilineTextAlignment(.center)
+                .font(PanelText.note).multilineTextAlignment(.center)
         }
-        .foregroundStyle(.secondary).padding(16)
+        .foregroundStyle(.secondary).padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 /// The buttons under the layers: new layer, folder, mask, adjustment and filter layers, effects, and delete.
 struct LayersFooter: View {
-    static let height: CGFloat = 48
+    static let height: CGFloat = 36
     let session: EditorSession
 
     var body: some View {
-        // No spacing: each button's hit area supplies it (8 pt either side makes the 16 pt gap).
+        // No spacing: each button's hit area supplies it.
         HStack(spacing: 0) {
             Button { session.addBlankLayer() } label: { FooterIcon(systemName: "plus.square") }
                 .help("New blank layer (⇧⌘N)").accessibilityLabel("New blank layer")
@@ -91,9 +90,9 @@ struct LayersFooter: View {
                 .disabled(!session.layersLookEditable)
             let filters = FilterMenuSettings.shared.visibleAdjustments
             if !filters.isEmpty {
-                FooterMenu(items: filters.map { kind in
+                FooterMenu(systemName: "checkerboard.rectangle", items: filters.map { kind in
                     (kind.rawValue.localized, { @MainActor in session.addAdjustment(kind) })
-                }) { CheckerCircleIcon() }
+                })
                     .help("New filter layer").accessibilityLabel("New filter layer")
                     .disabled(!session.layersLookEditable)
             }
@@ -102,7 +101,7 @@ struct LayersFooter: View {
             })
                 .help("Add layer effect").accessibilityLabel("Layer effects")
                 .accessibilityIdentifier("layerEffects").disabled(!session.layersLookEditable || session.activeLayer?.isGroup != false || session.activeLayer?.asset == nil)
-            Spacer()
+            Spacer(minLength: 0)
             Button { session.deleteLayerOrMask() } label: { FooterIcon(systemName: "trash") }
                 .help(session.selectedEffect != nil ? "Delete selected effect" : session.isMaskSelected ? "Delete layer mask" : session.selectedLayerIDs.count > 1 ? "Delete selected layers" : "Delete selected layer")
                 .accessibilityLabel(session.selectedEffect != nil ? "Delete selected effect" : session.isMaskSelected ? "Delete layer mask" : session.selectedLayerIDs.count > 1 ? "Delete selected layers" : "Delete selected layer")
@@ -110,58 +109,29 @@ struct LayersFooter: View {
                 .disabled(!session.layersLookEditable || session.activeLayer == nil)
         }
         .buttonStyle(.plain).foregroundStyle(.secondary)
-        .padding(4) // Plus the hit areas' 8 and 12: the panel's own 12 at the sides, and 16.
+        .padding(.horizontal, 4)
+        .padding(.bottom, 2)
         .frame(height: Self.height)
     }
 }
 
 /// A footer button that opens a menu, with the plain buttons' whole hit area: a SwiftUI Menu's pop-up button is only as
 /// tall as its icon, however much room its label is given. Its arrow is the pop-up's.
-struct FooterMenu<Icon: View>: View {
+struct FooterMenu: View {
+    let systemName: String
     let items: [(title: String, action: @MainActor () -> Void)]
-    @ViewBuilder let icon: () -> Icon
     @State private var anchor = FooterMenuAnchor()
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button { anchor.show(items) } label: {
-            HStack(spacing: 3) {
-                icon()
-                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
+            HStack(spacing: 4) {
+                Image(systemName: systemName).font(.system(size: 14))
+                Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold)).opacity(0.6)
             }
             .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(CompositorAppearance.ink.opacity(0.5)))
             .background(FooterMenuAnchorView(anchor: anchor))
-            // As wide as a pop-up button's, its arrow taking the room the plain buttons give to padding; as tall as theirs.
-            .padding(.horizontal, 4).padding(.vertical, 12)
-            .contentShape(Rectangle())
-        }
-    }
-}
-
-extension FooterMenu where Icon == Image {
-    init(systemName: String, items: [(title: String, action: @MainActor () -> Void)]) {
-        self.init(items: items) { Image(systemName: systemName) }
-    }
-}
-
-/// The filter layers' button: a ring with a checkered disc inside, beside the adjustments' half-filled circle. The
-/// ring is the system's own circle, so it matches that icon's size and weight.
-struct CheckerCircleIcon: View {
-    var body: some View {
-        Image(systemName: "circle").overlay {
-            Canvas { context, size in
-                // The disc a little inside the ring, four squares across it.
-                let side = min(size.width, size.height) * 0.62
-                let disc = CGRect(x: (size.width - side) / 2, y: (size.height - side) / 2, width: side, height: side)
-                context.clip(to: Path(ellipseIn: disc))
-                let square = side / 4
-                for row in 0..<4 {
-                    for column in 0..<4 where (row + column) % 2 == 0 {
-                        context.fill(Path(CGRect(x: disc.minX + CGFloat(column) * square, y: disc.minY + CGFloat(row) * square,
-                                                 width: square, height: square)), with: .foreground)
-                    }
-                }
-            }
+            .footerHitArea(width: 44)
         }
     }
 }
@@ -220,17 +190,15 @@ struct FooterIcon: View {
         // button's own color again, so the button asks for half-strength white.
         Image(systemName: systemName)
             .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(CompositorAppearance.ink.opacity(0.5)))
-            .footerHitArea()
+            .font(.system(size: 14))
+            .footerHitArea(width: 36)
     }
 }
 
 extension View {
-    /// Makes a small footer icon easier to click. The padding is the clickable area, so the
-    /// footer's own spacing is reduced to match and every icon keeps its old position.
-    /// (Negative padding to hand the space back does not work: the button then only answers
-    /// clicks inside its shrunken frame.)
-    func footerHitArea() -> some View {
-        padding(.horizontal, 8).padding(.vertical, 12)
+    /// A small footer icon's room, all of which can be clicked. A panel at its narrowest gives each a little less.
+    func footerHitArea(width: CGFloat) -> some View {
+        frame(minWidth: width - 8, maxWidth: width).frame(height: 28)
             .contentShape(Rectangle())
     }
 }

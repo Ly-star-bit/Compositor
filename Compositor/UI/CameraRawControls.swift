@@ -11,7 +11,7 @@ struct OnItsOwn<Content: View>: View {
 /// Color Mixer, Detail, Optics, Geometry, and Calibration.
 struct CameraRawControls: View {
     @Bindable var session: EditorSession
-    @State private var expanded: Set<Section> = [.light, .color, .colorGrading]
+    @State private var expanded: Set<Section> = [.light, .color]
     @State private var optionMonitor: Any?
     /// The scope at the top as it was last left.
     @AppStorage("cameraRaw.scope") private var storedMode = CameraRawScopeMode.histogram.rawValue
@@ -19,20 +19,22 @@ struct CameraRawControls: View {
     @AppStorage("cameraRaw.scopeZoom") private var storedZoom = 1
     @AppStorage(ScopeGraph.skinLineKey) private var showsSkinLine = true
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isInColumn) private var isInColumn
     private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
 
     private var settings: FilterSettings { session.filterEdit?.settings ?? FilterSettings() }
     private var raw: CameraRawSettings { settings.cameraRaw }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             // The histogram changes with every preview: nothing else in the panel need be made again for it.
             OnItsOwn { histogram }
             CameraRawPresetBar(session: session)
-            CameraRawCompareBar(session: session)
+            // Under the photo, unless Canvas Only has taken that bar away.
+            if session.canvasOnly { CameraRawCompareBar(session: session) }
             CameraRawLayerBar(session: session)
-            PanelScrollView(margin: 20) {
-                VStack(alignment: .leading, spacing: 4) {
+            PanelScrollView(margin: isInColumn ? columnMargin : 20) {
+                VStack(alignment: .leading, spacing: 0) {
                     CameraRawMaskSection(session: session)
                     // A layer has no pixels of its own for Geometry to move.
                     ForEach(Section.allCases.filter { $0 != .geometry || !session.editsCameraRawLayer }) { section in
@@ -50,19 +52,21 @@ struct CameraRawControls: View {
 
     private var histogram: some View {
         let edit = session.filterEdit, mode = edit?.cameraRawScopeMode ?? .histogram, zoom = edit?.cameraRawScopeZoom ?? 1
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 0) {
             header(mode)
-            ScopeGraph(mode: mode, scope: edit?.cameraRawScope, showsSkinLine: showsSkinLine)
+            ScopeGraph(mode: mode, scope: edit?.cameraRawScope, showsSkinLine: showsSkinLine, hasKeys: true)
                 .frame(height: mode.height)
-                .toneGraphWell(palette)
+                .scopeWell(palette)
                 .overlay { CameraRawToneCursor(session: session, mode: mode, zoom: zoom) }
-                .overlay(alignment: .topTrailing) {
+                .overlay(alignment: .topLeading) { clipButton(shadows: true) }
+                .overlay(alignment: .topTrailing) { clipButton(shadows: false) }
+                .overlay(alignment: .bottomTrailing) {
                     if mode == .vectorscope { ScopeZoomButton(zoom: zoom) { storedZoom = $0; session.setCameraRawScopeZoom($0) } }
                 }
                 .contextMenu { scopeChoices(mode) }
                 .help(mode.help + " " + String(localized: "Control-click to show another scope."))
             if edit?.cameraRawScopeRegion == .skin, let message = edit?.scopeSkinMessage {
-                Text("\(message) The whole picture is counted.").noteStyle()
+                Text("\(message) The whole picture is counted.").noteStyle().padding(.top, 6)
             }
         }
         // As it was left in the last photo's panel.
@@ -88,23 +92,22 @@ struct CameraRawControls: View {
     }
 
     /// The scope's name with the menu that switches it, as Capture One heads its histogram, what it is kept to, and the
-    /// readout. The clipping keys sit at the plot's two ends, over it, where they cover no part of it.
+    /// readout.
     private func header(_ mode: CameraRawScopeMode) -> some View {
-        HStack(spacing: 8) {
-            clipButton(shadows: true)
-            Menu { scopeChoices(mode) } label: { Text(mode.title).font(PanelText.heading) }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+        HStack(spacing: 14) {
+            Menu { scopeChoices(mode) } label: { ScopeMenuLabel { Text(mode.title).font(PanelText.heading).foregroundStyle(CompositorAppearance.ink.opacity(0.92)) } }
+                .scopeMenu()
                 .help("Choose what the graph shows: the histogram, the waveform, the RGB parade or the vectorscope.")
                 .accessibilityLabel("Scope")
                 .accessibilityValue(mode.title)
             CameraRawScopeRegionMenu(session: session) { storedRegion = $0.rawValue }
             Spacer(minLength: 0)
             CameraRawReadout(session: session)
-            clipButton(shadows: false)
         }
+        .frame(height: 30)
     }
 
+    /// In the plot's two upper corners, clear of the trace: the histogram seldom reaches them, and the waveforms start below.
     private func clipButton(shadows: Bool) -> some View {
         let on = shadows ? session.filterEdit?.showsShadowClipping == true : session.filterEdit?.showsHighlightClipping == true
         return Button {
@@ -112,13 +115,14 @@ struct CameraRawControls: View {
             else { session.filterEdit?.showsHighlightClipping.toggle() }
             if let edit = session.filterEdit { session.updateFilter(edit.settings, preview: edit.preview) }
         } label: {
-            // A small key in its corner: lit in the color it paints the clipped pixels when on.
+            // When on, in the color it paints the clipped pixels.
             let tint = shadows ? Color(red: 0.24, green: 0.48, blue: 1) : Color(red: 1, green: 0.28, blue: 0.26)
             Image(systemName: "triangle.fill")
-                .font(.system(size: 7, weight: .bold))
-                .foregroundStyle(on ? Color.white : palette.ink.opacity(0.6))
-                .frame(width: 18, height: 14)
-                .background(on ? tint : palette.ink.opacity(0.1), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .font(.system(size: 8))
+                .foregroundStyle(on ? tint : palette.ink.opacity(0.46))
+                .frame(width: 16, height: 14)
+                .background(palette.ink.opacity(on ? (palette.light ? 0.10 : 0.20) : 0), in: RoundedRectangle(cornerRadius: PanelCorner.small, style: .continuous))
+                .padding(4)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -126,27 +130,13 @@ struct CameraRawControls: View {
         .accessibilityLabel(shadows ? "Shadow Clipping Indicator" : "Highlight Clipping Indicator")
     }
 
-    /// A section as Camera Raw draws its panels: a header band with the name, its eye and reset at the right, and what's
-    /// in it under the band while it's open, a hairline closing it off from the next.
+    /// A section: its head, with its eye and reset at the right once something in it is changed, and what's in it under that
+    /// while it's open.
     @ViewBuilder private func disclosure(_ section: Section) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Button {
-                    if expanded.contains(section) { expanded.remove(section) } else { expanded.insert(section) }
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
-                            .rotationEffect(.degrees(expanded.contains(section) ? 90 : 0))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10)
-                        Text(section.title).font(PanelText.heading)
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(section.title)
+            RawSectionHead(title: section.title, isOpen: expanded.contains(section), isChanged: section.isChanged(in: raw)) {
+                if expanded.contains(section) { expanded.remove(section) } else { expanded.insert(section) }
+            } accessory: {
                 if section == .light, raw.adjustsLight {
                     eye(shown: session.filterEdit?.showsCameraRawLight ?? true, name: "Light", group: .light)
                     resetButton(section.group)
@@ -188,9 +178,6 @@ struct CameraRawControls: View {
                     resetButton(section.group)
                 }
             }
-            .padding(.horizontal, 8).frame(height: 28)
-            .background(CompositorAppearance.ink.opacity(expanded.contains(section) ? 0.06 : 0.035),
-                        in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
             if expanded.contains(section) {
                 Group {
                     switch section {
@@ -207,13 +194,13 @@ struct CameraRawControls: View {
                     }
                 }
                 .font(PanelText.row)
-                .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 12)
+                .padding(.bottom, 8)
             }
         }
     }
 
     private var lightControls: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             slider("Exposure", \.exposure, range: CameraRawSettings.exposureRange, decimals: 2, clipping: .highlights,
                    help: "Brightens or darkens the whole picture, in stops of light. Hold Option to see clipped highlights.")
             slider("Contrast", \.contrast, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,
@@ -230,20 +217,16 @@ struct CameraRawControls: View {
     }
 
     private var colorControls: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             RawChoiceRow(title: "White Balance") {
-                Picker("White Balance", selection: Binding(get: { raw.whiteBalance }, set: setWhiteBalance)) {
+                StudioPopUp("White Balance", selection: Binding(get: { raw.whiteBalance }, set: setWhiteBalance), shows: raw.whiteBalance.title) {
                     ForEach(CameraRawWhiteBalance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .help("Auto goes by what is likely gray or white in the picture, and keeps faces a natural color. Where it can’t tell, it changes little. Custom follows Temperature and Tint.")
-                Button {
+                RawEyedropper(isArmed: session.filterEdit?.samplesWhiteBalance == true) {
                     session.filterEdit?.samplesWhiteBalance.toggle()
                     session.brushRevision += 1
-                } label: {
-                    Image(systemName: "eyedropper")
                 }
-                .buttonStyle(.borderless)
-                .tint(session.filterEdit?.samplesWhiteBalance == true ? Color.accentColor : Color.secondary)
                 .help("Click something that should be gray or white, and isn’t blown out. The color is averaged over a small patch.")
                 .accessibilityLabel("White Balance Selector")
             }
@@ -252,7 +235,7 @@ struct CameraRawControls: View {
                 Text(session.filterEdit?.whiteBalanceMissed == true
                      ? "That spot is clear, blown out or nearly black, so there’s no color to go by. Click another one."
                      : "Click the original layer. Click the eyedropper again to stop.")
-                    .noteStyle()
+                    .rawNote()
             }
             slider("Temperature", \.temperature, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,
                    track: .temperature, help: "Shifts the picture from blue to yellow.")
@@ -267,7 +250,7 @@ struct CameraRawControls: View {
     }
 
     private var effectsControls: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             slider("Texture", \.texture, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,
                    help: "Adds or softens small detail.")
             slider("Clarity", \.clarity, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,
@@ -278,7 +261,7 @@ struct CameraRawControls: View {
             slider("Amount", \.glow, range: CameraRawSettings.unitRange, decimals: 0, clipping: nil,
                    help: "Spreads a glow from the bright areas.")
             RawChoiceRow(title: "Style") {
-                Picker("Style", selection: Binding(get: { raw.glowStyle }, set: { style in update { $0.cameraRaw.glowStyle = style } })) {
+                StudioPopUp("Style", selection: Binding(get: { raw.glowStyle }, set: { style in update { $0.cameraRaw.glowStyle = style } }), shows: raw.glowStyle.title) {
                     ForEach(CameraRawGlowStyle.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             }
@@ -293,7 +276,7 @@ struct CameraRawControls: View {
             slider("Amount", \.vignetteAmount, range: CameraRawSettings.toneRange, decimals: 0, clipping: nil,
                    help: "Darkens or lightens the edges. The center does not change.")
             RawChoiceRow(title: "Style") {
-                Picker("Style", selection: Binding(get: { raw.vignetteStyle }, set: { style in update { $0.cameraRaw.vignetteStyle = style } })) {
+                StudioPopUp("Style", selection: Binding(get: { raw.vignetteStyle }, set: { style in update { $0.cameraRaw.vignetteStyle = style } }), shows: raw.vignetteStyle.title) {
                     ForEach(CameraRawVignetteStyle.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             }
@@ -333,9 +316,10 @@ struct CameraRawControls: View {
             }
             if let edit = session.filterEdit { session.updateFilter(edit.settings, preview: edit.preview) }
         } label: {
-            Image(systemName: shown ? "eye" : "eye.slash")
+            Image(systemName: shown ? "eye" : "eye.slash").font(.system(size: 12)).foregroundStyle(CompositorAppearance.rowText)
+                .frame(width: 26).frame(maxHeight: .infinity).contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .help(shown ? "Hide \(name). While it’s hidden, OK leaves it out." : "Show \(name). While it’s hidden, OK leaves it out.")
         .accessibilityLabel(shown ? "Hide \(name)" : "Show \(name)")
     }
@@ -343,9 +327,10 @@ struct CameraRawControls: View {
     /// Puts an adjusted section back to its defaults.
     private func resetButton(_ group: CameraRawGroup) -> some View {
         Button { session.resetCameraRaw(group) } label: {
-            Image(systemName: "arrow.counterclockwise")
+            Image(systemName: "arrow.counterclockwise").font(.system(size: 11)).foregroundStyle(CompositorAppearance.rowText)
+                .frame(width: 22, alignment: .trailing).frame(maxHeight: .infinity).contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .disabled(session.filterEdit?.committing == true)
         .help("Reset \(group.title) to its defaults")
         .accessibilityLabel("Reset \(group.title)")
@@ -414,7 +399,11 @@ struct CameraRawControls: View {
         optionMonitor = nil
     }
 
-    static let labelWidth: CGFloat = 96
+    /// The columns every row of the panel keeps to: its name, the slider, its value. The names' is wider in English, whose
+    /// words are longer.
+    static let labelWidth: CGFloat = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true ? 72 : 102
+    static let valueWidth: CGFloat = 52
+    static let rowHeight: CGFloat = 26
 
     private enum Section: String, CaseIterable, Identifiable {
         case light = "Light"
@@ -429,6 +418,20 @@ struct CameraRawControls: View {
         case calibration = "Calibration"
         var id: String { rawValue }
         var title: String { rawValue.localized }
+        func isChanged(in raw: CameraRawSettings) -> Bool {
+            switch self {
+            case .light: raw.adjustsLight
+            case .color: raw.adjustsColor
+            case .colorGrading: raw.adjustsGrading
+            case .effects: raw.adjustsEffects
+            case .curve: raw.adjustsCurve
+            case .colorMixer: raw.adjustsMixer
+            case .detail: raw.adjustsDetail
+            case .optics: raw.adjustsOptics
+            case .geometry: raw.adjustsGeometry
+            case .calibration: raw.adjustsCalibration
+            }
+        }
         var group: CameraRawGroup {
             switch self {
             case .light: return .light
@@ -446,27 +449,15 @@ struct CameraRawControls: View {
     }
 }
 
-/// R, G and B of the pixel under the pointer, each in a column of its own so the row keeps its shape as the digits
-/// change. It reads the readout in its own body: the pointer moving over the canvas redraws this row alone, not the
-/// histogram above it.
+/// R, G and B of the pixel under the pointer. It reads the readout in its own body: the pointer moving over the canvas
+/// redraws these alone, not the histogram under them.
 private struct CameraRawReadout: View {
     let session: EditorSession
 
     var body: some View {
         let value = session.filterEdit?.cameraRawReadout
-        HStack(spacing: 6) {
-            column("R", value?.red)
-            column("G", value?.green)
-            column("B", value?.blue)
-        }
-        .help("Red, green, and blue of the pixel under the pointer.")
-    }
-
-    private func column(_ name: String, _ value: Int?) -> some View {
-        Text(value.map { "\(name) \($0)" } ?? "\(name) —")
-            .font(PanelText.note.monospacedDigit())
-            .foregroundStyle(CompositorAppearance.secondaryText)
-            .frame(width: 38, alignment: .leading)
+        ScopeReadout(red: value?.red, green: value?.green, blue: value?.blue)
+            .help("Red, green, and blue of the pixel under the pointer.")
     }
 }
 
@@ -481,7 +472,7 @@ private struct CameraRawToneCursor: View {
         if let value = session.filterEdit?.cameraRawReadout {
             let hasColumns = mode == .waveform || mode == .parade
             ScopeMarks(mode: mode, mark: ScopeMark(red: value.red, green: value.green, blue: value.blue,
-                                                   column: hasColumns ? session.filterEdit?.cameraRawReadoutColumn : nil), zoom: zoom)
+                                                   column: hasColumns ? session.filterEdit?.cameraRawReadoutColumn : nil), zoom: zoom, hasKeys: true)
         }
     }
 }

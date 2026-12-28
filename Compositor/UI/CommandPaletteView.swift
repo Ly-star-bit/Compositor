@@ -60,7 +60,7 @@ struct CommandPaletteView: View {
             if let shortcut = entry.shortcut { Text(shortcut).font(.callout.monospaced()).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(chosen ? Color.accentColor.opacity(0.35) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .background(chosen ? CompositorAppearance.ink.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .foregroundStyle(entry.isEnabled ? .primary : .tertiary)
         .contentShape(Rectangle())
     }

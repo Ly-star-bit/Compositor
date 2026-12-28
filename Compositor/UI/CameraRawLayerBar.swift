@@ -18,10 +18,12 @@ struct CameraRawLayerBar: View {
 /// Beside OK, which changes the photo: a way to keep the settings in a layer of their own instead.
 struct CameraRawAsLayerButton: View {
     let session: EditorSession
+    /// Less room on either side of the name.
+    var isTight = false
 
     var body: some View {
         let problem = session.applyAsLayerProblem
-        Button("Apply as Layer") { session.applyCameraRawAsLayer() }
+        Button { session.applyCameraRawAsLayer() } label: { Text("Apply as Layer").padding(.horizontal, isTight ? -3 : 0) }
             .disabled(problem != nil)
             .help(problem.flatMap { $0.isEmpty ? nil : $0 }
                   ?? String(localized: "Leave the photo as it is and put these settings in a Camera Raw layer above it, to change at any time. A selection becomes the layer’s mask. Everything but Geometry, which moves pixels, can go along."))

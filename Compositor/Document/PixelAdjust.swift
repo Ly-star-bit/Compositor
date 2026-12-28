@@ -57,11 +57,24 @@ nonisolated enum PixelAdjust {
 
     /// A small preview for the Layers panel, matching imported thumbnails.
     static func thumbnail(of image: CGImage) throws -> CGImage {
-        let factor = min(1, 96 / CGFloat(max(image.width, image.height)))
-        let width = max(1, Int(CGFloat(image.width) * factor)), height = max(1, Int(CGFloat(image.height) * factor))
-        let context = try BrushRaster.context(width: width, height: height, mask: false)
-        BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
-        guard let thumbnail = context.makeImage() else { throw ExportError.render }
-        return thumbnail
+        func shrunk(_ image: CGImage, to side: CGFloat, smooth: Bool) throws -> CGImage {
+            let factor = min(1, side / CGFloat(max(image.width, image.height)))
+            guard factor < 1 || !smooth else { return image }
+            let width = max(1, Int(CGFloat(image.width) * factor)), height = max(1, Int(CGFloat(image.height) * factor))
+            let context = try BrushRaster.context(width: width, height: height, mask: false)
+            if smooth {
+                context.translateBy(x: 0, y: CGFloat(height))
+                context.scaleBy(x: 1, y: -1)
+                context.interpolationQuality = .high
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            } else {
+                BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
+            }
+            guard let result = context.makeImage() else { throw ExportError.render }
+            return result
+        }
+        // Pixels picked one in so many leave hair and grain speckled: some for each pixel of the preview, and those averaged.
+        // Averaging the whole of a large photo would hold up every stroke.
+        return try shrunk(shrunk(image, to: 96 * 4, smooth: false), to: 96, smooth: true)
     }
 }

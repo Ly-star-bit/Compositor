@@ -9,7 +9,7 @@ struct CameraRawSkinToneRow: View {
 
     var body: some View {
         if let edit, !session.editsCameraRawLayer || edit.cameraRawMask != nil {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
                 RawChoiceRow(title: "Skin Tone") {
                     if let tone = edit.settings.cameraRaw.skinTone { target(tone, edit) } else { start(edit) }
                     if edit.findsSkinTone { ProgressView().controlSize(.small) }
@@ -23,7 +23,7 @@ struct CameraRawSkinToneRow: View {
                         .padding(.vertical, 4)
                     }
                     if edit.samplesSkinTone {
-                        note(tone.group != nil && edit.chosenInSkinTone == nil ? "Click evenly lit skin. Whoever it is on goes by that color."
+                        rowNote(tone.group != nil && edit.chosenInSkinTone == nil ? "Click evenly lit skin. Whoever it is on goes by that color."
                              : "Click evenly lit skin of the color all of it should have.")
                     }
                     amount(tone, edit)
@@ -36,10 +36,11 @@ struct CameraRawSkinToneRow: View {
                                 .disabled(edit.findsSkinTone || edit.committing)
                                 .help("Even out everyone’s skin in this layer, each toward their own color")
                         }
+                        .padding(.vertical, 3)
                     }
                 }
                 if let message = edit.skinToneMessage {
-                    Label(message, systemImage: "exclamationmark.triangle").font(PanelText.note).fixedSize(horizontal: false, vertical: true)
+                    Label(message, systemImage: "exclamationmark.triangle").font(PanelText.note).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4)
                 }
             }
         }
@@ -48,7 +49,6 @@ struct CameraRawSkinToneRow: View {
     private func start(_ edit: FilterEdit) -> some View {
         let problem = session.skinToneProblem
         return Button("Even Skin Tone") { Task { await session.evenSkinTone() } }
-            .controlSize(.small)
             .disabled(edit.findsSkinTone || edit.cameraRawMask?.finding != nil || problem != nil)
             .help(problem.flatMap { $0.isEmpty ? nil : $0 } ?? (session.editsCameraRawLayer
                   ? String(localized: "Finds the skin and its own color, and draws reddish, yellowish and pale skin together to it, face and body. In a group everyone goes by a color of their own. A layer that already changes more than that stays as it is, and the skin gets one above it.")
@@ -122,20 +122,16 @@ struct CameraRawSkinToneRow: View {
                     .help("The color the skin is drawn to, as it is in the picture before this panel’s sliders")
                     .accessibilityLabel("Color")
             }
-            Button {
+            RawEyedropper(isArmed: edit.samplesSkinTone) {
                 edit.samplesSkinTone.toggle()
                 session.brushRevision += 1
-            } label: { Image(systemName: "eyedropper") }
-                .buttonStyle(.borderless)
-                .tint(edit.samplesSkinTone ? Color.accentColor : Color.secondary)
+            }
                 .help(tone.group != nil && chosen == nil ? "Click someone’s skin of the color all of theirs should have." : "Click the skin all of it should look like.")
                 .accessibilityLabel("Eyedropper")
             Button("Auto") { Task { await session.findSkinToneAgain() } }
-                .controlSize(.small)
                 .disabled(isAutomatic || edit.findsSkinTone)
                 .help("Go by the color found in the face again")
             Button("Remove") { session.removeSkinTone() }
-                .controlSize(.small)
                 .help("Leave the skin as it is. The layer’s mask stays.")
         }
         .disabled(edit.committing)
@@ -144,6 +140,7 @@ struct CameraRawSkinToneRow: View {
     private func note(_ text: LocalizedStringKey) -> some View {
         Text(text).noteStyle()
     }
+    private func rowNote(_ text: LocalizedStringKey) -> some View { Text(text).rawNote() }
 }
 
 private extension Color {

@@ -6,17 +6,14 @@ struct RefineEdgeSheet: View {
     @Bindable var edit: RefineEdgeEdit
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Text("View Mode").rowLabel(.body).frame(minWidth: 60, alignment: .leading)
-                Picker("View Mode", selection: Binding(get: { edit.view }, set: { edit.view = $0; session.updateRefineEdge() })) {
+        PanelRows {
+            PanelRow("View Mode") {
+                StudioPopUp("View Mode", selection: Binding(get: { edit.view }, set: { edit.view = $0; session.updateRefineEdge() }), shows: edit.view.title) {
                     ForEach(RefineEdgeView.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .labelsHidden().fixedSize()
                 .help("What the result shows over: the layers as they are, or the layer alone with red over what is hidden, or on black, white or nothing")
-                Spacer()
             }
-            PanelSliders {
+            Group {
                 Text("Edge Detection").groupTitle(PanelText.heading)
                 PanelSlider(title: "Radius", value: value(\.radius), range: RefineEdgeSettings.radiusRange, unit: "px")
                     .help("How far from the edge to look for hair and fur, by the colors on either side; 0 leaves the edge as it is")
@@ -36,13 +33,12 @@ struct RefineEdgeSheet: View {
                 PanelSlider(title: "Amount", value: value(\.decontaminateAmount), range: RefineEdgeSettings.percent, unit: "%")
                     .disabled(!edit.settings.decontaminates)
             }
-            Text(edit.settings.decontaminates ? "OK makes a new layer with a mask and hides this one." : "OK puts the result in the layer’s mask.")
-                .noteStyle()
             if let problem = edit.problem {
-                Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(problem).font(PanelText.note).foregroundStyle(CompositorAppearance.warning).fixedSize(horizontal: false, vertical: true)
             }
             PanelFooter {
                 Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.updateRefineEdge() }))
+                StudioInfo(edit.settings.decontaminates ? "OK makes a new layer with a mask and hides this one." : "OK puts the result in the layer’s mask.")
             } buttons: {
                 if edit.isWorking || edit.isApplying {
                     ProgressView().controlSize(.small)
@@ -51,10 +47,11 @@ struct RefineEdgeSheet: View {
                 }
                 Button { session.cancelRefineEdge() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
                 Button { Task { await session.commitRefineEdge() } } label: { Text("OK").footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent).disabled(edit.isApplying)
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary).disabled(edit.isApplying)
             }
+            .rowGap()
         }
-        .padding(24).frame(width: 380).fixedSize()
+        .panelFrame(width: 380).fixedSize(horizontal: false, vertical: true)
     }
 
     private func value(_ key: WritableKeyPath<RefineEdgeSettings, Double>) -> Binding<Double> {

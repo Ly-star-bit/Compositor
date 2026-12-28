@@ -156,7 +156,7 @@ extension EditorSession {
         if case .refineEdge(let edit) = panelEdit { edit } else { nil }
     }
 
-    var canRefineEdge: Bool { canEditLayers && activeLayer != nil && selectedLayerIDs.count == 1 }
+    var canRefineEdge: Bool { canEditLayers && effectsEditing == nil && activeLayer != nil && selectedLayerIDs.count == 1 }
 
     /// Opens Select › Select and Mask on the active layer's mask or, with a selection, on what it would cut the layer to.
     func beginRefineEdge() {

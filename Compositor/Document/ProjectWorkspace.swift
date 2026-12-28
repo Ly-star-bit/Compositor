@@ -41,6 +41,8 @@ final class ProjectWorkspace {
         if !current.session.sayPanelIsOpen() { current.session.say(String(localized: "Finish what’s in progress first.")) }
         return false
     }
+    /// As `canSwitchNow`, to put another project in front: an effects dialog is in the column until its OK or Cancel too.
+    private func canLeaveNow() -> Bool { canSwitchNow() && (current.session.effectsEditing == nil || !current.session.sayPanelIsOpen()) }
     init() {
         let first = ProjectTab(name: DefaultName.untitled)
         defer { attach(first) }
@@ -105,20 +107,20 @@ final class ProjectWorkspace {
         tabs.insert(tab, at: target)
     }
     func select(_ id: UUID) {
-        guard id != selectedID, tabs.contains(where: { $0.id == id }), canSwitchNow() else { return }
+        guard id != selectedID, tabs.contains(where: { $0.id == id }), canLeaveNow() else { return }
         current.session.commitTransform()
         selectedID = id
         current.controller.window = window
         current.controller.resumeExternalChangeCheck()
     }
     func newCanvas() {
-        guard canSwitchNow() else { return }
+        guard canLeaveNow() else { return }
         current.session.commitTransform()
         _ = addTab(reuseEmpty: false)
     }
     @discardableResult
     func open(_ suppliedURL: URL? = nil) async -> Bool {
-        guard canSwitchNow() else { return false }
+        guard canLeaveNow() else { return false }
         isManaging = true
         defer { isManaging = false }
         let urls = suppliedURL.map { [$0] } ?? []
@@ -216,6 +218,7 @@ final class ProjectWorkspace {
         session.cancelLevels()
         session.finishAdjustmentEditing(commit: false)
         session.cancelColorRange()
+        session.cancelPanelEdit()
         session.selectionAmountOperation = nil
         if let picker = session.colorPicker {
             // The effects panel's picker has been changing what the panel holds.
@@ -248,7 +251,7 @@ final class ProjectWorkspace {
     }
 
     private func takeTurn() async -> Bool {
-        while !canSwitch {
+        while !canSwitch || current.session.effectsEditing != nil {
             if Task.isCancelled { return false }
             try? await Task.sleep(for: .milliseconds(30))
         }

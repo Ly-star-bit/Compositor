@@ -51,15 +51,14 @@ struct HistoryPanelView: View {
             if session.hasDocument {
                 if !history.snapshots.isEmpty {
                     snapshots(history)
-                    Divider().padding(.vertical, 6)
+                    Divider().padding(.horizontal, 8).padding(.vertical, 6)
                 }
                 steps(history)
             } else {
                 Text("Open or create a project first.")
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .font(PanelText.row).foregroundStyle(CompositorAppearance.secondaryText).multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Divider().padding(.top, 6)
             HStack {
                 Button("New Snapshot", systemImage: "camera") { act { $0.makeSnapshot() } }
                     .disabled(!session.hasDocument)
@@ -114,7 +113,7 @@ struct HistoryPanelView: View {
                     .onExitCommand { renaming = nil }
                     .onChange(of: editsName) { _, editing in if !editing { finishRenaming() } }
             } else {
-                Text(snapshot.name).lineLimit(1).truncationMode(.tail)
+                Text(snapshot.name).font(PanelText.row).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 Text(snapshot.date, format: .dateTime.hour().minute()).font(PanelText.note.monospacedDigit()).foregroundStyle(CompositorAppearance.secondaryText)
                 Button("Delete", systemImage: "trash") { deleting = snapshot }
@@ -201,11 +200,12 @@ private struct HistoryStepRow: View, Equatable {
 
     var body: some View {
         Button(action: action) {
-            Text(name).fontWeight(isCurrent ? .semibold : .regular).lineLimit(1).truncationMode(.tail)
-                .opacity(isUndone ? 0.45 : 1)
+            Text(name).font(isCurrent ? PanelText.row.weight(.semibold) : PanelText.row).lineLimit(1).truncationMode(.tail)
+                .foregroundStyle(isCurrent ? CompositorAppearance.ink.opacity(0.92) : CompositorAppearance.rowText)
+                .opacity(isUndone ? 0.5 : 1)
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
-                .background(isCurrent ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(isCurrent ? CompositorAppearance.ink.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

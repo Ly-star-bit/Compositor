@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The corners in use: small wells and thumbnails, fields and tiles, cards. Push buttons, menus and segments are capsules.
+/// The corners in use: small wells and thumbnails; buttons, fields, segments and tiles; cards.
 enum PanelCorner {
     static let small: CGFloat = 4, control: CGFloat = 6, card: CGFloat = 10
 }
@@ -35,10 +35,13 @@ extension View {
 
     /// A button that acts for as long as it's held, as Hold to Compare: the system's bordered gray, lit while down.
     func holdButton(held: Bool, height: CGFloat) -> some View {
-        font(PanelText.row).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 10)
+        let shape = RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
+        return font(PanelText.row.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 10)
+            .foregroundStyle(CompositorAppearance.ink.opacity(0.92))
             .frame(maxWidth: .infinity, minHeight: height)
-            .background(held ? Color.accentColor.opacity(0.3) : CompositorAppearance.ink.opacity(0.09), in: Capsule())
-            .contentShape(Capsule())
+            .background(held ? Studio.chosen : Studio.raised, in: shape)
+            .overlay { StudioEdge(shape: shape) }
+            .contentShape(shape)
     }
 }
 
@@ -56,70 +59,107 @@ struct PanelFooter<Leading: View, Buttons: View>: View {
     @ViewBuilder let buttons: Buttons
 
     var body: some View {
-        VStack(spacing: 14) {
-            Divider()
-            HStack(spacing: 8) {
-                leading
-                Spacer(minLength: 12)
-                buttons
-            }
-            .frame(minHeight: 24)
+        HStack(spacing: 6) {
+            leading
+            Spacer(minLength: 8)
+            buttons
         }
-        .padding(.top, 2)
+        .frame(minHeight: 28).padding(.top, 4)
     }
 }
 
 extension View {
     /// The name of a button at a `PanelFooter`'s right, so Cancel and OK are as wide as each other.
-    func footerTitle() -> some View { frame(minWidth: 42) }
+    func footerTitle() -> some View { frame(minWidth: 38) }
 }
 
 extension PanelFooter where Leading == EmptyView {
     init(@ViewBuilder buttons: () -> Buttons) { self.init(leading: { EmptyView() }, buttons: buttons) }
 }
 
+extension View {
+    /// The ground of one thing to choose or switch on among several: raised with a line round it when it is, else only
+    /// outlined.
+    func studioChoice(_ on: Bool, radius: CGFloat = PanelCorner.control) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(on ? Studio.chosen : .clear, in: shape)
+            .overlay { shape.strokeBorder(on ? Studio.choiceEdge : CompositorAppearance.ink.opacity(0.13), lineWidth: 1).allowsHitTesting(false) }
+    }
+
+    /// The name of one thing among several as a tile of its own: bright and raised while it's on, dim in an outline while not.
+    func studioTile(_ on: Bool) -> some View {
+        font(on ? PanelText.row.weight(.semibold) : PanelText.row).lineLimit(1).minimumScaleFactor(0.8)
+            .foregroundStyle(on ? CompositorAppearance.ink.opacity(0.92) : CompositorAppearance.secondaryText)
+            .padding(.horizontal, 6).frame(maxWidth: .infinity, minHeight: 30)
+            .background { if on { StudioChosen(radius: PanelCorner.control) } else { Color.clear.studioChoice(false) } }
+            .contentShape(RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
+    }
+}
+
+/// A part switched on and off with a click on its tile, for many short names at once; to the keyboard and VoiceOver a
+/// checkbox like any other.
+struct StudioTileToggle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: { configuration.label.studioTile(configuration.isOn) }
+            .buttonStyle(.plain)
+            .opacity(isEnabled ? 1 : 0.45)
+            .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox) }
+    }
+}
+
+extension ToggleStyle where Self == StudioTileToggle {
+    static var studioTile: StudioTileToggle { StudioTileToggle() }
+}
+
 /// The retouch panels' building blocks: cards that hold what belongs together under a small heading, rows that switch a
-/// part on beside its icon and a line on what it does, and tiles for tools.
-struct PanelCard<Content: View, Accessory: View>: View {
+/// part on, and tiles for tools. In the window's right column a card has no ground of its own: its heading and the space
+/// round it part it from the others, and what it holds starts at the column's margin.
+struct PanelCard<Content: View>: View {
     let title: LocalizedStringKey?
     let symbol: String?
-    let accessory: Accessory
+    /// What explains it, behind an info sign at the end of its heading.
+    let info: LocalizedStringKey?
     let content: Content
+    @Environment(\.isInColumn) private var isInColumn
 
-    init(_ title: LocalizedStringKey? = nil, symbol: String? = nil, @ViewBuilder accessory: () -> Accessory,
-         @ViewBuilder content: () -> Content) {
+    init(_ title: LocalizedStringKey? = nil, symbol: String? = nil, info: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
         self.symbol = symbol
-        self.accessory = accessory()
+        self.info = info
         self.content = content()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let card = VStack(alignment: .leading, spacing: isInColumn ? 6 : 10) {
             if let title {
                 HStack(spacing: 6) {
-                    if let symbol {
+                    if let symbol, !isInColumn {
                         // As wide for every symbol, so the cards' titles start at the same place.
                         Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).frame(width: 16)
                     }
                     Text(title).font(PanelText.heading).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
-                    accessory
+                    if let info { StudioInfo(info).flushTrailing() }
                 }
+                // As tall with an info sign as without.
+                .frame(height: 22)
             }
             content
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: PanelCorner.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: PanelCorner.card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        if isInColumn { card } else {
+            card.padding(12)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: PanelCorner.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PanelCorner.card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        }
     }
 }
 
-extension PanelCard where Accessory == EmptyView {
-    init(_ title: LocalizedStringKey? = nil, symbol: String? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title, symbol: symbol, accessory: { EmptyView() }, content: content)
-    }
+extension StudioInfo {
+    /// Its sign, narrower than its click area, on the margin at the right.
+    func flushTrailing() -> some View { padding(.trailing, -4) }
 }
 
 /// A panel's pages in one row, the one shown on a lighter plate, as a segmented control's are: for more pages than one
@@ -127,17 +167,19 @@ extension PanelCard where Accessory == EmptyView {
 struct PanelTabs<Page: Hashable>: View {
     @Binding var selection: Page
     let options: [Page]
+    var height: CGFloat = 28
     let title: (Page) -> String
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         EvenlyPadded(spacing: 2) {
             ForEach(options, id: \.self) { page in
                 let selected = selection == page
                 Button { selection = page } label: {
-                    Text(title(page)).font(selected ? PanelText.note.weight(.semibold) : PanelText.note).lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(selected ? .primary : .secondary)
-                        .frame(maxWidth: .infinity, minHeight: 24)
-                        .background(selected ? CompositorAppearance.ink.opacity(0.14) : .clear, in: Capsule())
+                    Text(title(page)).font(selected ? PanelText.row.weight(.semibold) : PanelText.row).lineLimit(1).minimumScaleFactor(0.8)
+                        .foregroundStyle(selected ? CompositorAppearance.ink.opacity(0.92) : CompositorAppearance.rowText)
+                        .frame(maxWidth: .infinity, minHeight: height - 4)
+                        .background { if selected { StudioChosen(radius: PanelCorner.control - 2) } }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -145,7 +187,35 @@ struct PanelTabs<Page: Hashable>: View {
             }
         }
         .padding(2)
-        .background(CompositorAppearance.ink.opacity(0.06), in: Capsule())
+        .background(Studio.well, in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
+        .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
+/// What is under a panel's tabs: the page on show, and only that one made. All of them there at once, the others out of sight, were
+/// made again with every step of a slider. The page just left stays a moment more, disabled, which has a number still being typed
+/// on it taken.
+struct PanelPages<Page: Hashable, Content: View>: View {
+    let page: Page
+    @ViewBuilder let content: (Page) -> Content
+    @State private var settled: Page
+
+    init(_ page: Page, @ViewBuilder content: @escaping (Page) -> Content) {
+        self.page = page
+        self.content = content
+        _settled = State(initialValue: page)
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(settled == page ? [page] : [settled, page], id: \.self) { one in
+                content(one).opacity(one == page ? 1 : 0).disabled(one != page).accessibilityHidden(one != page)
+            }
+        }
+        .task(id: page) {
+            guard settled != page, (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+            settled = page
+        }
     }
 }
 
@@ -164,7 +234,8 @@ private struct EvenlyPadded: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let widths = widths(proposal.width, subviews)
         let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
-        return CGSize(width: widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)), height: height)
+        // The width it was given and not the sum, which rounding can leave a hair wider: that would widen the whole panel.
+        return CGSize(width: proposal.width ?? widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)), height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -176,35 +247,16 @@ private struct EvenlyPadded: Layout {
     }
 }
 
-/// An icon on a soft square of its color, marking one part of a panel.
-struct PanelIcon: View {
-    let symbol: String
-    let tint: Color
-    var size: CGFloat = 26
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: size * 0.5, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: size, height: size)
-            .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: size * 0.27, style: .continuous))
-    }
-}
-
-/// A part to switch on: its icon, its name and what it does, and a switch; what it takes, under it while it's on.
+/// A part to switch on: a box to tick, its name, and what it does behind an info sign; what it takes, under its name while
+/// it's on.
 struct PanelSwitchRow<Detail: View>: View {
     @Binding var isOn: Bool
-    let symbol: String
-    let tint: Color
     let title: LocalizedStringKey
     let note: LocalizedStringKey
     let detail: Detail
 
-    init(isOn: Binding<Bool>, symbol: String, tint: Color, title: LocalizedStringKey, note: LocalizedStringKey,
-         @ViewBuilder detail: () -> Detail) {
+    init(isOn: Binding<Bool>, title: LocalizedStringKey, note: LocalizedStringKey, @ViewBuilder detail: () -> Detail) {
         _isOn = isOn
-        self.symbol = symbol
-        self.tint = tint
         self.title = title
         self.note = note
         self.detail = detail()
@@ -212,26 +264,23 @@ struct PanelSwitchRow<Detail: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 10) {
-                PanelIcon(symbol: symbol, tint: isOn ? tint : .secondary, size: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.body.weight(.medium))
-                    Text(note).noteStyle()
+            HStack(spacing: 8) {
+                Toggle(isOn: $isOn) {
+                    Text(title).font(PanelText.row.weight(isOn ? .medium : .regular))
+                        .foregroundStyle(isOn ? CompositorAppearance.ink.opacity(0.92) : CompositorAppearance.rowText)
                 }
-                Spacer(minLength: 8)
-                Toggle(isOn: $isOn) { Text(title) }
-                    .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                .toggleStyle(.studio)
+                Spacer(minLength: 0)
+                StudioInfo(note).flushTrailing()
             }
-            .contentShape(Rectangle())
-            .onTapGesture { isOn.toggle() }
-            if isOn { detail.padding(.leading, 34) }
+            if isOn { detail.padding(.leading, 21) }
         }
     }
 }
 
 extension PanelSwitchRow where Detail == EmptyView {
-    init(isOn: Binding<Bool>, symbol: String, tint: Color, title: LocalizedStringKey, note: LocalizedStringKey) {
-        self.init(isOn: isOn, symbol: symbol, tint: tint, title: title, note: note) { EmptyView() }
+    init(isOn: Binding<Bool>, title: LocalizedStringKey, note: LocalizedStringKey) {
+        self.init(isOn: isOn, title: title, note: note) { EmptyView() }
     }
 }
 
@@ -250,17 +299,13 @@ struct PanelTile: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 15, weight: .medium))
-                Text(title).font(PanelText.tiny).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.85)
+                // As tall for every symbol, so the names of a row of tiles stand on one line.
+                Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(height: 18)
+                Text(title).font(PanelText.tiny).lineLimit(1).allowsTightening(true).minimumScaleFactor(0.8).padding(.horizontal, 2)
             }
-            .foregroundStyle(selected ? Color.accentColor : .primary)
+            .foregroundStyle(CompositorAppearance.ink.opacity(selected ? 0.95 : 0.78))
             .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
-            .background(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06),
-                        in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous)
-                    .strokeBorder(selected ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
-            }
+            .studioChoice(selected)
             .opacity(isEnabled ? 1 : 0.4)
             .contentShape(Rectangle())
         }

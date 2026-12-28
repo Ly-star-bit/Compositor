@@ -31,14 +31,21 @@ struct HueSaturationSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // The range and the tools that pick it from the picture, Reset across from them.
-            HStack(spacing: 10) {
-                Picker("Range", selection: settings.range) {
+        PanelRows {
+            // The range and the tool that finds it in the picture, Reset across from them.
+            PanelRow("Range") {
+                StudioPopUp("Range", selection: settings.range, shows: current.range.title) {
                     ForEach(ColorRange.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.menu).labelsHidden().fixedSize().disabled(current.colorize)
-                samplingControls
+                .disabled(current.colorize)
+                if !current.colorize {
+                    StudioToolButton(symbol: "hand.point.up.left", isOn: session.hueTargeting) {
+                        session.hueSampleMode = nil
+                        session.hueTargeting.toggle()
+                    }
+                    .help("Targeted adjustment: drag on the image to change that color's saturation, or its hue with Command held")
+                    .accessibilityLabel("Targeted adjustment")
+                }
                 Spacer()
                 Button("Reset") { settings.wrappedValue = current.colorize ? .colorizeStart : HueSaturationSettings() }
             }
@@ -46,9 +53,10 @@ struct HueSaturationSheet: View {
             slider("Saturation", value: settings.saturation, range: saturationRange, unit: "", track: saturationTrack,
                    reset: resetValues.saturation)
             slider("Lightness", value: settings.lightness, range: -100...100, unit: "",
-                   track: .opposing(.black, .white), reset: resetValues.lightness)
+                   track: .opposing(NSColor(white: 0.24, alpha: 1), NSColor(white: 0.84, alpha: 1)), reset: resetValues.lightness)
             if showsSpectrum {
-                SpectrumEditor(settings: settings)
+                SpectrumEditor(settings: settings).rowGap()
+                samplingControls.rowGap()
                 Toggle("Apply outside this range instead", isOn: settings.invertRange)
             }
             Toggle("Colorize", isOn: Binding(get: { current.colorize }, set: { colorize in
@@ -64,72 +72,39 @@ struct HueSaturationSheet: View {
             } buttons: {
                 Button { session.cancelHueSaturation() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
                 Button { Task { await session.commitHueSaturation() } } label: { Text("OK").footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
             }
+            .rowGap()
         }
-        .padding(24).frame(width: 460).fixedSize()
+        .panelFrame(width: 460).fixedSize(horizontal: false, vertical: true)
     }
 
-    /// The targeted tool drags on the image; eyedroppers set the selected range from it.
+    /// The eyedroppers that set the selected range from the image. Only shown once they do something: a color range is
+    /// selected, and not Colorize.
     private var samplingControls: some View {
-        HStack(spacing: 6) {
-            if !current.colorize {
-                Button {
-                    session.hueSampleMode = nil
-                    session.hueTargeting.toggle()
-                } label: {
-                    Image(systemName: "hand.point.up.left").frame(width: 28, height: 24)
+        PanelRow("Sample") {
+            ForEach(HueSampleMode.allCases, id: \.self) { mode in
+                StudioToolButton(symbol: mode.symbol, badge: mode.badge, isOn: session.hueSampleMode == mode) {
+                    session.hueTargeting = false
+                    session.hueSampleMode = session.hueSampleMode == mode ? nil : mode
                 }
-                .buttonStyle(.plain)
-                .background(session.hueTargeting ? Color.accentColor.opacity(0.25) : CompositorAppearance.ink.opacity(0.06),
-                            in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
-                .help("Targeted adjustment: drag on the image to change that color's saturation, or its hue with Command held")
-                .accessibilityLabel("Targeted adjustment")
-            }
-            // Only shown once they do something: a color range is selected, and not Colorize.
-            if showsSpectrum {
-                Divider().frame(height: 16)
-                ForEach(HueSampleMode.allCases, id: \.self) { mode in
-                    Button {
-                        session.hueTargeting = false
-                        session.hueSampleMode = session.hueSampleMode == mode ? nil : mode
-                    } label: {
-                        eyedropper(mode)
-                    }
-                    .buttonStyle(.plain)
-                    .background(session.hueSampleMode == mode ? Color.accentColor.opacity(0.25) : CompositorAppearance.ink.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
-                    .help(mode.help)
-                    .accessibilityLabel(mode.label)
-                }
+                .help(mode.help)
+                .accessibilityLabel(mode.label)
             }
         }
-    }
-
-    /// The eyedropper, with a plus or minus badge for Add and Remove.
-    private func eyedropper(_ mode: HueSampleMode) -> some View {
-        ZStack(alignment: .bottomTrailing) {
-            Image(systemName: mode.symbol)
-            if let badge = mode.badge {
-                Image(systemName: badge)
-                    .font(.system(size: 8, weight: .semibold))
-                    .offset(x: 3, y: 1)
-            }
-        }
-        .frame(width: 28, height: 24)
     }
 
     /// A colored slider plus an exact field. A double-click on the title or knob resets that one value.
     private func slider(_ title: LocalizedStringResource, value: Binding<Double>, range: ClosedRange<Double>, unit: String,
                         track: CameraRawSliderTrack, reset: Double) -> some View {
         HStack(spacing: 10) {
-            Text(title).rowLabel(.body).frame(width: 76, alignment: .leading)
+            Text(title).panelRowName(quiet: value.wrappedValue == 0)
                 .onTapGesture(count: 2) { value.wrappedValue = reset }
                 .scrubbable(sensitivity: 1, value: value, range: range)
             CameraRawSlider(value: value.wrappedValue, range: range, track: track, help: "\(String(localized: title)). Double-click to reset.",
-                            onChange: { value.wrappedValue = $0.rounded() }, onReset: { value.wrappedValue = reset })
+                            moved: value.wrappedValue != 0, onChange: { value.wrappedValue = $0.rounded() }, onReset: { value.wrappedValue = reset })
             TextField(title, value: value, format: .number.precision(.fractionLength(0)))
-                .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
+                .sliderField(unit, quiet: value.wrappedValue == 0)
                 .arrowSteps(value: { value.wrappedValue },
                             change: { value.wrappedValue = min(range.upperBound, max(range.lowerBound, $0.rounded())) })
                 // A field's own submit swallows Return, so it confirms the window itself, as OK does.
@@ -137,7 +112,6 @@ struct HueSaturationSheet: View {
                     value.wrappedValue = min(range.upperBound, max(range.lowerBound, value.wrappedValue))
                     Task { await session.commitHueSaturation() }
                 }
-                .unitSuffix(unit)
         }
     }
 }
@@ -147,7 +121,7 @@ struct HueSaturationSheet: View {
 struct SpectrumEditor: View {
     @Binding var settings: HueSaturationSettings
     @State private var dragging: Int?
-    private let slices = 72
+    private let slices = 180
 
     var body: some View {
         VStack(spacing: 5) {
@@ -166,11 +140,11 @@ struct SpectrumEditor: View {
                 let hue = Double(slice) / Double(slices) * 360
                 let shown = after ? HueSaturationFilter.shiftedHue(hue, settings: settings) : hue
                 context.fill(Path(CGRect(x: CGFloat(slice) * width, y: 0, width: width + 0.5, height: size.height)),
-                             with: .color(Color(hue: shown / 360, saturation: 1, brightness: 1)))
+                             with: .color(Color(hue: shown / 360, saturation: 0.72, brightness: 0.86)))
             }
         }
-        .frame(height: 16)
-        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .frame(height: 14)
+        .clipShape(RoundedRectangle(cornerRadius: PanelCorner.small, style: .continuous))
     }
 
     /// Outer marks are the falloff shoulders; inner bars are the full-strength range.

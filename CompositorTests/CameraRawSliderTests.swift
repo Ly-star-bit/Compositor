@@ -99,7 +99,7 @@ struct CameraRawSliderTests {
         let gray = try #require(chroma.first)
         let red = try #require(chroma.last)
         #expect(abs(gray.redComponent - gray.greenComponent) < 0.05)
-        #expect(red.redComponent > red.greenComponent + 0.4)
+        #expect(red.redComponent > red.greenComponent + 0.3)
         #expect(CameraRawSliderTrack.plain.colors == nil)
     }
 

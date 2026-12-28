@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The Navigator: a minimap in the canvas's top right corner, shown from 300% zoom, when the view is a small part of
-/// the document. The whole document in small, with a box in the accent color around what the canvas shows; clicking
+/// the document. The whole document in small, with a white box around what the canvas shows; clicking
 /// or dragging in it moves the view there. Its picture is redrawn a moment after edits settle, and only while it shows.
 struct NavigatorMinimap: View {
     @Bindable var session: EditorSession
@@ -33,7 +33,9 @@ struct NavigatorMinimap: View {
                 let shown = geometry.thumbnailRect(for: session.viewport.visibleDocumentRect(documentSize: document.size))
                     .intersection(geometry.imageRect)
                 if !shown.isNull, !shown.isEmpty {
-                    Rectangle().strokeBorder(Color.accentColor, lineWidth: 2.5)
+                    // White between two dark lines, so it shows on a light picture and on a dark one.
+                    Rectangle().strokeBorder(.black.opacity(0.55), lineWidth: 3.5)
+                        .overlay { Rectangle().strokeBorder(.white, lineWidth: 1.5).padding(1) }
                         .frame(width: max(3, shown.width), height: max(3, shown.height))
                         .offset(x: shown.minX, y: shown.minY)
                         .allowsHitTesting(false)

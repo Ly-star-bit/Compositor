@@ -114,21 +114,21 @@ struct ImageSizeSheet: View {
         }
     }
 
-    var body: some View { sheet.roundedControls().panelSurface().toggleStyle(.checkbox) }
+    var body: some View { sheet.roundedControls().panelSurface().toggleStyle(.studio) }
     @ViewBuilder private var sheet: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        PanelRows {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Image Size").font(PanelText.heading)
                 Text("Current: \(document.width) × \(document.height) pixels").noteStyle()
             }
-            HStack(spacing: 10) {
-                Text("Units").rowLabel(.body).frame(width: 75, alignment: .leading)
-                Picker("Units", selection: $unit) {
+            PanelRow("Units") {
+                StudioPopUp("Units", selection: $unit, shows: unit.localized) {
                     ForEach(units.filter { resample || ($0 != "Pixels" && $0 != "Percent") }, id: \.self) { Text($0.localized) }
-                }.labelsHidden().fixedSize()
+                }
             }
+            .rowGap(10)
             HStack(spacing: 10) {
-                Text("Width").rowLabel(.body).frame(width: 75, alignment: .leading)
+                Text("Width").panelRowName()
                     .scrubbable(sensitivity: scrubSensitivity(isWidth: true),
                                 value: dimension(isWidth: true), range: scrubRange(isWidth: true), step: 1)
                     .disabled(!canScrubDimensions)
@@ -137,7 +137,7 @@ struct ImageSizeSheet: View {
                     .arrowSteps(value: { dimension(isWidth: true).wrappedValue }, change: { stepDimension(isWidth: true, to: $0) })
             }
             HStack(spacing: 10) {
-                Text("Height").rowLabel(.body).frame(width: 75, alignment: .leading)
+                Text("Height").panelRowName()
                     .scrubbable(sensitivity: scrubSensitivity(isWidth: false),
                                 value: dimension(isWidth: false), range: scrubRange(isWidth: false), step: 1)
                     .disabled(!canScrubDimensions)
@@ -145,9 +145,9 @@ struct ImageSizeSheet: View {
                     .frame(width: 140).unitSuffix(CanvasUnit(rawValue: unit)?.short ?? "")
                     .arrowSteps(value: { dimension(isWidth: false).wrappedValue }, change: { stepDimension(isWidth: false, to: $0) })
             }
-            Toggle("Lock aspect ratio", isOn: $locked).disabled(!resample).padding(.leading, 85)
+            Toggle("Lock aspect ratio", isOn: $locked).disabled(!resample).panelRowInset()
             HStack(spacing: 10) {
-                Text("Resolution").rowLabel(.body).frame(width: 75, alignment: .leading)
+                Text("Resolution").panelRowName()
                     .scrubbable(sensitivity: 1, value: $resolution, range: 1...9600, step: 1)
                 TextField("Resolution", value: $resolution, format: SizeFormat())
                     .frame(width: 140).unitSuffix("pixels/inch".localized)
@@ -161,7 +161,7 @@ struct ImageSizeSheet: View {
                         lastResolution = new
                     }
             }
-            Toggle("Resample", isOn: $resample).padding(.leading, 85).onChange(of: resample) { _, enabled in
+            Toggle("Resample", isOn: $resample).panelRowInset().onChange(of: resample) { _, enabled in
                 if !enabled {
                     width = Double(document.width)
                     height = Double(document.height)
@@ -170,27 +170,27 @@ struct ImageSizeSheet: View {
                 }
             }
             if resample {
-                HStack(spacing: 10) {
-                    Text("Sampling").rowLabel(.body).frame(width: 75, alignment: .leading)
-                    Picker("Sampling", selection: $sampling) {
+                PanelRow("Sampling") {
+                    StudioPopUp("Sampling", selection: $sampling, shows: sampling.rawValue.localized) {
                         ForEach(LayerSampling.allCases, id: \.self) { Text($0.rawValue.localized).tag($0) }
-                    }.labelsHidden().fixedSize()
+                    }
                 }
                 Text("Resizes layer pixels and applies existing transforms. Undo restores the originals.").noteStyle()
             } else {
                 Text("Only print dimensions and resolution change. Pixels stay unchanged.").noteStyle()
             }
             Text(valid ? "Result: \(Int(width.rounded())) × \(Int(height.rounded())) pixels" : "Use 1–\(DocumentLimits.maxSide.formatted()) pixels per side, up to \(DocumentLimits.maxSurfaceMegapixels) megapixels, and 1–9,600 pixels/inch.")
-                .font(PanelText.note).foregroundStyle(valid ? CompositorAppearance.secondaryText : .orange).fixedSize(horizontal: false, vertical: true)
+                .font(PanelText.note).foregroundStyle(valid ? CompositorAppearance.secondaryText : CompositorAppearance.warning).fixedSize(horizontal: false, vertical: true)
             PanelFooter {
                 Button { finish(nil) } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
                 Button {
                     guard valid else { return }
                     finish(ImageSizeOptions(width: Int(width.rounded()), height: Int(height.rounded()),
                         resolution: resolution, sampling: sampling))
-                } label: { Text("Resize").footerTitle() }.configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                } label: { Text("Resize").footerTitle() }.configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
                     .disabled(!valid)
             }
+            .rowGap()
         }.textFieldStyle(.compositor).padding(24).frame(width: 380)
     }
 }

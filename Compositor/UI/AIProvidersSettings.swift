@@ -79,7 +79,7 @@ struct AIProvidersSettings: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(chosen ? CompositorAppearance.ink.opacity(0.92) : Color.secondary)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(Self.name(config)).font(AISettingsText.name)
                         Text(config.kind.title).noteStyle()
@@ -195,7 +195,7 @@ struct AIProvidersSettings: View {
                     } else if workflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text("No workflow for \(workflowTask.title) yet.").foregroundStyle(.secondary)
                     } else if let problem = ComfyWorkflow.problem(in: workflow) {
-                        Text(problem).foregroundStyle(.orange)
+                        Text(problem).foregroundStyle(CompositorAppearance.warning)
                     } else {
                         Text("Ready for \(workflowTask.title).").foregroundStyle(.secondary)
                     }

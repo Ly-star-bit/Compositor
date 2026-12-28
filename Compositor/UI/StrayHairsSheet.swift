@@ -6,10 +6,8 @@ struct StrayHairsSheet: View {
     @Bindable var edit: StrayHairsEdit
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Takes flyaway strands out of the background, onto a new layer. The photo stays as it is.")
-                .noteStyle()
-            PanelSliders {
+        PanelRows {
+            Group {
                 PanelSlider(title: "Amount", value: value(\.amount), range: StrayHairsSettings.percent, unit: "%")
                     .help("From only the plainest single strands to nearly all, and closer to the hair")
                 PanelSlider(title: "Strand Thickness", value: value(\.thickness), range: StrayHairsSettings.thicknessRange, unit: "px", decimals: 1)
@@ -19,10 +17,11 @@ struct StrayHairsSheet: View {
             }
             .disabled(!edit.isReady)
             if let text = edit.problem ?? edit.note {
-                Text(text).foregroundStyle(edit.problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange)).fixedSize(horizontal: false, vertical: true)
+                Text(text).font(PanelText.note).foregroundStyle(edit.problem == nil ? AnyShapeStyle(CompositorAppearance.secondaryText) : AnyShapeStyle(CompositorAppearance.warning)).fixedSize(horizontal: false, vertical: true)
             }
             PanelFooter {
                 Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.showStrayHairs() }))
+                StudioInfo("Takes flyaway strands out of the background, onto a new layer. The photo stays as it is.")
             } buttons: {
                 if edit.isWorking || edit.isApplying {
                     ProgressView().controlSize(.small)
@@ -31,10 +30,11 @@ struct StrayHairsSheet: View {
                 }
                 Button { session.cancelRemoveStrayHairs() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
                 Button { Task { await session.commitRemoveStrayHairs() } } label: { Text("OK").footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent).disabled(!edit.canFinish)
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary).disabled(!edit.canFinish)
             }
+            .rowGap()
         }
-        .padding(24).frame(width: 380).fixedSize()
+        .panelFrame(width: 380).fixedSize(horizontal: false, vertical: true)
     }
 
     private func value(_ key: WritableKeyPath<StrayHairsSettings, Double>) -> Binding<Double> {

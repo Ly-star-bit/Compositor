@@ -80,8 +80,8 @@ import Testing
         // The list's top edge and the panel's, in window coordinates: the drag ends between them, over the controls.
         let scroll = try #require(rig.table.enclosingScrollView)
         let listTop = scroll.convert(NSPoint(x: 0, y: scroll.isFlipped ? 0 : scroll.bounds.maxY), to: nil).y
-        let controls = listTop + 45
-        #expect(controls < rig.host.frame.height - 20, "the controls are above the list")
+        let controls = rig.host.frame.height - rig.session.layerControlsFrame.midY
+        #expect(controls > listTop, "the controls are above the list")
         let path = [start.y + 10, start.y + 40, listTop - 10, listTop + 15, controls, controls]
         var steps: [(top: CGFloat, listTop: CGFloat, target: Int?, pointerAboveList: Bool)] = []
         var shots: [Data] = []

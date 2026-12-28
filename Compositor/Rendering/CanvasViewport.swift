@@ -12,6 +12,8 @@ struct CanvasViewport: Equatable {
     /// imported fits the window but stops at actual pixels, so a small image shows at its real size, not blown up.
     private(set) var fitEnlarges = false
     static let zoomRange: ClosedRange<CGFloat> = 0.001...32
+    /// Left clear round a canvas that fits, both sides together: room for the transform box's handles.
+    static let fitMargins: CGFloat = 44
     static let keyboardZoomLevels: [CGFloat] = [0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0,
                                               0.5, 2.0 / 3.0, 1, 1.25, 1.5, 2,
                                               3, 4, 5, 6, 8, 12, 16]
@@ -38,8 +40,8 @@ struct CanvasViewport: Equatable {
     mutating func fit(documentSize: CGSize, enlarging: Bool = false) {
         fitEnlarges = enlarging
         guard viewSize.width > 0, viewSize.height > 0 else { followsFit = true; return }
-        let fitted = min(max(1, viewSize.width - 96) / documentSize.width,
-                         max(1, viewSize.height - 96) / documentSize.height) * backingScale
+        let fitted = min(max(1, viewSize.width - Self.fitMargins) / documentSize.width,
+                         max(1, viewSize.height - Self.fitMargins) / documentSize.height) * backingScale
         zoom = clamp(enlarging ? fitted : min(1, fitted))
         pan = .zero
         followsFit = true

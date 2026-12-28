@@ -66,8 +66,11 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     /// `showsCloseButton` for a panel with no Cancel or Done of its own to close it by, such as the Retouch menu's.
-    /// `sizing` for one that can be made larger.
-    func show(title: String, content: some View, placement: FloatingPanelPlacement = .automatic, showsCloseButton: Bool = false, sizing: Sizing? = nil) {
+    /// `sizing` for one that can be made larger. `column` for a dialog that goes in the window's right column, where it covers
+    /// none of the photo; without a column to go in it opens as the others do.
+    func show(title: String, content: some View, placement: FloatingPanelPlacement = .automatic, showsCloseButton: Bool = false, sizing: Sizing? = nil,
+              column: StudioColumn.Fit? = nil) {
+        if let column, StudioColumn.shared.open(identifier, title: title, fit: column, content: content) { return }
         self.placement = placement
         self.sizing = sizing
         let panel = self.panel ?? makePanel()
@@ -78,7 +81,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         // and SwiftUI's measurement invalidates layout re-entrantly, which AppKit treats
         // as a fatal exception.
         let host = NSHostingView(rootView: AnyView(content.roundedControls().panelSurface()
-            .toggleStyle(.checkbox).panelTitle(title)))
+            .toggleStyle(.studio).panelTitle(title)))
         // Docked panels fill the window we size. An intrinsic SwiftUI height of zero (a scroll view
         // waiting for a proposed height) must not collapse the content.
         if placement == .dockedToMainWindowRight || sizing != nil {
@@ -149,6 +152,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     /// Hides the panel without reporting a close.
     func close() {
+        StudioColumn.shared.close(identifier)
         guard let panel, panel.isVisible else { return }
         remember(panel)
         removeFrameObserver()
@@ -199,14 +203,19 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     /// Screen-space frame of the editor's canvas area, falling back to the window's.
     static func canvasRect(in window: NSWindow) -> NSRect? {
+        guard window.contentView != nil else { return nil }
+        guard let canvas = canvas(in: window) else { return window.frame }
+        return window.convertToScreen(canvas.convert(canvas.bounds, to: nil))
+    }
+
+    /// The editor's canvas in `window`.
+    static func canvas(in window: NSWindow) -> CanvasView? {
         func find(_ view: NSView) -> CanvasView? {
             if let canvas = view as? CanvasView { return canvas }
             for child in view.subviews { if let canvas = find(child) { return canvas } }
             return nil
         }
-        guard let content = window.contentView else { return nil }
-        guard let canvas = find(content) else { return window.frame }
-        return window.convertToScreen(canvas.convert(canvas.bounds, to: nil))
+        return window.contentView.flatMap(find)
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -265,6 +274,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     /// Returns keyboard focus to a panel, e.g. after a click on the canvas.
     static func refocus(_ identifier: NSUserInterfaceItemIdentifier) {
+        if StudioColumn.shared.refocus(identifier) { return }
         NSApp.windows.first { $0.identifier == identifier && $0.isVisible }?.makeKey()
     }
 }

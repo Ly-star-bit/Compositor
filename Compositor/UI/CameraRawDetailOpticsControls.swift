@@ -7,7 +7,7 @@ struct CameraRawDetailControls: View {
     private var detail: CameraRawDetailSettings { session.filterEdit?.panelDetail ?? CameraRawDetailSettings() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             RawGroupTitle(title: "Sharpening", first: true)
             sharpenSlider("Amount", \.sharpenAmount, range: CameraRawDetailSettings.sharpenAmountRange, decimals: 0, reset: 0,
                           help: "Controls how strong the sharpening is.")
@@ -76,17 +76,17 @@ struct CameraRawOpticsControls: View {
     private var optics: CameraRawOpticsSettings { session.filterEdit?.panelOptics ?? CameraRawOpticsSettings() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             // The profile's measured fringing is taken out in its place.
             let isMeasured = optics.usesLens && optics.lens?.red.isEmpty == false
             Toggle("Remove Chromatic Aberration", isOn: binding(\.removeChromaticAberration))
                 .disabled(isMeasured)
                 .help(isMeasured ? "The lens profile already takes out the color fringing measured for this lens."
                       : "Pulls red and blue fringes apart toward the center to reduce color edging.")
-                .frame(minHeight: 22)
+                .frame(minHeight: CameraRawControls.rowHeight)
             Toggle("Enable Lens Profile Corrections", isOn: enablesProfile)
                 .help("Corrects by the measurements of the lens the photo was taken with, or generically when none is chosen.")
-                .frame(minHeight: 22)
+                .frame(minHeight: CameraRawControls.rowHeight)
             if optics.enableLensProfile {
                 CameraRawLensControls(session: session)
                 opticsSlider("Distortion", \.profileDistortion, range: CameraRawOpticsSettings.unitRange, reset: 100,
@@ -100,18 +100,14 @@ struct CameraRawOpticsControls: View {
             opticsSlider("Distortion", \.distortion, range: CameraRawOpticsSettings.toneRange, reset: 0,
                          help: "Straightens barrel or pincushion bending.")
             RawGroupTitle(title: "Defringe") {
-                Button {
+                RawEyedropper(isArmed: session.filterEdit?.samplesDefringe == true) {
                     session.filterEdit?.samplesDefringe.toggle()
                     session.brushRevision += 1
-                } label: {
-                    Image(systemName: "eyedropper")
                 }
-                .buttonStyle(.borderless)
-                .tint(session.filterEdit?.samplesDefringe == true ? Color.accentColor : Color.secondary)
                 .help("Click a purple or green fringe to set its hue range.")
             }
             if session.filterEdit?.samplesDefringe == true {
-                Text("Click the fringe on the layer. Click the eyedropper again to stop.").noteStyle()
+                Text("Click the fringe on the layer. Click the eyedropper again to stop.").rawNote()
             }
             opticsSlider("Purple Amount", \.purpleAmount, range: CameraRawOpticsSettings.unitRange, reset: 0,
                          help: "Weakens purple fringes inside the purple hue range.")
@@ -160,18 +156,20 @@ struct CameraRawOpticsControls: View {
     private func hueRange(_ title: LocalizedStringResource, low: WritableKeyPath<CameraRawOpticsSettings, Double>,
                           high: WritableKeyPath<CameraRawOpticsSettings, Double>, help: LocalizedStringResource) -> some View {
         // Where the range starts and where it ends, each on the whole hue circle.
-        HStack(spacing: 8) {
+        let start: Double = low == \.purpleHueLow ? 270 : 60, end: Double = high == \.purpleHueHigh ? 310 : 120
+        return HStack(spacing: 0) {
             Text(title).rawName().help(help)
             CameraRawSlider(value: optics[keyPath: low], range: CameraRawOpticsSettings.hueRange, track: .spectrum(180),
-                            help: "Start of the hue range, in degrees.",
+                            help: "Start of the hue range, in degrees.", moved: optics[keyPath: low] != start,
                             onChange: { value in update { $0.cameraRaw.optics[keyPath: low] = value.rounded() } },
-                            onReset: { update { $0.cameraRaw.optics[keyPath: low] = low == \.purpleHueLow ? 270 : 60 } })
+                            onReset: { update { $0.cameraRaw.optics[keyPath: low] = start } })
+                .padding(.trailing, 10)
             CameraRawSlider(value: optics[keyPath: high], range: CameraRawOpticsSettings.hueRange, track: .spectrum(180),
-                            help: "End of the hue range, in degrees.",
+                            help: "End of the hue range, in degrees.", moved: optics[keyPath: high] != end,
                             onChange: { value in update { $0.cameraRaw.optics[keyPath: high] = value.rounded() } },
-                            onReset: { update { $0.cameraRaw.optics[keyPath: high] = high == \.purpleHueHigh ? 310 : 120 } })
+                            onReset: { update { $0.cameraRaw.optics[keyPath: high] = end } })
         }
-        .frame(height: 24)
+        .frame(height: CameraRawControls.rowHeight)
     }
 
     private func update(_ change: (inout FilterSettings) -> Void) {

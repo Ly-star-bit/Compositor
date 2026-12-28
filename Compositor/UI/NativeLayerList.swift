@@ -12,8 +12,8 @@ struct NativeLayerList: NSViewRepresentable {
         table.headerView = nil
         table.backgroundColor = .clear
         table.style = .plain
-        table.rowHeight = 52
-        table.intercellSpacing = NSSize(width: 0, height: 2)
+        table.rowHeight = LayerRow.height(effects: 0)
+        table.intercellSpacing = .zero
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
         // Letters are the tools' and the menus' keys here as on the canvas, never typing to jump to a layer's name.
@@ -35,6 +35,7 @@ struct NativeLayerList: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.documentView = table
+        LayerListEdge.add(to: scroll)
         context.coordinator.update(table)
         return scroll
     }
@@ -99,11 +100,13 @@ struct NativeLayerList: NSViewRepresentable {
             if selectionChanged, let id = activeLayerID, let row = next.firstIndex(where: { $0.id == id }) {
                 table.scrollRowToVisible(row)
             }
-            // Border-only updates: selecting a target never rebuilds thumbnails or canvas pixels.
+            // Selecting a target, or dragging the opacity, never rebuilds thumbnails or canvas pixels.
             let visible = table.rows(in: table.visibleRect)
             if visible.location != NSNotFound {
                 for row in visible.location..<min(next.count, NSMaxRange(visible)) {
-                    (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? LayerCell)?.updateTarget()
+                    guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? LayerCell else { continue }
+                    cell.updateTarget()
+                    cell.showBlending(next[row])
                 }
             }
             // A rename — double-click, the row's menu, or the Layer menu — is typed in the row itself.
@@ -382,8 +385,9 @@ struct NativeLayerList: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            52 + CGFloat(rows[row].effects?.kinds.count ?? 0) * 24
+            LayerRow.height(effects: rows[row].effects?.kinds.count ?? 0)
         }
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { LayerRowView() }
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let identifier = NSUserInterfaceItemIdentifier("layerCell")
             let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? LayerCell ?? LayerCell()
@@ -1062,6 +1066,7 @@ final class LayerTableView: NSTableView {
         content.addSubview(picture, positioned: .above, relativeTo: nil)
         let marker = NSView(frame: .zero)
         marker.wantsLayer = true
+        let ink: NSColor = CompositorAppearance.isLight(effectiveAppearance) ? .black : .white
         addSubview(marker)
         // The Layers panel readies its controls for the drag now, in case it leaves the list and comes straight back.
         session?.layerDragIsOutside = true
@@ -1096,9 +1101,11 @@ final class LayerTableView: NSTableView {
                 target = candidate
                 let rows = displayedRows
                 if candidate.intoFolder {
-                    marker.frame = rect(ofRow: candidate.row).insetBy(dx: 2, dy: 1)
-                    marker.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.25).cgColor
-                    marker.layer?.cornerRadius = 5
+                    marker.frame = LayerRowView.plate(in: rect(ofRow: candidate.row))
+                    marker.layer?.backgroundColor = ink.withAlphaComponent(0.12).cgColor
+                    marker.layer?.borderColor = ink.withAlphaComponent(0.6).cgColor
+                    marker.layer?.borderWidth = 1
+                    marker.layer?.cornerRadius = PanelCorner.control
                 } else {
                     let lineY = candidate.row < rows.count ? rect(ofRow: candidate.row).minY : rect(ofRow: rows.count - 1).maxY
                     // Indented to the depth the layer would land at: inside a folder, in line with its layers, and
@@ -1109,9 +1116,10 @@ final class LayerTableView: NSTableView {
                         let clipped = candidate.clippedTo != nil || (!candidate.unclipped && joinsClipping(at: candidate.row))
                         level = depth(of: rows[candidate.row].id) + (clipped ? 1 : 0)
                     } else { level = 0 }
-                    let indent = 4 + CGFloat(min(level, 8)) * 24
-                    marker.frame = NSRect(x: indent, y: max(0, lineY - 1), width: bounds.width - indent - 4, height: 2)
-                    marker.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+                    let indent = LayerRow.thumbnailStart + LayerRow.indent(depth: level, clipped: false)
+                    marker.frame = NSRect(x: indent, y: max(0, lineY - 1.5), width: bounds.width - indent - LayerRow.inset, height: 2)
+                    marker.layer?.backgroundColor = ink.withAlphaComponent(0.85).cgColor
+                    marker.layer?.borderWidth = 0
                     marker.layer?.cornerRadius = 1
                 }
                 marker.isHidden = false
@@ -1262,14 +1270,19 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
     private var effectButtons: [LayerEffectRow] = []
     private let disclosure = NSButton()
     private var indentation: NSLayoutConstraint!
+    /// Before a clipped layer's thumbnail, in the room it steps in by.
+    private let clipMark = NSImageView()
     private let thumbnail = LayerThumbnailButton()
     private let maskThumbnail = LayerThumbnailButton()
     private let disabledMaskMark = MaskDisabledMark(labelWithString: "╱")
-    /// "GIF" after the size of an animated layer, or "16-Bit" or "HDR" after that of a layer keeping more than 8 bits a
+    /// "GIF" after the name of an animated layer, or "16-Bit" or "HDR" after that of a layer keeping more than 8 bits a
     /// channel (`DeepLayer`), gone once it's rasterized to 8.
     private let depthTag = LayerTag()
-    /// Holds the tag inside the row while it shows; hidden, it gives its room back to the size.
-    private var depthTagFits: NSLayoutConstraint!
+    private var depthTagGap: NSLayoutConstraint!
+    private var blendingRoom: NSLayoutConstraint!
+    /// At the row's end, how the layer lies on the ones below where that isn't Normal at 100%.
+    private let blending = NSTextField(labelWithString: "")
+    private var mode = "", opacity = ""
     /// Between the thumbnails: the chain while layer and mask are linked, empty (still clickable) once unlinked.
     private let linkButton = NSButton()
     private var maskGap: NSLayoutConstraint!
@@ -1283,22 +1296,22 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             turn.translateX(by: rect.midX, yBy: rect.midY)
             turn.rotate(byDegrees: 45)
             turn.concat()
-            symbol.draw(in: NSRect(x: -symbol.size.width / 2, y: -symbol.size.height / 2, width: symbol.size.width, height: symbol.size.height))
+            sharp(symbol).draw(in: NSRect(x: -symbol.size.width / 2, y: -symbol.size.height / 2, width: symbol.size.width, height: symbol.size.height))
             return true
         }
         image.isTemplate = true
         return image
     }()
+    /// A symbol to be drawn turned, at four pixels a point: AppKit turns the picture it made of it for the screen, which goes soft.
+    private static func sharp(_ symbol: NSImage) -> NSImage {
+        var rect = NSRect(origin: .zero, size: symbol.size)
+        return symbol.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: NSAffineTransform(transform: AffineTransform(scale: 4))])
+            .map { NSImage(cgImage: $0, size: symbol.size) } ?? symbol
+    }
     private var maskWidth: NSLayoutConstraint!
-    /// Fixed slots keep names aligned while the thumbnails inside take the canvas's shape.
-    private let thumbnailSlot = NSLayoutGuide()
-    private let maskSlot = NSLayoutGuide()
-    private var thumbnailWidth: NSLayoutConstraint!
-    private var thumbnailHeight: NSLayoutConstraint!
-    private var maskThumbnailWidth: NSLayoutConstraint!
-    private var maskThumbnailHeight: NSLayoutConstraint!
     private let nameLabel = NSTextField(labelWithString: "")
-    private let dimensions = NSTextField(labelWithString: "")
+    /// The box round the name while it's typed.
+    private let renameBox = NSBox()
     private var layerID: UUID?
     private weak var session: EditorSession?
 
@@ -1310,22 +1323,28 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         effectRows.translatesAutoresizingMaskIntoConstraints = false
         addSubview(effectRows)
         NSLayoutConstraint.activate([
-            effectRows.leadingAnchor.constraint(equalTo: leadingAnchor),
-            effectRows.trailingAnchor.constraint(equalTo: trailingAnchor),
-            effectRows.topAnchor.constraint(equalTo: topAnchor, constant: 52)
+            effectRows.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LayerRow.inset),
+            effectRows.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -LayerRow.inset),
+            effectRows.topAnchor.constraint(equalTo: topAnchor, constant: LayerRow.height)
         ])
         disclosure.isBordered = false
         disclosure.target = self
         disclosure.action = #selector(toggleExpansion)
+        disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        disclosure.contentTintColor = LayerRow.quiet
+        clipMark.image = NSImage(systemSymbolName: "arrow.turn.down.right", accessibilityDescription: nil)
+        clipMark.symbolConfiguration = .init(pointSize: 9, weight: .medium)
+        clipMark.contentTintColor = LayerRow.quiet
         eye.isBordered = false
+        eye.symbolConfiguration = .init(pointSize: 11, weight: .regular)
+        eye.contentTintColor = LayerRow.quiet
         eye.target = self
         eye.action = #selector(toggleVisibility)
         thumbnail.imageScaling = .scaleProportionallyUpOrDown
         for button in [thumbnail, maskThumbnail] {
             button.isBordered = false
             button.imagePosition = .imageOnly
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 3
+            button.contentTintColor = LayerRow.text
             button.target = self
         }
         thumbnail.action = #selector(selectImage)
@@ -1337,7 +1356,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         linkButton.isBordered = false
         linkButton.title = ""
         linkButton.imagePosition = .imageOnly
-        linkButton.contentTintColor = .secondaryLabelColor
+        linkButton.contentTintColor = LayerRow.quiet
         linkButton.target = self
         linkButton.action = #selector(toggleMaskLink)
         disabledMaskMark.font = .systemFont(ofSize: 32, weight: .medium)
@@ -1348,70 +1367,60 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         // One line, whatever the name holds: a text layer named after a paragraph would otherwise grow the row.
         nameLabel.usesSingleLineMode = true
         nameLabel.maximumNumberOfLines = 1
-        nameLabel.font = .systemFont(ofSize: 13)
-        nameLabel.wantsLayer = true
-        dimensions.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        dimensions.textColor = .secondaryLabelColor
-        for view in [eye, disclosure, thumbnail, linkButton, maskThumbnail, disabledMaskMark, depthTag, nameLabel, dimensions] {
+        nameLabel.focusRingType = .none // The box round it says so.
+        blending.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        blending.textColor = LayerRow.quiet
+        blending.lineBreakMode = .byTruncatingTail
+        renameBox.boxType = .custom
+        renameBox.cornerRadius = PanelCorner.small
+        renameBox.fillColor = NSColor(CompositorAppearance.fieldFill)
+        renameBox.borderColor = LayerRow.quiet
+        renameBox.isHidden = true
+        for view in [eye, clipMark, thumbnail, disclosure, linkButton, maskThumbnail, disabledMaskMark, depthTag, blending, renameBox, nameLabel] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
-        // A faint hairline along the bottom of each row marks where one layer ends and the next begins.
-        let edge = RowEdgeLine()
-        edge.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(edge)
+        indentation = thumbnail.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LayerRow.thumbnailStart)
+        maskWidth = maskThumbnail.widthAnchor.constraint(equalToConstant: 0)
+        maskGap = maskThumbnail.leadingAnchor.constraint(equalTo: thumbnail.trailingAnchor, constant: 0)
+        depthTagGap = depthTag.trailingAnchor.constraint(equalTo: blending.leadingAnchor, constant: 0)
+        blendingRoom = blending.widthAnchor.constraint(lessThanOrEqualToConstant: 76)
+        for view in [eye, clipMark, thumbnail, disclosure, linkButton, maskThumbnail, nameLabel, depthTag, blending] {
+            view.centerYAnchor.constraint(equalTo: topAnchor, constant: LayerRow.height / 2).isActive = true
+        }
         NSLayoutConstraint.activate([
-            edge.leadingAnchor.constraint(equalTo: leadingAnchor), edge.trailingAnchor.constraint(equalTo: trailingAnchor),
-            edge.bottomAnchor.constraint(equalTo: bottomAnchor), edge.heightAnchor.constraint(equalToConstant: 1),
-        ])
-        indentation = disclosure.leadingAnchor.constraint(equalTo: eye.trailingAnchor, constant: 0)
-        addLayoutGuide(thumbnailSlot)
-        addLayoutGuide(maskSlot)
-        maskWidth = maskSlot.widthAnchor.constraint(equalToConstant: 0)
-        maskGap = maskSlot.leadingAnchor.constraint(equalTo: thumbnailSlot.trailingAnchor, constant: 5)
-        thumbnailWidth = thumbnail.widthAnchor.constraint(equalToConstant: 36)
-        thumbnailHeight = thumbnail.heightAnchor.constraint(equalToConstant: 36)
-        maskThumbnailWidth = maskThumbnail.widthAnchor.constraint(equalToConstant: 30)
-        maskThumbnailHeight = maskThumbnail.heightAnchor.constraint(equalToConstant: 30)
-        NSLayoutConstraint.activate([
-            // Its symbol starts a point in, at the panel's 12-point margin.
-            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
-            eye.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
-            eye.widthAnchor.constraint(equalToConstant: 20), eye.heightAnchor.constraint(equalToConstant: 32),
+            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LayerRow.inset),
+            eye.trailingAnchor.constraint(equalTo: leadingAnchor, constant: LayerRow.thumbnailStart),
+            eye.heightAnchor.constraint(equalToConstant: LayerRow.height),
             indentation,
-            disclosure.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
-            disclosure.widthAnchor.constraint(equalToConstant: 16), disclosure.heightAnchor.constraint(equalToConstant: 24),
-            thumbnailSlot.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor, constant: -2),
-            thumbnailSlot.widthAnchor.constraint(equalToConstant: 36),
-            thumbnailSlot.topAnchor.constraint(equalTo: topAnchor), thumbnailSlot.bottomAnchor.constraint(equalTo: topAnchor, constant: 52),
-            thumbnail.centerXAnchor.constraint(equalTo: thumbnailSlot.centerXAnchor),
-            thumbnail.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
-            thumbnailWidth, thumbnailHeight,
+            thumbnail.widthAnchor.constraint(equalToConstant: LayerRow.thumbnail.width),
+            thumbnail.heightAnchor.constraint(equalToConstant: LayerRow.thumbnail.height),
+            // A folder's, over the left of its picture.
+            disclosure.leadingAnchor.constraint(equalTo: thumbnail.leadingAnchor, constant: 2),
+            disclosure.widthAnchor.constraint(equalToConstant: 18), disclosure.heightAnchor.constraint(equalTo: thumbnail.heightAnchor),
+            clipMark.centerXAnchor.constraint(equalTo: thumbnail.leadingAnchor, constant: -9),
             maskGap,
-            linkButton.centerXAnchor.constraint(equalTo: maskSlot.leadingAnchor, constant: -6.5),
-            linkButton.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
+            linkButton.centerXAnchor.constraint(equalTo: maskThumbnail.leadingAnchor, constant: -6.5),
             linkButton.widthAnchor.constraint(equalToConstant: 9), linkButton.heightAnchor.constraint(equalToConstant: 20),
             maskWidth,
-            maskSlot.topAnchor.constraint(equalTo: topAnchor), maskSlot.bottomAnchor.constraint(equalTo: topAnchor, constant: 52),
-            maskThumbnail.centerXAnchor.constraint(equalTo: maskSlot.centerXAnchor),
-            maskThumbnail.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
-            maskThumbnailWidth, maskThumbnailHeight,
-            // Inside the 2 pt selection outline, touching it on the right and bottom.
+            maskThumbnail.heightAnchor.constraint(equalTo: thumbnail.heightAnchor),
             disabledMaskMark.centerXAnchor.constraint(equalTo: maskThumbnail.centerXAnchor),
             disabledMaskMark.centerYAnchor.constraint(equalTo: maskThumbnail.centerYAnchor),
-            nameLabel.leadingAnchor.constraint(equalTo: maskSlot.trailingAnchor, constant: 5),
-            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
-            dimensions.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            dimensions.trailingAnchor.constraint(lessThanOrEqualTo: nameLabel.trailingAnchor),
-            dimensions.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 3),
-            depthTag.leadingAnchor.constraint(equalTo: dimensions.trailingAnchor, constant: 5),
-            depthTag.centerYAnchor.constraint(equalTo: dimensions.centerYAnchor)
+            nameLabel.leadingAnchor.constraint(equalTo: maskThumbnail.trailingAnchor, constant: LayerRow.nameGap),
+            nameLabel.trailingAnchor.constraint(equalTo: depthTag.leadingAnchor, constant: -8),
+            depthTagGap,
+            blending.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -columnMargin),
+            renameBox.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor, constant: -6),
+            renameBox.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -columnMargin),
+            renameBox.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor), renameBox.heightAnchor.constraint(equalToConstant: 22)
         ])
-        depthTagFits = depthTag.trailingAnchor.constraint(lessThanOrEqualTo: nameLabel.trailingAnchor)
-        // A narrow panel truncates the size before the tag.
-        dimensions.lineBreakMode = .byTruncatingTail
-        dimensions.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // The name is what's cut short when the row has no room for everything.
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        nameLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for view in [depthTag, blending] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -1423,44 +1432,38 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
                                      enabled: layer.effects?.isEnabled(kind) == true,
                                      // The same step in as the row above them, so a clipped layer's effects sit
                                      // under its name rather than out to the left of it.
-                                     indent: CGFloat(min(depth, 8)) * 24 + (layer.maskSourceID == nil ? 0 : 24))
+                                     indent: LayerRow.indent(depth: depth, clipped: layer.maskSourceID != nil))
             effectRows.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: effectRows.widthAnchor).isActive = true
             return row
         }
         // A folder steps its contents in by the same distance a clipping mask does; the two add up.
-        indentation.constant = CGFloat(min(depth, 8)) * 24 + (layer.maskSourceID == nil ? 0 : 24)
+        indentation.constant = LayerRow.thumbnailStart + LayerRow.indent(depth: depth, clipped: layer.maskSourceID != nil)
+        clipMark.isHidden = layer.maskSourceID == nil
         disclosure.isHidden = !layer.isGroup
         // While the panel filters, folders list themselves opened; the chevron says so, and collapsing
         // waits until the filter is off (toggling now would change nothing the list shows).
         disclosure.isEnabled = enabled && !session.isFilteringLayers
         disclosure.image = NSImage(systemSymbolName: session.isFilteringLayers || !session.collapsedGroupIDs.contains(layer.id) ? "chevron.down" : "chevron.right", accessibilityDescription: String(localized: "Expand or collapse folder"))
         // Pixel layers and masks show the whole canvas with their pixels where they sit, as Photoshop does;
-        // editable text, adjustments and folders keep a square icon. Pictures redraw only when what they show changes.
+        // editable text, adjustments and folders have a sign. Pictures redraw only when what they show changes.
         let canvas = session.document?.size ?? CGSize(width: 1, height: 1)
         let editableText = layer.liveText != nil
-        let framed = layer.adjustment == nil && !layer.isGroup && !editableText
-        let layerSize = framed ? CanvasThumbnail.fittedSize(canvas: canvas, box: 36) : CGSize(width: 36, height: 36)
-        thumbnailWidth.constant = layerSize.width
-        thumbnailHeight.constant = layerSize.height
         updateThumbnail(for: layer, canvas: canvas)
-        let maskSize = CanvasThumbnail.fittedSize(canvas: canvas, box: 30)
-        maskThumbnailWidth.constant = maskSize.width
-        maskThumbnailHeight.constant = maskSize.height
         let maskKey = ThumbnailKey(image: layer.mask.map { ObjectIdentifier($0.asset.thumbnail) }, transform: layer.maskTransform, canvas: canvas)
         if layerID != layer.id || maskThumbnailKey != maskKey {
-            maskThumbnail.image = layer.mask.map { CanvasThumbnail.mask($0.asset.thumbnail, transform: layer.maskTransform, canvas: canvas, box: 30) }
+            maskThumbnail.image = layer.mask.map { CanvasThumbnail.mask($0.asset.thumbnail, transform: layer.maskTransform, canvas: canvas, box: LayerRow.box(canvas: canvas)) }
             maskThumbnailKey = maskKey
         }
         layerID = layer.id
         maskThumbnail.isHidden = layer.mask == nil
         maskThumbnail.layerID = layer.id
-        maskWidth.constant = layer.mask == nil ? 0 : 30
+        maskWidth.constant = layer.mask == nil ? 0 : LayerRow.thumbnail.width
         disabledMaskMark.isHidden = layer.mask?.isEnabled != false
         thumbnail.isEnabled = !session.showsBusy && !session.isImporting
         maskThumbnail.isEnabled = thumbnail.isEnabled
         let linkable = layer.mask != nil && layer.adjustment == nil && !layer.isGroup
-        maskGap.constant = linkable ? 13 : 5
+        maskGap.constant = layer.mask == nil ? 0 : linkable ? 13 : 4
         linkButton.isHidden = !linkable
         linkButton.image = layer.mask?.isLinked == false ? nil : Self.linkImage
         linkButton.isEnabled = thumbnail.isEnabled
@@ -1475,26 +1478,70 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         layerName = layer.name
         // A reused cell must not carry another row's half-finished rename.
         if renaming, layerID != layer.id { restoreLabel() }
-        if !renaming { nameLabel.stringValue = (layer.maskSourceID == nil ? "" : "↳ ") + layer.name }
-        dimensions.stringValue = layer.liveText != nil ? String(localized: "Text · Double-click to edit")
-            : layer.adjustment != nil ? String(localized: "Adjustment · Double-click") : layer.isGroup ? String(localized: "Folder") : layer.sizeLabel
+        if !renaming { nameLabel.stringValue = layer.name }
+        describe(layer)
         depthTag.text = layer.depthLabel ?? ""
         depthTag.toolTip = layer.gifAnimation != nil ? String(localized: "Animated GIF: select it to show its frames under the canvas")
             : layer.asset?.isHDR == true ? String(localized: "HDR layer: keeps light brighter than white, shown as white")
             : String(localized: "16-bit layer: keeps 16 bits a channel")
-        depthTag.isHidden = layer.depthLabel == nil || layer.maskSourceID != nil
-        depthTagFits.isActive = !depthTag.isHidden
-        if let source = layer.maskSourceID {
-            let sourceName = session.document?.layers.first(where: { $0.id == source })?.name ?? String(localized: "Missing source")
-            dimensions.stringValue = String(localized: "Clipped to \(sourceName)")
-            dimensions.toolTip = String(localized: "Clipping mask based on \(sourceName). Option-click the bottom of its row to release.")
-        } else { dimensions.toolTip = nil }
+        depthTag.isHidden = layer.depthLabel == nil
+        showBlending(layer)
         eye.image = NSImage(systemSymbolName: layer.isVisible ? "eye" : "eye.slash", accessibilityDescription: nil)
         eye.setAccessibilityLabel(layer.isVisible ? String(localized: "Hide \(layer.name)") : String(localized: "Show \(layer.name)"))
         eye.isEnabled = enabled
         eye.layerID = layer.id
         eye.session = session
-        alphaValue = visible ? 1 : 0.35
+        // A layer that doesn't show is faint, but for the eye that shows it again.
+        for part in subviews { part.alphaValue = visible || (part === eye && !layer.isVisible) ? 1 : 0.35 }
+        fitBlending()
+    }
+    /// What the row leaves out, on resting on it: the whole name, what the layer is, and what it's clipped to.
+    private func describe(_ layer: ImageLayer) {
+        var lines = [layer.name, layer.liveText != nil ? String(localized: "Text · Double-click its thumbnail to edit")
+            : layer.adjustment != nil ? String(localized: "Adjustment · Double-click its thumbnail to edit") : layer.isGroup ? String(localized: "Folder") : layer.sizeLabel]
+        if let source = layer.maskSourceID {
+            let sourceName = session?.document?.layers.first(where: { $0.id == source })?.name ?? String(localized: "Missing source")
+            lines.append(String(localized: "Clipping mask based on \(sourceName). Option-click the bottom of its row to release."))
+        }
+        let text = lines.joined(separator: "\n")
+        if toolTip != text { toolTip = text }
+    }
+    /// The layer's mode where that isn't Normal, and its opacity where that isn't 100%.
+    func showBlending(_ layer: ImageLayer) {
+        let mode = layer.blendMode == .normal ? "" : layer.blendMode.title
+        let opacity = layer.opacity == 1 ? "" : "\(Int((layer.opacity * 100).rounded()))%"
+        guard mode != self.mode || opacity != self.opacity else { return }
+        self.mode = mode
+        self.opacity = opacity
+        fitBlending()
+    }
+    /// The opacity is left out where the name would be cut short for it, and both while the name is typed. Where the
+    /// name and the mode alone don't fit either, a long mode gives way too, so the name keeps the larger part.
+    private func fitBlending() {
+        func width(_ text: String, _ font: NSFont) -> CGFloat { text.isEmpty ? 0 : ceil((text as NSString).size(withAttributes: [.font: font]).width) }
+        let small = blending.font ?? .systemFont(ofSize: 11)
+        let both = [mode, opacity].filter { !$0.isEmpty }.joined(separator: " · ")
+        let start = indentation.constant + LayerRow.thumbnail.width + maskGap.constant + maskWidth.constant + LayerRow.nameGap
+        let tag = depthTag.isHidden ? 0 : depthTag.intrinsicContentSize.width + 6
+        // The name as it is on a selected row, its widest, so selecting a row changes nothing beside it.
+        let room = bounds.width - columnMargin - start - width(layerName, .systemFont(ofSize: 12, weight: .medium)) - tag - 12
+        blending.stringValue = renaming ? "" : width(both, small) <= room ? both : mode
+        blendingRoom.isActive = width(blending.stringValue, small) > room
+        depthTagGap.constant = depthTag.isHidden || blending.stringValue.isEmpty ? 0 : -6
+    }
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        fitBlending()
+    }
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        updateSelection()
+    }
+    /// The name stands out on the plate of a selected row.
+    func updateSelection() {
+        let selected = (superview as? NSTableRowView)?.isSelected == true
+        nameLabel.font = .systemFont(ofSize: 12, weight: selected ? .medium : .regular)
+        nameLabel.textColor = selected ? .labelColor : LayerRow.text
     }
     private var maskThumbnailKey: ThumbnailKey?
     func selectEffect(at point: NSPoint, editing: Bool) -> Bool {
@@ -1505,21 +1552,14 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
     func updateTarget() {
         effectButtons.forEach { $0.updateSelection() }
         if let layer = session?.document?.layers.first(where: { $0.id == layerID }),
-           let sourceID = layer.maskSourceID,
-           let source = session?.document?.layers.first(where: { $0.id == sourceID }) {
-            dimensions.stringValue = String(localized: "Clipped to \(source.name)")
-            dimensions.toolTip = String(localized: "Clipping mask based on \(source.name). Option-click the bottom of its row to release.")
-        }
+           layer.maskSourceID != nil { describe(layer) }
         let active = session?.activeLayerID == layerID && session?.selectedLayerIDs.count == 1
         let mask = session?.isMaskSelected == true
-        thumbnail.layer?.borderColor = NSColor.controlAccentColor.cgColor
-        maskThumbnail.layer?.borderColor = NSColor.controlAccentColor.cgColor
-        thumbnail.layer?.borderWidth = active && !mask ? 2 : 0
-        maskThumbnail.layer?.borderWidth = active && mask ? 2 : 0
-        // Shown alone on the canvas, the mask is outlined in the text's color rather than the accent.
-        if active, session?.maskAloneLayer?.id == layerID {
-            effectiveAppearance.performAsCurrentDrawingAppearance { maskThumbnail.layer?.borderColor = NSColor.labelColor.cgColor }
-        }
+        // Which of the two what is done now goes to; with no mask there is nothing to tell apart.
+        let hasMask = session?.document?.layers.first { $0.id == layerID }?.mask != nil
+        thumbnail.outline = active && !mask && hasMask ? NSColor(Studio.mark) : nil
+        // Shown alone on the canvas, the mask is outlined in the text's color.
+        maskThumbnail.outline = !(active && mask) ? nil : session?.maskAloneLayer?.id == layerID ? LayerRow.ink : NSColor(Studio.mark)
     }
     /// Types the layer's name in the row: Return keeps it, Escape leaves it as it was, as does clicking away.
     func beginRenaming() {
@@ -1529,9 +1569,10 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         renaming = true
         nameLabel.isEditable = true
         nameLabel.isSelectable = true
-        nameLabel.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        renameBox.isHidden = false
         nameLabel.delegate = self
         nameLabel.stringValue = layerName
+        fitBlending()
         window?.makeFirstResponder(nameLabel)
         nameLabel.currentEditor()?.selectAll(nil)
     }
@@ -1539,8 +1580,9 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         renaming = false
         nameLabel.isEditable = false
         nameLabel.isSelectable = false
-        nameLabel.layer?.backgroundColor = nil
+        renameBox.isHidden = true
         nameLabel.delegate = nil
+        fitBlending()
     }
     private func endRenaming(keeping: Bool) {
         guard renaming, let session, let layerID else { return }
@@ -1551,7 +1593,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         // Show whatever name the layer ended up with, marked as the row shows it.
         if let layer = session.document?.layers.first(where: { $0.id == layerID }) {
             layerName = layer.name
-            nameLabel.stringValue = (layer.maskSourceID == nil ? "" : "↳ ") + layer.name
+            nameLabel.stringValue = layer.name
         }
         // Hand focus back to the list, so tool shortcuts and the arrow keys work straight away.
         var ancestor = superview
@@ -1613,21 +1655,18 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             ?? (layer.isGroup ? Self.folderIcon
                 : editableText ? Self.adjustmentIcon("textformat", description: String(localized: "Editable text"))
                 : CanvasThumbnail.layer(layer.asset?.thumbnail, transform: layer.transform, canvas: canvas,
-                                       box: 36, lightAppearance: light))
+                                       box: LayerRow.box(canvas: canvas), lightAppearance: light))
         thumbnailKey = key
     }
     @objc private func toggleVisibility() { if let layerID { session?.toggleLayerVisibility(layerID) } }
-    /// Adjustment layers' icons, a little smaller than a bare symbol shows in the thumbnail (roughly
-    /// 15.5 pt instead of 18). Drawn into a 36 pt template image (the thumbnail's size), which the button
-    /// shows 1:1 and still tints; 1.21× the symbol's natural size lands the glyph there.
+    /// Adjustment layers' signs, each drawn into a template image of the thumbnail's size, which the button shows 1:1
+    /// and still tints.
     private static var adjustmentIcons: [String: NSImage] = [:]
-    /// The folder symbol at 80% of the size it would fill the thumbnail slot with.
+    /// The folder symbol, a little right of the middle: the arrow that opens it is at its left.
     private static let folderIcon: NSImage? = {
         guard let symbol = NSImage(systemSymbolName: "folder", accessibilityDescription: String(localized: "Folder")) else { return nil }
-        let fit = 36 * 0.8 / max(symbol.size.width, symbol.size.height)
-        let size = NSSize(width: symbol.size.width * fit, height: symbol.size.height * fit)
-        let icon = NSImage(size: NSSize(width: 36, height: 36), flipped: false) { bounds in
-            symbol.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height))
+        let icon = NSImage(size: LayerRow.thumbnail, flipped: false) { bounds in
+            symbol.draw(in: NSRect(x: bounds.midX + 5 - symbol.size.width / 2, y: bounds.midY - symbol.size.height / 2, width: symbol.size.width, height: symbol.size.height))
             return true
         }
         icon.isTemplate = true
@@ -1638,14 +1677,14 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         if let icon = adjustmentIcons[symbolName] { return icon }
         // In Chinese the text symbol is drawn as the word 格式, in Japanese and others as theirs: the letters in all.
         guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: description)?.withLocale(Locale(identifier: "en")) else { return nil }
-        let size = NSSize(width: symbol.size.width * 1.21, height: symbol.size.height * 1.21)
-        let icon = NSImage(size: NSSize(width: 36, height: 36), flipped: false) { bounds in
+        let size = symbol.size
+        let icon = NSImage(size: LayerRow.thumbnail, flipped: false) { bounds in
             let transform = NSAffineTransform()
             transform.translateX(by: bounds.midX, yBy: bounds.midY)
             // y points up in this image, so a negative angle turns clockwise.
             if quarterTurnClockwise { transform.rotate(byDegrees: -90) }
             transform.concat()
-            symbol.draw(in: NSRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
+            (quarterTurnClockwise ? sharp(symbol) : symbol).draw(in: NSRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
             return true
         }
         icon.isTemplate = true
@@ -1669,25 +1708,27 @@ private final class LayerEffectRow: NSView, NSDraggingSource {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 24).isActive = true
+        heightAnchor.constraint(equalToConstant: LayerRow.effectHeight).isActive = true
         eye.isBordered = false
         eye.image = NSImage(systemSymbolName: enabled ? "eye" : "eye.slash", accessibilityDescription: nil)
         eye.imagePosition = .imageOnly
-        eye.contentTintColor = .secondaryLabelColor
+        eye.symbolConfiguration = .init(pointSize: 10, weight: .regular)
+        eye.contentTintColor = LayerRow.quiet
         eye.target = self; eye.action = #selector(toggle)
         eye.isEnabled = session.canEditLayers
         eye.setAccessibilityLabel(enabled ? String(localized: "Hide \(kind.title)") : String(localized: "Show \(kind.title)"))
         label.font = .systemFont(ofSize: 11)
-        label.textColor = enabled ? .labelColor : .secondaryLabelColor
+        label.textColor = enabled ? LayerRow.text : LayerRow.quiet
         label.lineBreakMode = .byTruncatingTail
         for view in [eye, label] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
         NSLayoutConstraint.activate([
-            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 41 + indent),
+            // Its name in line with the names of layers, its eye before that.
+            eye.trailingAnchor.constraint(equalTo: label.leadingAnchor, constant: -5),
             eye.centerYAnchor.constraint(equalTo: centerYAnchor),
             eye.widthAnchor.constraint(equalToConstant: 20), eye.heightAnchor.constraint(equalToConstant: 22),
-            label.leadingAnchor.constraint(equalTo: eye.trailingAnchor, constant: 8),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LayerRow.thumbnailStart - LayerRow.inset + LayerRow.thumbnail.width + LayerRow.nameGap + indent),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: LayerRow.inset - columnMargin)
         ])
         toolTip = String(localized: "Click to select; double-click to edit; Option-drag to copy \(kind.title.lowercased())")
         setAccessibilityElement(true)
@@ -1743,9 +1784,35 @@ private final class LayerEffectRow: NSView, NSDraggingSource {
     func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
     override func accessibilityPerformPress() -> Bool { select(editing: false); return true }
     @objc private func toggle() { session?.toggleEffect(kind, on: layerID) }
-    func updateSelection() {
-        let selected = session?.selectedEffect == LayerEffectSelection(layerID: layerID, kind: kind)
-        layer?.backgroundColor = selected ? NSColor.controlAccentColor.withAlphaComponent(0.3).cgColor : NSColor.clear.cgColor
+    private var selected = false { didSet { if selected != oldValue { needsDisplay = true } } }
+    func updateSelection() { selected = session?.selectedEffect == LayerEffectSelection(layerID: layerID, kind: kind) }
+    override func draw(_ dirtyRect: NSRect) {
+        guard selected else { return }
+        LayerRow.chosen.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: PanelCorner.control, yRadius: PanelCorner.control).fill()
+    }
+}
+
+/// A row whose plate, when it's selected, stops short of the panel's edges, and is as gray wherever the keyboard is.
+private final class LayerRowView: NSTableRowView {
+    static func plate(in row: NSRect) -> NSRect {
+        NSRect(x: row.minX + LayerRow.inset, y: row.minY, width: row.width - 2 * LayerRow.inset, height: row.height - LayerRow.gap)
+    }
+    override var isEmphasized: Bool { get { false } set {} }
+    override var isSelected: Bool {
+        didSet { for case let cell as LayerCell in subviews { cell.updateSelection() } }
+    }
+    override func drawSelection(in dirtyRect: NSRect) {
+        LayerRow.chosen.setFill()
+        NSBezierPath(roundedRect: Self.plate(in: bounds), xRadius: PanelCorner.control, yRadius: PanelCorner.control).fill()
+    }
+    /// Where an effect, a mask or a layer being dragged would land.
+    override func drawDraggingDestinationFeedback(in dirtyRect: NSRect) {
+        let outline = NSBezierPath(roundedRect: Self.plate(in: bounds).insetBy(dx: 0.5, dy: 0.5), xRadius: PanelCorner.control, yRadius: PanelCorner.control)
+        LayerRow.ink.withAlphaComponent(0.12).setFill()
+        outline.fill()
+        LayerRow.ink.withAlphaComponent(0.6).setStroke()
+        outline.stroke()
     }
 }
 
@@ -1757,9 +1824,26 @@ private final class LayerThumbnailButton: NSButton, NSDraggingSource {
     /// Image thumbnails also load a selection on Cmd-click (masks always do).
     var loadsSelection = false { didSet { updateTrackingAreas() } }
     var cmdClickLoads: Bool { isMaskTarget || loadsSelection }
+    /// Round the picture the tools work on.
+    var outline: NSColor? { didSet { if outline != oldValue { needsDisplay = true } } }
     private var hoverArea: NSTrackingArea?
     private var hovering = false
     private var modifierMonitor: Any?
+
+    /// The picture on its plate, which shows beside one that isn't as wide.
+    override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).addClip()
+        LayerRow.picture.setFill()
+        bounds.fill()
+        super.draw(dirtyRect)
+        NSGraphicsContext.restoreGraphicsState()
+        let width: CGFloat = outline == nil ? 0.5 : 1.5
+        let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: width / 2, dy: width / 2), xRadius: 3 - width / 2, yRadius: 3 - width / 2)
+        edge.lineWidth = width
+        (outline ?? LayerRow.ink.withAlphaComponent(isMaskTarget ? 0.18 : 0.10)).setStroke()
+        edge.stroke()
+    }
 
     // Mask thumbnails show the load-selection cursor while hovered with Cmd held.
     override func updateTrackingAreas() {
@@ -1865,15 +1949,6 @@ extension LayerThumbnailButton {
         context == .withinApplication ? .copy : []
     }
 }
-/// One device pixel, faint: white over the dark list, black over the light one. Ignored by clicks.
-private final class RowEdgeLine: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        let scale = window?.backingScaleFactor ?? 2
-        (CompositorAppearance.isLight(effectiveAppearance) ? NSColor.black.withAlphaComponent(0.1) : .white.withAlphaComponent(0.06)).setFill()
-        NSRect(x: 0, y: 0, width: bounds.width, height: 1 / scale).fill()
-    }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
 /// A layer's eye. Pressing it shows or hides the layer; keeping the button down and dragging up or down the list
 /// gives every eye passed over the same state, as in Photoshop.
 private final class EyeSwipeButton: NSButton {
@@ -1899,14 +1974,14 @@ private final class EyeSwipeButton: NSButton {
         }
     }
 }
-/// A small rounded tag after a layer's size, naming something about its pixels ("16-Bit", "HDR"). Clicks go to the row.
+/// A small rounded tag after a layer's name, naming something about its pixels ("16-Bit", "HDR"). Clicks go to the row.
 private final class LayerTag: NSView {
     var text = "" { didSet { if text != oldValue { invalidateIntrinsicContentSize(); needsDisplay = true } } }
     private var attributed: NSAttributedString {
         NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 9, weight: .medium),
                                                       .foregroundColor: NSColor.secondaryLabelColor])
     }
-    override var intrinsicContentSize: NSSize { NSSize(width: ceil(attributed.size().width) + 10, height: 14) }
+    override var intrinsicContentSize: NSSize { NSSize(width: text.isEmpty ? 0 : ceil(attributed.size().width) + 10, height: 14) }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.quaternaryLabelColor.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()

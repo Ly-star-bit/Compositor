@@ -45,7 +45,7 @@ private nonisolated struct ColorRangeResult: @unchecked Sendable {
 }
 
 extension EditorSession {
-    var canSelectColorRange: Bool { document != nil && colorRange == nil && canEditSelection }
+    var canSelectColorRange: Bool { document != nil && colorRange == nil && effectsEditing == nil && canEditSelection }
 
     /// Opens the panel. The layers are composited away from the main thread: a tall stack takes half a second.
     func beginColorRange() async {

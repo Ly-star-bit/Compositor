@@ -7,12 +7,9 @@ struct MatchColorSheet: View {
     @Bindable var edit: MatchColorEdit
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Give this layer the light and color of another picture, as a Color Lookup layer clipped to it.")
-                .noteStyle()
-            HStack(spacing: 10) {
-                Text("Color From").rowLabel(.body).frame(minWidth: 60, alignment: .leading)
-                Picker("Color From", selection: reference) {
+        PanelRows {
+            PanelRow("Color From") {
+                StudioPopUp("Color From", selection: reference, shows: referenceName) {
                     if edit.reference == nil { Text("None").tag(MatchColorEdit.Reference?.none) }
                     if edit.hasBeneath { Text("Layers Beneath").tag(MatchColorEdit.Reference?.some(.beneath)) }
                     if !edit.layers.isEmpty {
@@ -29,36 +26,37 @@ struct MatchColorSheet: View {
                         Section("Image File") { Text(file.lastPathComponent).tag(MatchColorEdit.Reference?.some(.file(file))) }
                     }
                 }
-                .labelsHidden()
+                Spacer(minLength: 0)
                 Button("Image File…") { chooseFile() }.fixedSize()
             }
             .help("Everything beneath the layer suits a person cut out onto a new background; another picture, a set of photos")
-            picture
-            PanelSliders {
-                PanelSlider(title: "Amount", value: amount, range: ColorLookSettings.range, unit: "%")
-                    .help("How far toward the other picture’s light and color")
-                PanelSlider(title: "Brightness", value: tuning(\.brightness), range: MatchColor.Tuning.brightnessRange)
-                    .help("Lighter or darker than the match makes it")
-                PanelSlider(title: "Color Strength", value: tuning(\.strength), range: MatchColor.Tuning.strengthRange, unit: "%")
-                    .help("How colorful the result is: 0 is black and white, 100 as matched")
-                PanelSlider(title: "Skin Protection", value: tuning(\.skinProtection), range: ColorLookSettings.range, unit: "%")
-                    .help("Keep skin its own color: it still takes the light, but less of the cast")
-            }
+            picture.rowGap(4)
+            PanelSlider(title: "Amount", value: amount, range: ColorLookSettings.range, unit: "%")
+                .help("How far toward the other picture’s light and color")
+                .rowGap(4)
+            PanelSlider(title: "Brightness", value: tuning(\.brightness), range: MatchColor.Tuning.brightnessRange)
+                .help("Lighter or darker than the match makes it")
+            PanelSlider(title: "Color Strength", value: tuning(\.strength), range: MatchColor.Tuning.strengthRange, unit: "%")
+                .help("How colorful the result is: 0 is black and white, 100 as matched")
+            PanelSlider(title: "Skin Protection", value: tuning(\.skinProtection), range: ColorLookSettings.range, unit: "%")
+                .help("Keep skin its own color: it still takes the light, but less of the cast")
             PanelFooter {
                 Toggle("Preview", isOn: Binding(get: { edit.showsPreview }, set: { edit.showsPreview = $0; session.updateMatchColor() }))
+                StudioInfo("Give this layer the light and color of another picture, as a Color Lookup layer clipped to it.")
             } buttons: {
                 Button { session.cancelMatchColor() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
                 Button { session.commitMatchColor() } label: { Text("OK").footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent).disabled(!edit.canFinish)
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary).disabled(!edit.canFinish)
             }
+            .rowGap()
         }
-        .padding(24).frame(width: 380).fixedSize()
+        .panelFrame(width: 380).fixedSize(horizontal: false, vertical: true)
     }
 
     /// The reference, or in its place why there is nothing to show; always as tall, so the panel keeps its size.
     private var picture: some View {
         ZStack {
-            Color.primary.opacity(0.06)
+            Studio.well
             if let problem = edit.problem {
                 Text(problem).noteStyle().multilineTextAlignment(.center).padding(12)
             } else if let picture = edit.picture {
@@ -68,7 +66,18 @@ struct MatchColorSheet: View {
             if edit.isMeasuring { ProgressView().controlSize(.small) }
         }
         .frame(height: MatchColorEdit.previewSize.height).frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: PanelCorner.small, style: .continuous))
+    }
+
+    /// The reference's name as the menu has it.
+    private var referenceName: String {
+        switch edit.reference {
+        case nil: String(localized: "None")
+        case .beneath: String(localized: "Layers Beneath")
+        case .layer(let id): edit.layers.first { $0.id == id }?.name ?? ""
+        case .project(let id): edit.projects.first { $0.id == id }?.title ?? ""
+        case .file(let url): url.lastPathComponent
+        }
     }
 
     private var reference: Binding<MatchColorEdit.Reference?> {

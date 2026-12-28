@@ -24,8 +24,8 @@ struct CameraRawPresetBar: View {
 
     var body: some View {
         let use = session.cameraRawPresetInUse
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
                 Button("Auto") { runAuto() }
                     .disabled(working || isBusy)
                     .help("Set exposure, contrast, highlights, shadows, whites, blacks, vibrance and saturation from the picture. White balance and everything else stay as they are.")
@@ -36,14 +36,11 @@ struct CameraRawPresetBar: View {
                     }
                 CameraRawReuse(session: session)
             }
-            .controlSize(.small)
             if let use, use.preset.scales {
                 RawSliderRow(title: "Amount", value: use.amount, range: CameraRawPreset.amountRange, defaultValue: 100,
                              help: "How strongly the preset is on: 0 is not at all, 100 as it was saved, 200 twice as strongly.",
                              set: { session.applyCameraRawPreset(use.preset, amount: $0) },
                              reset: { session.applyCameraRawPreset(use.preset) })
-                    // In line with the sections' rows.
-                    .padding(.horizontal, 8)
             }
             if let message {
                 Text(message).font(PanelText.note).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -87,8 +84,9 @@ struct CameraRawPresetBar: View {
             }
             .disabled(store.saved.isEmpty)
         } label: {
-            if let use { Text(verbatim: use.preset.title).lineLimit(1) } else { Text("Presets") }
+            if let use { StudioMenuLabel("\(use.preset.title)") } else { StudioMenuLabel("Presets") }
         }
+        .menuStyle(.button).menuIndicator(.hidden)
         .disabled(isBusy)
         // The whole name first, for a long one that's cut.
         .help((use.map { $0.preset.title + "\n" } ?? "") + String(localized: "Put on a look kept by name. It changes only the sections it was saved with."))
@@ -136,36 +134,52 @@ struct CameraRawPresetBar: View {
     }
 }
 
-/// The settings applied last, to this photo or the one before, and the menu that puts every section back. By itself, as it
-/// goes by all the settings.
+/// The settings applied last, to this photo or the one before, in one menu, and the menu that puts every section back. By
+/// itself, as it goes by all the settings.
 private struct CameraRawReuse: View {
     let session: EditorSession
 
     var body: some View {
-        Button("Last Applied") { session.applyLastCameraRaw() }
-            .disabled(session.lastCameraRaw == nil)
-            .help(session.lastCameraRaw == nil
-                  ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied in this document since Compositor was opened."
-                  : "Put on what was last applied in this document. If the picture already has it, it goes on again on top.")
-            .fixedSize()
-        Button("Previous Settings") { session.applyPreviousCameraRaw() }
-            .disabled(session.previousCameraRaw == nil)
-            .help(session.previousCameraRaw == nil
-                  ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied to another photo since Compositor was opened."
-                  : "Put on what was last applied to another photo, except its crop, geometry and Skin Tone")
-            .fixedSize()
+        Menu { CameraRawReuseItems(session: session) } label: { StudioMenuLabel("Reuse Settings") }
+        .menuStyle(.button).menuIndicator(.hidden)
+        .fixedSize()
+        .help("Put on settings applied before, in this document or to another photo.")
         Spacer(minLength: 0)
         Menu {
             Button("Reset All") { session.resetCameraRaw() }
                 .disabled((session.filterEdit?.settings ?? FilterSettings()).cameraRaw == CameraRawSettings())
         } label: {
-            Image(systemName: "ellipsis")
+            // Narrower than a button with a name on it.
+            Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).padding(.horizontal, -4)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .menuStyle(.button).menuIndicator(.hidden)
         .fixedSize()
         .help("Putting every section back to its defaults.")
         .accessibilityLabel("Camera Raw options")
+    }
+}
+
+/// Under each name, in the menu itself, what it is or why there is none: a menu's help is slow to come.
+struct CameraRawReuseItems: View {
+    let session: EditorSession
+
+    var body: some View {
+        Button { session.applyLastCameraRaw() } label: {
+            Text("Last Applied")
+            Text(session.lastCameraRaw == nil ? "Nothing applied in this document yet" : "What was last applied in this document")
+        }
+        .disabled(session.lastCameraRaw == nil)
+        .help(session.lastCameraRaw == nil
+              ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied in this document since Compositor was opened."
+              : "Put on what was last applied in this document. If the picture already has it, it goes on again on top.")
+        Button { session.applyPreviousCameraRaw() } label: {
+            Text("Previous Settings")
+            Text(session.previousCameraRaw == nil ? "Nothing applied to another photo yet" : "What was last applied to another photo")
+        }
+        .disabled(session.previousCameraRaw == nil)
+        .help(session.previousCameraRaw == nil
+              ? "Nothing to put on yet: no Camera Raw settings but Skin Tone have been applied to another photo since Compositor was opened."
+              : "Put on what was last applied to another photo, except its crop, geometry and Skin Tone")
     }
 }
 

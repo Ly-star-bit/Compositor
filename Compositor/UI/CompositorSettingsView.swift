@@ -133,15 +133,14 @@ private struct GeneralSettings: View {
                             Text("Takes effect when Compositor next opens.").noteStyle()
                         }
                         Spacer()
-                        Picker("Language", selection: Binding(get: { language }, set: { choice in
+                        StudioPopUp("Language", selection: Binding(get: { language }, set: { choice in
                             guard choice != language else { return }
                             language = choice
                             choice.choose()
                             offersRestart = choice != AppLanguage.showing
-                        })) {
+                        }), shows: language.title) {
                             ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
                         }
-                        .labelsHidden()
                         .fixedSize()
                     }
                 }
@@ -166,8 +165,7 @@ private struct GeneralSettings: View {
                         Toggle("Allow MCP control", isOn: Binding(get: { access == .allowed }, set: {
                             access = $0 ? .allowed : .denied
                         }))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                        .toggleStyle(.studioSwitch)
                         .labelsHidden()
                         .accessibilityHint(mcpDescription)
                     }
@@ -195,6 +193,10 @@ struct AutosaveSettings: View {
     @AppStorage(ProjectAutosave.enabledKey) private var isEnabled = true
     @AppStorage(ProjectAutosave.minutesKey) private var minutes = ProjectAutosave.defaultInterval
 
+    private static func name(_ minutes: Int) -> String {
+        minutes == 1 ? String(localized: "1 minute") : String(localized: "\(minutes) minutes")
+    }
+
     var body: some View {
         SettingsCard {
             HStack {
@@ -205,17 +207,15 @@ struct AutosaveSettings: View {
                 }
                 Spacer()
                 Toggle("Automatically save recovery information", isOn: $isEnabled)
-                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                    .toggleStyle(.studioSwitch).labelsHidden()
             }
             HStack {
                 Text("Every").font(SettingsText.name)
                 Spacer()
-                Picker("Every", selection: $minutes) {
-                    ForEach(ProjectAutosave.intervals, id: \.self) { count in
-                        Text(count == 1 ? String(localized: "1 minute") : String(localized: "\(count) minutes")).tag(count)
-                    }
+                StudioPopUp("Every", selection: $minutes, shows: Self.name(minutes)) {
+                    ForEach(ProjectAutosave.intervals, id: \.self) { Text(Self.name($0)).tag($0) }
                 }
-                .labelsHidden().fixedSize()
+                .fixedSize()
             }
             .disabled(!isEnabled)
             if let autosave = ProjectAutosave.running {
@@ -338,7 +338,7 @@ private struct UpdateSettings: View {
                             checksAutomatically = $0
                             updater.automaticallyChecksForUpdates = $0
                         }))
-                        .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                        .toggleStyle(.studioSwitch).labelsHidden()
                     }
                 }
 

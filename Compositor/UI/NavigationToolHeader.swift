@@ -8,12 +8,13 @@ struct NavigationToolHeader: View {
     @FocusState private var editingZoom: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(session.tool == .hand ? "Pan" : "Zoom").font(ToolHeaderStyle.titleFont)
+        HStack(spacing: 0) {
+            Text(session.tool == .hand ? "Pan" : "Zoom").toolTitle()
             if session.tool == .zoom {
-                TextField("Zoom", text: $zoomText)
-                    .textFieldStyle(.compositor)
-                    .frame(width: ToolHeaderStyle.fiveDigits)
+                StudioBarField(54, unit: "%") {
+                    Image(systemName: "magnifyingglass").scrubbable(sensitivity: 1, value: Binding<Double>(
+                        get: { Double(session.viewport.zoom * 100) }, set: { step($0) }), range: 0.1...3200)
+                } field: { TextField("Zoom", text: $zoomText)
                     .focused($editingZoom)
                     .onSubmit { releaseFocus() }
                     .onExitCommand { releaseFocus() }
@@ -22,15 +23,14 @@ struct NavigationToolHeader: View {
                                 value: { Double(zoomText.filter { $0.isNumber || $0 == "." }) ?? Double(session.viewport.zoom * 100) },
                                 change: { step($0) })
                     .accessibilityLabel("Zoom percentage")
+                }
                     .help("Zoom percentage (0.1–3200%). Press Return to apply.")
                     .disabled(!session.hasDocument || session.showsBusy)
-                    .unitSuffix("%", scrubValue: Binding<Double>(
-                        get: { Double(session.viewport.zoom * 100) }, set: { step($0) }),
-                        sensitivity: 1, range: 0.1...3200)
+                    .padding(.trailing, StudioOption.gap)
             }
-            Spacer()
+            ToolHint(session: session).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 18).toolHeaderBar()
+        .toolHeaderBar()
         .onAppear { syncZoom() }
         .onChange(of: session.viewport.zoom) { _, _ in
             if !editingZoom { syncZoom() }

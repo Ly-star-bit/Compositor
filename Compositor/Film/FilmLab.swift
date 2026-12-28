@@ -60,7 +60,7 @@ private final class FilmLabWindowController: NSObject, NSWindowDelegate {
         window.delegate = self
         let view = FilmLabView(model: model) { [weak self] in self?.chooseRAW() }
         // A hosting view that leaves the window's size alone (see `FloatingPanelController`).
-        let host = NSHostingView(rootView: view.roundedControls().panelSurface().toggleStyle(.checkbox))
+        let host = NSHostingView(rootView: view.roundedControls().panelSurface().toggleStyle(.studio))
         host.sizingOptions = []
         window.contentView = host
         window.contentMinSize = NSSize(width: 860, height: 520)

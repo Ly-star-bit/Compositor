@@ -8,23 +8,15 @@ struct TrimSheet: View {
     @State private var trimLeft: Bool = true
     @State private var trimRight: Bool = true
 
-    var body: some View { sheet.roundedControls().panelSurface().toggleStyle(.checkbox) }
+    var body: some View { sheet.roundedControls().panelSurface().toggleStyle(.studio) }
 
     @ViewBuilder private var sheet: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("Trim").font(PanelText.heading)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Based On").groupTitle(first: true)
-                Picker("", selection: $basedOn) {
-                    ForEach(TrimBasedOn.allCases) { option in
-                        Text(option.rawValue.localized).tag(option)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.radioGroup)
+                StudioRadios(title: "Based On", selection: $basedOn, options: TrimBasedOn.allCases) { $0.rawValue.localized }
             }
-
-            Divider()
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Trim Away").groupTitle(first: true)
@@ -54,7 +46,7 @@ struct TrimSheet: View {
                     finish(options)
                 } label: { Text("OK").footerTitle() }
                 .configuredNativeShortcut(.return)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.studioPrimary)
                 .disabled(!trimTop && !trimBottom && !trimLeft && !trimRight)
             }
         }

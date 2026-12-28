@@ -5,6 +5,7 @@ import SwiftUI
 /// All of it is the canvas's (`CameraRawCompare`): nothing here changes the settings or what OK makes.
 struct CameraRawCompareBar: View {
     @Bindable var session: EditorSession
+    var isCompact = false
     @State private var keyMonitor: Any?
     @State private var panel = PanelWindow()
 
@@ -12,14 +13,15 @@ struct CameraRawCompareBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Picker("Before and After", selection: Binding(get: { edit?.compare.split ?? .off }, set: { edit?.compare.split = $0 })) {
-                Text("Off").tag(CameraRawCompare.Split.off)
-                Image(systemName: "rectangle.split.2x1").tag(CameraRawCompare.Split.vertical)
-                    .accessibilityLabel("Before on the left, after on the right")
-                Image(systemName: "rectangle.split.1x2").tag(CameraRawCompare.Split.horizontal)
-                    .accessibilityLabel("Before at the top, after at the bottom")
+            StudioSegments(selection: Binding(get: { edit?.compare.split ?? .off }, set: { edit?.compare.split = $0 }),
+                           options: [CameraRawCompare.Split.off, .vertical, .horizontal], even: false) { split in
+                switch split {
+                case .off: Text("Off")
+                case .vertical: Image(systemName: "rectangle.split.2x1").accessibilityLabel("Before on the left, after on the right")
+                case .horizontal: Image(systemName: "rectangle.split.1x2").accessibilityLabel("Before at the top, after at the bottom")
+                }
             }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .accessibilityLabel("Before and After")
             .help("Shows the picture as it was beside the picture as it will be, on the canvas only. Drag the divider to move it; Off shows the change everywhere.")
             holdButton
         }
@@ -36,8 +38,10 @@ struct CameraRawCompareBar: View {
 
     private var holdButton: some View {
         let held = edit?.compare.showsBefore == true
-        return Label(held ? "Showing Original" : "Hold to Compare", systemImage: "eye")
-            .holdButton(held: held, height: 24)
+        return HStack(spacing: 6) {
+            HoldToCompareLabel(held: held, isCompact: isCompact)
+        }
+            .holdButton(held: held, height: 26)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in if edit?.preview == true, !held { edit?.compare.showsBefore = true } }
                 .onEnded { _ in edit?.compare.showsBefore = false })

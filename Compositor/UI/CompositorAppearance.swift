@@ -54,15 +54,18 @@ enum CompositorAppearance: String, CaseIterable {
     /// Explanations. In Dark, the system's secondary text; in Light that is only 4:1 on a panel and less on a card, so it's a
     /// little darker here.
     static let secondaryText = shade(dark: 0.55, light: 0.60)
+    /// What is wrong, or to be careful of: orange, which on a light panel is only 2:1 as the system has it.
+    static let warning = Color(nsColor: NSColor(name: nil) { isLight($0) ? NSColor(srgbRed: 0.62, green: 0.32, blue: 0, alpha: 1) : .systemOrange })
     /// The names in front of sliders and fields: quieter than their values, and still easy to read.
     static let rowText = shade(dark: 0.72, light: 0.72)
     /// The edge of a color sample: light on a dark panel, dark on a light one, so a white one has an edge too.
     static let swatchEdge = shade(dark: 0.26, light: 0.28)
-    /// A box to type into: a soft fill in Dark, white in Light.
-    static let fieldFill = Color(nsColor: NSColor(name: nil) { isLight($0) ? .white : .white.withAlphaComponent(0.07) })
-    static let fieldEdge = shade(dark: 0.10, light: 0.16)
-    static let editorBackground = gray(dark: 0.14, light: lightEditorWhite)
-    static let rulerBackground = gray(dark: 0.2, light: lightRulerWhite)
+    /// A box to type into: a well in Dark, white in Light; on the window's frame, a step lighter than that.
+    static let fieldFill = gray(dark: 21.0 / 255, light: 1)
+    static let frameFieldFill = gray(dark: 37.0 / 255, light: 1)
+    static let fieldEdge = shade(dark: 0.05, light: 0.16)
+    static let editorBackground = Studio.frame
+    static let rulerBackground = gray(dark: 38.0 / 255, light: lightRulerWhite)
 }
 
 /// A segmented choice, its label hidden unless asked for.
@@ -83,13 +86,9 @@ struct CompositorSegmentedPicker<Value: Hashable, Option: View>: View {
     }
 
     var body: some View {
-        if showsLabel { picker } else { picker.labelsHidden() }
-    }
-
-    private var picker: some View {
-        Picker(title, selection: $selection) {
-            ForEach(options, id: \.self) { option($0).tag($0) }
+        HStack(spacing: 8) {
+            if showsLabel { Text(title) }
+            StudioSegments(selection: $selection, options: options, option: option).accessibilityLabel(title)
         }
-        .pickerStyle(.segmented)
     }
 }

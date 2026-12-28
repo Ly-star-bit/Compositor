@@ -16,7 +16,7 @@ struct CameraRawMaskSection: View {
                 if !masks.isFolded {
                     VStack(alignment: .leading, spacing: 8) { content(masks) }
                         .font(PanelText.row)
-                        .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 12)
+                        .padding(.top, 2).padding(.bottom, 12)
                 }
             }
             // Clothes asked for before their model was downloaded are masked as soon as it is.
@@ -27,25 +27,10 @@ struct CameraRawMaskSection: View {
     }
 
     private func header(_ masks: CameraRawMaskEdit) -> some View {
-        Button {
+        RawSectionHead(title: "Mask".localized, isOpen: !masks.isFolded, isChanged: masks.hasMask) {
             masks.isFolded.toggle()
             session.brushRevision += 1
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .rotationEffect(.degrees(masks.isFolded ? 0 : 90))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 10)
-                Text("Mask").font(PanelText.heading)
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Mask")
-        .padding(.horizontal, 8).frame(height: 28)
-        .background(CompositorAppearance.ink.opacity(masks.isFolded ? 0.035 : 0.06), in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
+        } accessory: { EmptyView() }
     }
 
     @ViewBuilder private func content(_ masks: CameraRawMaskEdit) -> some View {
@@ -79,7 +64,7 @@ struct CameraRawMaskSection: View {
             }
         }
         if masks.startsColorRange { startingColor }
-        else if let shape = masks.recipe.shape { VStack(alignment: .leading, spacing: 4) { controls(shape, masks) } }
+        else if let shape = masks.recipe.shape { VStack(alignment: .leading, spacing: 0) { controls(shape, masks) } }
         else if masks.recipe.base != nil {
             note("This mask was painted or put together, so it has no one shape to change. Paint on it with the Brush, or add, subtract or intersect another shape.")
         }
@@ -124,11 +109,11 @@ struct CameraRawMaskSection: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: symbol).font(.system(size: 14)).frame(height: 16)
-                Text(title).font(PanelText.tiny).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title).font(PanelText.tiny).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 2)
             }
-            .foregroundStyle(chosen ? Color.accentColor : Color.primary)
+            .foregroundStyle(CompositorAppearance.ink.opacity(chosen ? 0.95 : 0.78))
             .frame(maxWidth: .infinity).frame(height: 44)
-            .background(chosen ? Color.accentColor.opacity(0.16) : CompositorAppearance.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .studioChoice(chosen)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -143,7 +128,7 @@ struct CameraRawMaskSection: View {
         case .linear:
             note("Drag the handles on the canvas, or drag anywhere else to draw the gradient again. Shift keeps it to steps of 45°.")
         case .radial:
-            note("Drag the handles on the canvas, or drag anywhere else to draw the ellipse again. Shift keeps its proportions, or turns it in steps of 15°.")
+            note("Drag the handles on the canvas, or drag anywhere else to draw the ellipse again. Shift keeps its proportions, or turns it in steps of 15°.").padding(.bottom, 4)
             slider("Feather", \.feather, shape, reset: 50, help: "How far in from the rim the edge takes to come to full strength.")
         case .subject, .background: EmptyView()
         case .person, .skin, .hair, .lips, .eyes, .beard, .glasses, .clothes: CameraRawMaskPeopleRow(session: session)
@@ -160,13 +145,11 @@ struct CameraRawMaskSection: View {
                 .buttonStyle(.plain)
                 .help("Choose the color from the color picker")
                 .accessibilityLabel("Color")
-                Button {
+                RawEyedropper(isArmed: masks.samplesColor) {
                     masks.samplesColor.toggle()
                     if masks.samplesColor { session.filterEdit?.samplesSkinTone = false }
                     session.brushRevision += 1
-                } label: { Image(systemName: "eyedropper") }
-                    .buttonStyle(.borderless)
-                    .tint(masks.samplesColor ? Color.accentColor : Color.secondary)
+                }
                     .help("Click a color in the picture underneath.")
                     .accessibilityLabel("Eyedropper")
                 if masks.samplesColor { note("Click a color on the canvas.") }
@@ -192,7 +175,7 @@ struct CameraRawMaskSection: View {
     /// A new Color Range, waiting for its color.
     private var startingColor: some View {
         HStack(spacing: 8) {
-            Image(systemName: "eyedropper").foregroundStyle(Color.accentColor)
+            Image(systemName: "eyedropper").foregroundStyle(CompositorAppearance.ink.opacity(0.92))
             note("Click a color on the canvas.")
             Spacer(minLength: 0)
             Button { session.pickCameraRawMaskColor(AdjustmentColor(session.foregroundColor)) } label: {
@@ -201,7 +184,7 @@ struct CameraRawMaskSection: View {
                     Text("Foreground Color")
                 }
             }
-            .controlSize(.small)
+            .controlSize(.small).fixedSize()
             .help("Use the foreground color instead")
         }
     }

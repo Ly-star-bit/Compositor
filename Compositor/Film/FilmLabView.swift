@@ -29,12 +29,12 @@ struct FilmLabView: View {
 
     private var column: some View {
         VStack(spacing: 0) {
-            sourceBar.padding(12)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
+            sourceBar.padding(EdgeInsets(top: 12, leading: columnMargin, bottom: 4, trailing: columnMargin))
+            PanelScrollView {
+                // One column of names down all of its parts.
+                PanelRows(limit: 112) {
                     if let loadError = model.loadError {
-                        Text(loadError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                        Text(loadError).font(PanelText.note).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     }
                     films
                     printMaterial
@@ -42,22 +42,22 @@ struct FilmLabView: View {
                         FilmSectionView(section: section, model: model, expanded: $expanded, advanced: $advanced)
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, columnMargin).padding(.vertical, 6)
             }
-            Divider()
-            footer.padding(12)
+            footer.padding(EdgeInsets(top: 6, leading: columnMargin, bottom: 14, trailing: columnMargin))
         }
     }
 
     private var sourceBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("Source").foregroundStyle(.secondary)
+                Text("Source").foregroundStyle(CompositorAppearance.secondaryText)
                 Text(verbatim: model.sourceName ?? String(localized: "Nothing to work on"))
                     .lineLimit(1).truncationMode(.middle)
                     .help(model.sourceName ?? "")
                 Spacer(minLength: 0)
             }
+            .font(PanelText.row)
             HStack(spacing: 8) {
                 Button("Open RAW…", action: openRAW)
                     .help("Develop a camera RAW file straight onto film.")
@@ -75,27 +75,28 @@ struct FilmLabView: View {
     private var films: some View {
         FilmDisclosure(id: "film", title: "Film", summary: model.context.film?.name, expanded: $expanded) {
             TextField("Search films", text: $search)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.compositor)
             ScrollViewReader { proxy in
-                ScrollView {
+                PanelScrollView(fades: false) {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(groups, id: \.group) { entry in
                             Text(verbatim: Self.title(of: entry.group))
-                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                .padding(.top, 6).padding(.horizontal, 6)
+                                .font(PanelText.note).foregroundStyle(CompositorAppearance.secondaryText)
+                                .padding(.top, 6).padding(.horizontal, 8)
                             ForEach(entry.stocks) { stock in
                                 row(stock).id(stock.id)
                             }
                         }
                         if groups.isEmpty {
-                            Text("No film matches.").foregroundStyle(.secondary).padding(6)
+                            Text("No film matches.").noteStyle().padding(8)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, 8)
+                    .padding(4)
                 }
                 .frame(height: 220)
-                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Studio.well, in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
+                .padding(.top, 4)
                 // Opened on the chosen film, and after that moved only when it would be out of sight.
                 .task(id: model.stocks.count) {
                     await Task.yield()
@@ -120,11 +121,11 @@ struct FilmLabView: View {
         let selected = stock.id == model.settings.film
         return Button { model.select(stock) } label: {
             Text(verbatim: stock.name)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .foregroundStyle(selected ? Color.white : Color.primary)
-                .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .font(selected ? PanelText.row.weight(.semibold) : PanelText.row).lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                .padding(.horizontal, 8)
+                .foregroundStyle(selected ? CompositorAppearance.ink.opacity(0.92) : CompositorAppearance.rowText)
+                .background { if selected { StudioChosen(radius: PanelCorner.small) } }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -154,11 +155,9 @@ struct FilmLabView: View {
             Toggle("Scan the film directly", isOn: Binding(get: { context.scansFilm },
                                                             set: { model.set("scan_film", to: .bool($0)) }))
                 .help("Shows the film itself: a slide as it is, a negative as a negative.")
-            HStack {
-                Text("Print on")
-                Spacer(minLength: 8)
-                Picker("Print on", selection: Binding(get: { context.paperID },
-                                                      set: { model.set("print_stock", to: .text($0)) })) {
+            PanelRow("Print on") {
+                StudioPopUp("Print on", selection: Binding(get: { context.paperID },
+                                                           set: { model.set("print_stock", to: .text($0)) }), shows: context.paper?.name ?? "") {
                     ForEach([FilmStock.Group.paper, .printFilm], id: \.self) { group in
                         let listed = papers.filter { $0.group == group }
                         if !listed.isEmpty {
@@ -168,18 +167,14 @@ struct FilmLabView: View {
                         }
                     }
                 }
-                .labelsHidden().fixedSize()
                 .disabled(context.scansFilm)
             }
             if context.printsOnPaper, context.isSilverPaper {
-                HStack {
-                    Text("Paper grade")
-                    Spacer(minLength: 8)
-                    Picker("Paper grade", selection: Binding(get: { context.text("paper_grade") },
-                                                             set: { model.set("paper_grade", to: .text($0)) })) {
+                PanelRow("Paper grade") {
+                    StudioPopUp("Paper grade", selection: Binding(get: { context.text("paper_grade") },
+                                                                  set: { model.set("paper_grade", to: .text($0)) }), shows: context.text("paper_grade")) {
                         ForEach(FilmCatalog.paperGrades, id: \.name) { Text(verbatim: $0.name).tag($0.name) }
                     }
-                    .labelsHidden().fixedSize()
                 }
                 .help("A multigrade paper's contrast: 00 is the softest, 5 the hardest.")
             }
@@ -196,12 +191,12 @@ struct FilmLabView: View {
                 Spacer(minLength: 0)
                 if model.isAdding { ProgressView().controlSize(.small) }
                 Button("Add as New Layer") { model.addToDocument() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.studioPrimary)
                     .disabled(!model.canAdd)
                     .help("Renders every pixel and adds the result as a layer.")
             }
             Text("Film engine derived from spektrafilm by Andrea Volpato (GPL-3.0-or-later). spektrafilm’s film data: CC BY-SA 4.0.")
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(PanelText.tiny).foregroundStyle(CompositorAppearance.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -228,7 +223,7 @@ private struct FilmPreview: View {
             } else if model.isBusy {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text("Developing…").foregroundStyle(.secondary)
+                    Text("Developing…").noteStyle()
                 }
             }
         }
@@ -250,7 +245,7 @@ private struct FilmPreview: View {
             Image(systemName: "film").font(.system(size: 40)).foregroundStyle(.secondary)
             Text("Nothing to work on").font(.title3.weight(.semibold))
             Text("Select an image layer in the project, or open a camera RAW file.")
-                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .font(PanelText.row).foregroundStyle(CompositorAppearance.secondaryText).multilineTextAlignment(.center)
             HStack {
                 Button("Open RAW…", action: openRAW)
                 if model.offersActiveLayer { Button("Use Current Layer") { model.useActiveLayer() } }
@@ -260,7 +255,7 @@ private struct FilmPreview: View {
     }
 
     private func badge(_ text: Text) -> some View {
-        text.font(.callout.weight(.medium))
+        text.font(PanelText.row.weight(.medium))
             .padding(.horizontal, 10).padding(.vertical, 4)
             .foregroundStyle(.white)
             .background(.black.opacity(0.6), in: Capsule())
@@ -281,10 +276,10 @@ private struct FilmPreview: View {
     @ViewBuilder private var messages: some View {
         if let error = model.error {
             Label { Text(verbatim: error).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
-                .font(.callout)
+                .font(PanelText.row)
                 .padding(10)
                 .foregroundStyle(.white)
-                .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
                 .padding(.horizontal, 20).padding(.bottom, 48)
         } else if let notice = model.notice {
             badge(Text(verbatim: notice)).padding(.bottom, 36)
@@ -310,14 +305,15 @@ private struct FilmDisclosure<Content: View>: View {
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 9, weight: .semibold))
                             .rotationEffect(.degrees(open ? 90 : 0))
                             .foregroundStyle(.secondary)
                             .frame(width: 10)
-                        Text(verbatim: title.localized).font(.system(size: 13, weight: .semibold))
+                        Text(verbatim: title.localized).font(PanelText.heading)
+                        if reset != nil { Circle().fill(Studio.mark).frame(width: 5, height: 5).accessibilityHidden(true) }
                         Spacer(minLength: 8)
                         if !open, let summary {
-                            Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(verbatim: summary).noteStyle().lineLimit(1)
                         }
                     }
                     .contentShape(Rectangle())
@@ -325,19 +321,18 @@ private struct FilmDisclosure<Content: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(.isHeader)
                 if let reset {
-                    Button(action: reset) { Image(systemName: "arrow.counterclockwise").font(.caption) }
+                    Button(action: reset) { Image(systemName: "arrow.counterclockwise").font(PanelText.note) }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .help("Reset this section")
                         .accessibilityLabel(Text("Reset this section"))
                 }
             }
-            .padding(.vertical, 6)
+            .frame(minHeight: PanelRowStack.rowHeight)
             if open {
-                VStack(alignment: .leading, spacing: 8) { content }
-                    .padding(.bottom, 8)
+                PanelRowStack { content }
+                    .padding(.top, 2).padding(.bottom, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Divider()
         }
     }
 }
@@ -358,8 +353,7 @@ private struct FilmSectionView: View {
             FilmDisclosure(id: section.id, title: section.title,
                            reset: moved.isEmpty ? nil : { model.reset(moved) }, expanded: $expanded) {
                 if let note = section.note(context) {
-                    Text(verbatim: note.localized).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: note.localized).noteStyle()
                 }
                 ForEach(shown.filter { !$0.advanced }) { FilmControlRow(control: $0, model: model) }
                 let more = shown.filter(\.advanced)
@@ -369,11 +363,11 @@ private struct FilmSectionView: View {
                         if open { advanced.remove(section.id) } else { advanced.insert(section.id) }
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                            Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
                                 .rotationEffect(.degrees(open ? 90 : 0))
-                            Text("Advanced").font(.caption.weight(.medium))
+                            Text("Advanced").font(PanelText.row.weight(.medium))
                         }
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(CompositorAppearance.secondaryText)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -390,7 +384,7 @@ private struct FilmControlRow: View {
 
     var body: some View {
         let context = model.context
-        let title = control.title.localized
+        let title = control.title.localized, name = LocalizedStringResource(String.LocalizationValue(control.title))
         Group {
             switch control.kind {
             case .slider(let slider):
@@ -400,22 +394,19 @@ private struct FilmControlRow: View {
                     Text(verbatim: title)
                 }
             case .choice(let choices):
-                picker(title, choices.map { ($0.value, $0.title.localized) }, selection: context.text(control.name))
+                picker(name, choices.map { ($0.value, $0.title.localized) }, selection: context.text(control.name))
             case .edgeFormat:
-                picker(title, model.edgeFormats.map { ($0.name, Self.formatTitle($0.name)) }, selection: context.edgeFormat)
+                picker(name, model.edgeFormats.map { ($0.name, Self.formatTitle($0.name)) }, selection: context.edgeFormat)
             case .text:
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: title).foregroundStyle(.secondary)
+                PanelRow(name) {
                     TextField(title, text: Binding(get: { context.text(control.name) },
                                                    set: { model.set(control.name, to: .text($0)) }),
                               prompt: control.name == "overscan_edge_text"
                                 ? context.film.map { Text(verbatim: Self.edgePrint($0.name)) } : nil)
-                        .labelsHidden().textFieldStyle(.roundedBorder)
+                        .labelsHidden().textFieldStyle(.compositor)
                 }
             case .seed:
-                HStack {
-                    Text(verbatim: title).foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
+                PanelRow(name) {
                     Button("Shuffle") { model.set(control.name, to: .number(Double(Int.random(in: 2...999_999)))) }
                         .help("Draws another one at random.")
                 }
@@ -424,14 +415,12 @@ private struct FilmControlRow: View {
         .help(control.help?.localized ?? "")
     }
 
-    private func picker(_ title: String, _ options: [(value: String, title: String)], selection: String) -> some View {
-        HStack {
-            Text(verbatim: title)
-            Spacer(minLength: 8)
-            Picker(title, selection: Binding(get: { selection }, set: { model.set(control.name, to: .text($0)) })) {
+    private func picker(_ title: LocalizedStringResource, _ options: [(value: String, title: String)], selection: String) -> some View {
+        PanelRow(title) {
+            StudioPopUp(title, selection: Binding(get: { selection }, set: { model.set(control.name, to: .text($0)) }),
+                        shows: options.first { $0.value == selection }?.title ?? selection) {
                 ForEach(options, id: \.value) { Text(verbatim: $0.title).tag($0.value) }
             }
-            .labelsHidden().fixedSize()
         }
     }
 
@@ -480,27 +469,12 @@ private struct FilmSliderRow: View {
             let reach = (track ?? typed).clamped(to: typed)
             let value = model.context.number(control.name) * scale
             let title = LocalizedStringResource(String.LocalizationValue(control.title))
-            VStack(spacing: 2) {
-                HStack(spacing: 8) {
-                    Text(verbatim: control.title.localized).foregroundStyle(.secondary)
-                        .onTapGesture(count: 2) { model.reset([control.name]) }
-                    Spacer(minLength: 8)
-                    if !slider.presets.isEmpty {
-                        Menu {
-                            ForEach(slider.presets, id: \.value) { preset in
-                                Button(preset.title.localized) { set(preset.value) }
-                            }
-                        } label: {
-                            Image(systemName: "list.bullet")
-                        }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityLabel(Text("Common sizes"))
-                    }
-                    RawValueField(title: title, value: value, range: typed,
-                                  decimals: parameter.isInteger ? 0 : slider.decimals,
-                                  moved: model.settings.values[control.name] != nil, set: set)
-                }
+            let moved = model.settings.values[control.name] != nil
+            HStack(spacing: 10) {
+                Text(verbatim: control.title.localized).panelRowName(quiet: !moved)
+                    .onTapGesture(count: 2) { model.reset([control.name]) }
                 SliderTrackView(fraction: slider.fraction(of: value, in: reach), colors: nil,
+                                origin: reach.lowerBound < 0 && reach.upperBound > 0 ? slider.fraction(of: 0, in: reach) : 0, resting: !moved,
                                 onBegin: { model.beginDrag() },
                                 onChange: { set(slider.value(at: $0, in: reach)) },
                                 onEnd: { model.endDrag() },
@@ -511,6 +485,19 @@ private struct FilmSliderRow: View {
                         let step = 0.05 * (direction == .increment ? 1 : -1)
                         set(slider.value(at: slider.fraction(of: value, in: reach) + step, in: reach))
                     }
+                if !slider.presets.isEmpty {
+                    Menu {
+                        ForEach(slider.presets, id: \.value) { preset in
+                            Button(preset.title.localized) { set(preset.value) }
+                        }
+                    } label: {
+                        Image(systemName: "list.bullet")
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel(Text("Common sizes"))
+                }
+                RawValueField(title: title, value: value, range: typed,
+                              decimals: parameter.isInteger ? 0 : slider.decimals, moved: moved, set: set)
             }
         }
     }

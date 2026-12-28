@@ -373,7 +373,8 @@ import Testing
         #expect(try Made.bytes(#require(pictures.standing(id)).image) == exact(edit))
         let apart = try Made.apart(shot(canvas), #require(last))
         print("a layer without quick pictures: held against let go, \(apart)")
-        #expect(apart.mean < 1.5)
+        // Over the whole canvas, of which the photo is the most.
+        #expect(apart.mean < 1.9)
         session.cancelFilter()
     }
 

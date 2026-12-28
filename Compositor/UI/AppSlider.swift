@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The app's slider: a slim track and a small round knob, rather than the system's wide glass knob, which hid a color
-/// track's colors under it. Gray while it rests, so a panel full of them doesn't put a color beside the picture being
-/// judged; the one being dragged fills with the accent color. A press on the track puts the knob under the
+/// track's colors under it. Gray, so a panel full of them doesn't put a color beside the picture being judged, and lighter
+/// while it's dragged. A press on the track puts the knob under the
 /// pointer and drags from there; a press on the knob drags it from where it is.
 struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFloatingPoint {
     @Binding var value: Value
@@ -11,20 +11,27 @@ struct AppSlider<Value: BinaryFloatingPoint>: View where Value.Stride: BinaryFlo
     var step: Value?
     /// What a double-click on the knob goes back to; nil for none.
     var reset: Value?
+    /// Where the fill starts, and where the slider changes nothing and its knob rests: zero, on a slider that goes both ways.
+    /// Nil for one that fills from its left end and has no such place.
+    var origin: Value?
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     init(value: Binding<Value>, in range: ClosedRange<Value>, step: Value? = nil, reset: Value? = nil,
-         onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
+         origin: Value? = nil, onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
         _value = value
         self.range = range
         self.step = step
         self.reset = reset
+        self.origin = origin
         self.onEditingChanged = onEditingChanged
     }
 
     var body: some View {
-        SliderTrackView(fraction: SliderGeometry.fraction(of: Double(value), in: Double(range.lowerBound)...Double(range.upperBound)),
+        let span = Double(range.lowerBound)...Double(range.upperBound)
+        SliderTrackView(fraction: SliderGeometry.fraction(of: Double(value), in: span),
                         colors: nil,
+                        origin: origin.map { SliderGeometry.fraction(of: Double($0), in: span) } ?? 0,
+                        resting: origin == value,
                         onBegin: { onEditingChanged(true) },
                         onChange: { fraction in value = snapped(fraction) },
                         onEnd: { onEditingChanged(false) },
@@ -117,8 +124,8 @@ struct TypedNumberField: View {
 /// Where along the track a value sits, and which value a point on the track stands for.
 enum SliderGeometry {
     static let knobSize = CGSize(width: 12, height: 12)
-    /// The track's thickness: a color track is a little thicker, so its colors read.
-    static let plainTrack: CGFloat = 2
+    /// The track's thickness.
+    static let plainTrack: CGFloat = 3
     static let colorTrack: CGFloat = 3
 
     static func fraction(of value: Double, in range: ClosedRange<Double>) -> Double {
@@ -154,18 +161,21 @@ enum SliderGeometry {
 
 /// What a slider without colors of its own is drawn in.
 enum SliderColors {
-    static let track = CompositorAppearance.ink.opacity(0.16)
-    static let fill = CompositorAppearance.ink.opacity(0.55)
+    static let track = CompositorAppearance.ink.opacity(0.14)
+    static let fill = Studio.fill
+    static let held = CompositorAppearance.ink.opacity(0.95)
 }
 
 /// Every slider's knob: solid, and a little larger while it's held. A soft shadow keeps it apart from a dark track, and
 /// in Light a hairline from a light one.
 struct SliderKnob: View {
     let held: Bool
+    /// Where it stands by default, it is quieter than one that has been moved.
+    var resting = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Circle().fill(colorScheme == .light ? .white : Color(white: 0.92))
+        Circle().fill(colorScheme == .light ? Color(white: resting && !held ? 0.93 : 1) : Color(white: resting && !held ? 0.65 : 0.95))
             .shadow(color: .black.opacity(0.4), radius: 1, y: 0.5)
             .overlay { if colorScheme == .light { Circle().strokeBorder(.black.opacity(0.22), lineWidth: 0.5) } }
             .frame(width: SliderGeometry.knobSize.width, height: SliderGeometry.knobSize.height)
@@ -179,6 +189,10 @@ struct SliderKnob: View {
 struct SliderTrackView: View {
     let fraction: Double
     let colors: [Color]?
+    /// Where the fill starts, as a fraction of the track, with a tick there unless it is the left end.
+    var origin = 0.0
+    /// Where it changes nothing, which leaves the knob and the fill fainter.
+    var resting = false
     let onBegin: () -> Void
     let onChange: (Double) -> Void
     let onEnd: () -> Void
@@ -204,10 +218,16 @@ struct SliderTrackView: View {
                 } else {
                     Capsule().fill(SliderColors.track)
                         .frame(height: thickness)
-                    Capsule().fill(grab != nil ? Color.accentColor : SliderColors.fill)
-                        .frame(width: SliderGeometry.fillWidth(fraction: fraction, width: width), height: thickness)
+                    let zero = SliderGeometry.knobCenter(fraction: origin, width: width)
+                    Capsule().fill(grab != nil ? SliderColors.held : SliderColors.fill)
+                        .frame(width: origin > 0 ? abs(center - zero) : SliderGeometry.fillWidth(fraction: fraction, width: width), height: thickness)
+                        .offset(x: origin > 0 ? min(center, zero) : 0)
+                        .opacity(resting && grab == nil ? 0.5 : 1)
+                    if origin > 0, origin < 1 {
+                        Rectangle().fill(CompositorAppearance.ink.opacity(0.36)).frame(width: 1, height: 7).offset(x: zero - 0.5)
+                    }
                 }
-                SliderKnob(held: grab != nil)
+                SliderKnob(held: grab != nil, resting: resting)
                     .offset(x: center - SliderGeometry.knobSize.width / 2)
             }
             .frame(width: width, height: proxy.size.height)

@@ -16,18 +16,14 @@ struct ShapeControls: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text("Shape").font(ToolHeaderStyle.titleFont)
-            ScrollView(.horizontal) { controls }.scrollIndicators(.never)
-        }
-        .multilineTextAlignment(.trailing)
-        .padding(.horizontal, 18).toolHeaderBar().releasesFocusOnCommit(session)
+        StudioOptionsBar("Shape", session: session) { options }
+        .toolHeaderBar().releasesFocusOnCommit(session)
         .disabled(session.showsBusy || !session.hasDocument)
         .onChange(of: session.colorPicker?.color) { _, _ in session.previewShapeColor() }
     }
 
-    private var controls: some View {
-        HStack(spacing: 16) {
+    @StudioOptions var options: [StudioOption] {
+        StudioOption("kind", "Shape", rank: 100) {
             CompositorSegmentedPicker("Shape", selection: Binding(get: { session.shapeKind }, set: { kind in
                 session.cancelShape()
                 session.shapeKind = kind
@@ -36,100 +32,117 @@ struct ShapeControls: View {
                 Text($0.rawValue.localized)
             }.fixedSize()
             .help("Shift-U (or Tab) steps through Rectangle, Ellipse and Line")
-            HStack(spacing: 6) {
-                Text(showsStroke ? "Fill" : "Color").rowLabel()
-                Button { session.openShapeFillPicker() } label: {
-                    ColorSwatch(color: Color(nsColor: session.displayedShapeFill.nsColor))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Fill color")
-                .help(editsLine ? "Color of the selected line"
-                      : session.shapeKind == .line ? "Color of the next line"
-                      : editsSelection ? "Fill color of the selected shape"
-                      : "Shapes fill with the foreground color; click to change it")
+        }
+        StudioOption("fill", rank: 95, naming: .before, flexes: false) {
+            Text(showsStroke ? "Fill" : "Color")
+        } content: {
+            Button { session.openShapeFillPicker() } label: {
+                ColorSwatch(color: Color(nsColor: session.displayedShapeFill.nsColor))
             }
-            if showsStroke {
-                HStack(spacing: 6) {
-                    Text("Stroke").rowLabel()
+            .buttonStyle(.plain)
+            .accessibilityLabel("Fill color")
+            .help(editsLine ? "Color of the selected line"
+                  : session.shapeKind == .line ? "Color of the next line"
+                  : editsSelection ? "Fill color of the selected shape"
+                  : "Shapes fill with the foreground color; click to change it")
+        }
+        if showsStroke {
+            StudioOption("stroke", rank: 90, naming: .before) {
+                Text("Stroke").scrubbable(sensitivity: 1, value: strokeWidth, range: 0...5000,
+                                          onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
+            } content: {
+                HStack(spacing: 8) {
                     Button { session.openShapeStrokePicker() } label: {
                         ColorSwatch(color: Color(nsColor: session.displayedShapeStroke.nsColor))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stroke color")
-                    Text("Width").rowLabel().scrubbable(sensitivity: 1, value: strokeWidth, range: 0...5000,
-                                             onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
-                        .padding(.leading, 10)
                     // The slider covers everyday widths; typing or scrubbing reaches up to 5000.
                     AppSlider(value: Binding(get: { min(50, strokeWidth.wrappedValue) },
                                           set: { strokeWidth.wrappedValue = $0.rounded() }), in: 0...50,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
-                        .frame(width: 100)
-                    TextField("Width", value: strokeWidth, format: .number.precision(.fractionLength(0)))
-                        .frame(width: 48).textFieldStyle(.compositor)
-                        .arrowSteps(value: { session.displayedStrokeWidth },
-                                    change: { session.setDisplayedStrokeWidth($0) })
+                        // Its end is where the radius's is.
+                        .barSlider(listed: 100)
+                    StudioBarField(38, ideal: 48, unit: "px") {
+                        TextField("Width", value: strokeWidth, format: .number.precision(.fractionLength(0)))
+                            .arrowSteps(value: { session.displayedStrokeWidth },
+                                        change: { session.setDisplayedStrokeWidth($0) })
+                    }
                 }
                 .help("Stroke drawn inside the shape, in pixels. 0 draws none")
             }
-            if showsLine {
-                HStack(spacing: 6) {
-                    Text("Width").rowLabel().scrubbable(sensitivity: 1, value: lineWidth, range: 1...5000,
-                                             onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
+        }
+        if showsLine {
+            StudioOption("lineWidth", rank: 90, naming: .before) {
+                Text("Width").scrubbable(sensitivity: 1, value: lineWidth, range: 1...5000,
+                                         onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
+            } content: {
+                HStack(spacing: 8) {
                     // The slider covers everyday widths; typing or scrubbing reaches up to 5000.
                     AppSlider(value: Binding(get: { min(50, lineWidth.wrappedValue) },
                                           set: { lineWidth.wrappedValue = $0.rounded() }), in: 1...50,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
-                        .frame(width: 100)
-                    TextField("Width", value: lineWidth, format: .number.precision(.fractionLength(0)))
-                        .frame(width: 48).textFieldStyle(.compositor)
-                        .arrowSteps(value: { session.displayedLineWidth },
-                                    change: { session.setDisplayedLineWidth($0) })
-                }
-                HStack(spacing: 6) {
-                    Text("Style").rowLabel()
-                    Picker("Style", selection: Binding(get: { session.displayedLineStyle },
-                                                      set: { session.setDisplayedLineStyle($0) })) {
-                        ForEach(ShapeLineStyle.allCases, id: \.self) { style in
-                            Image(nsImage: LineSample.style(style)).accessibilityLabel(style.rawValue.localized).tag(style)
-                        }
+                        .barSlider()
+                    StudioBarField(38, ideal: 48, unit: "px") {
+                        TextField("Width", value: lineWidth, format: .number.precision(.fractionLength(0)))
+                            .arrowSteps(value: { session.displayedLineWidth },
+                                        change: { session.setDisplayedLineWidth($0) })
                     }
-                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                }
+            }
+            StudioOption("lineStyle", rank: 80, naming: .before, flexes: false) {
+                Text("Style")
+            } content: {
+                StudioBarMenu(title: "Style", shows: session.displayedLineStyle.rawValue.localized,
+                              selection: Binding(get: { session.displayedLineStyle }, set: { session.setDisplayedLineStyle($0) })) {
+                    ForEach(ShapeLineStyle.allCases, id: \.self) { style in
+                        Image(nsImage: LineSample.style(style)).accessibilityLabel(style.rawValue.localized).tag(style)
+                    }
+                } chosen: {
+                    Image(nsImage: LineSample.style(session.displayedLineStyle))
                 }
                 .help(editsLine ? "Dashes of the selected line; they grow with its width"
                       : "Solid, dashed or dotted; dashes grow with the line's width")
-                HStack(spacing: 6) {
-                    Text("Cap").rowLabel()
-                    Picker("Cap", selection: Binding(get: { session.displayedLineCap },
-                                                    set: { session.setDisplayedLineCap($0) })) {
-                        ForEach(ShapeLineCap.allCases, id: \.self) { cap in
-                            Label { Text(cap.rawValue.localized) } icon: { Image(nsImage: LineSample.cap(cap)) }.tag(cap)
-                        }
+            }
+            StudioOption("lineCap", rank: 70, naming: .before, flexes: false) {
+                Text("Cap")
+            } content: {
+                StudioBarMenu(title: "Cap", shows: session.displayedLineCap.rawValue.localized,
+                              selection: Binding(get: { session.displayedLineCap }, set: { session.setDisplayedLineCap($0) })) {
+                    ForEach(ShapeLineCap.allCases, id: \.self) { cap in
+                        Label { Text(cap.rawValue.localized) } icon: { Image(nsImage: LineSample.cap(cap)) }.tag(cap)
                     }
-                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                } chosen: {
+                    Image(nsImage: LineSample.cap(session.displayedLineCap))
+                    Text(session.displayedLineCap.rawValue.localized)
                 }
                 .help(editsLine ? "How this line's ends are finished"
                       : "How the line's ends, and each of its dashes and dots, are finished")
             }
-            if showsRadius {
-                HStack(spacing: 6) {
-                    Text("Radius").rowLabel().scrubbable(sensitivity: 1, value: cornerRadius, range: 0...5000,
-                                              onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
+        }
+        if showsRadius {
+            StudioOption("radius", rank: 80, naming: .before) {
+                Text("Radius").scrubbable(sensitivity: 1, value: cornerRadius, range: 0...5000,
+                                          onStart: session.beginShapeStyleEdit, onEnd: session.finishShapeStyleEdit)
+            } content: {
+                HStack(spacing: 8) {
                     AppSlider(value: Binding(get: { min(200, cornerRadius.wrappedValue) },
                                           set: { cornerRadius.wrappedValue = $0.rounded() }), in: 0...200,
                               onEditingChanged: { if $0 { session.beginShapeStyleEdit() } else { session.finishShapeStyleEdit() } })
-                        .frame(width: 100)
-                    TextField("Radius", value: cornerRadius, format: .number.precision(.fractionLength(0)))
-                        .frame(width: 48).textFieldStyle(.compositor)
-                        .arrowSteps(value: { session.displayedCornerRadius },
-                                    change: { session.setDisplayedCornerRadius($0) })
+                        .barSlider()
+                    StudioBarField(38, ideal: 48, unit: "px") {
+                        TextField("Radius", value: cornerRadius, format: .number.precision(.fractionLength(0)))
+                            .arrowSteps(value: { session.displayedCornerRadius },
+                                        change: { session.setDisplayedCornerRadius($0) })
+                    }
                 }
                 .help(editsSelection
                       ? "Round this rectangle's corners by this many pixels; 0 keeps them square"
                       : "Round the rectangle's corners by this many pixels; 0 keeps them square")
+            }
+            StudioOption("smoothCorners", rank: 60) {
                 Toggle("Smooth Corners", isOn: Binding(get: { session.displayedShapeSmoothing },
                                                       set: { session.setDisplayedShapeSmoothing($0) }))
-                    .toggleStyle(.checkbox)
-                    .fixedSize()
                     .disabled(session.displayedCornerRadius <= 0)
                     .help(session.displayedCornerRadius <= 0
                           ? "Set a radius above 0 to use smooth corners."

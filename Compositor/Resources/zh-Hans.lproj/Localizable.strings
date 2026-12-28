@@ -174,6 +174,7 @@
 "Bloom" = "泛光";
 "Bloom / Glow" = "泛光/辉光";
 "Blue" = "蓝";
+"Blue Tint" = "偏蓝";
 "Blue Primary" = "蓝原色";
 "Blues" = "蓝色";
 "Blur" = "模糊";
@@ -291,7 +292,6 @@
 "Click to select similar colors · Tab for Object · Shift add · Option subtract · Drag inside to move · ⌘-drag moves pixels · Delete clears · ⌘D deselect" = "点按以选择相似颜色 · Tab 切换到对象选择 · Shift 添加 · Option 减去 · 在内部拖移可移动 · ⌘ 拖移可移动像素 · Delete 清除 · ⌘D 取消选择";
 "Click to select; double-click to edit; Option-drag to copy %@" = "点按以选择；双击以编辑；按住 Option 拖移可拷贝 %@";
 "Click to zoom in · Option-click to zoom out · Drag right or left to zoom smoothly · Space to pan" = "点按放大 · Option 点按缩小 · 向右或向左拖移可平滑缩放 · 空格键平移";
-"Clipped to %@" = "已剪贴到 %@";
 "Clipping mask based on %@. Option-click the bottom of its row to release." = "基于 %@ 的剪贴蒙版。按住 Option 点按其行底部可释放。";
 "Clone Stamp" = "仿制图章";
 "Clone Stamp (S) · Option-click sets the source" = "仿制图章 (S) · 按住 Option 点按以设置取样源";
@@ -1037,7 +1037,7 @@
 "Low Frequency · color and tone (σ %@ px)" = "低频 · 肤色与光影（σ %@ px）";
 "Low frequency for tone and color, high frequency for texture and blemishes (Linear Light)" = "低频负责色调和颜色，高频负责纹理和瑕疵（线性光）";
 "Luminance" = "明亮度";
-"Luminance Contrast" = "明亮度对比度";
+"Luminance Contrast" = "明亮度对比";
 "Luminance Detail" = "明亮度细节";
 "Luminance Range" = "明亮度范围";
 "Luminance Shift" = "明亮度偏移";
@@ -1457,8 +1457,6 @@
 "Sample Size" = "取样大小";
 "Sample color" = "取样颜色";
 "Sampling" = "采样";
-"Sampling and flips" = "采样与翻转";
-"More transform options" = "更多变换选项";
 "Flip" = "翻转";
 "Satin" = "光泽";
 "Saturation" = "饱和度";
@@ -1682,7 +1680,6 @@
 "Text color" = "文字颜色";
 "Text drawn as pixels: %@" = "已绘制为像素的文字：%@";
 "Text fields keep standard macOS editing keys. Dialogs share the Apply/Cancel assignments above. Numeric fields use Up/Down, with Shift for larger steps. Standard macOS commands include ⌘Q to quit and ⌃⌘F for full screen." = "文本字段保留标准的 macOS 编辑键。对话框共用上方的“应用/取消”分配。数值字段使用上/下方向键，配合 Shift 可加大步长。标准 macOS 命令包括 ⌘Q 退出和 ⌃⌘F 全屏。";
-"Text · Double-click to edit" = "文字 · 双击以编辑";
 "Text-editing shortcuts need Command, Option, or Control so they do not replace normal typing." = "文本编辑快捷键需要 Command、Option 或 Control，以免替代正常输入。";
 "Texture" = "纹理";
 "That profile isn’t a CMYK output profile." = "该配置文件不是 CMYK 输出配置文件。";
@@ -2058,7 +2055,6 @@
 "Auto Portrait" = "一键人像";
 "Redo Auto Portrait" = "重新一键人像";
 "Parts" = "修饰项目";
-"Result" = "效果";
 "Natural" = "自然";
 "Refined" = "精致";
 "Glam" = "浓妆";
@@ -3138,4 +3134,21 @@
 "in" = "英寸";
 "cm" = "厘米";
 "A project or a picture from this Mac" = "这台 Mac 上的项目或图片";
-"Adjustment · Double-click" = "调整 · 双击以编辑";
+"Show the layers" = "展开图层";
+"Fold the layers away" = "收起图层";
+"Camera Raw needs a layer with a picture on it. Select one first." = "Camera Raw 需要一个有画面的图层，请先选一个。";
+"Panels" = "面板";
+"Portrait" = "人像精修";
+"More About This" = "详细说明";
+"Reuse Settings" = "沿用设置";
+"Put on settings applied before, in this document or to another photo." = "套用之前用过的设置：此文档上次用的，或另一张照片用的。";
+"Nothing applied in this document yet" = "此文档还没有应用过设置";
+"What was last applied in this document" = "此文档上次应用的设置";
+"Nothing applied to another photo yet" = "还没有对其他照片应用过设置";
+"What was last applied to another photo" = "上次对其他照片应用的设置";
+"Neutral" = "中性";
+"Text · Double-click its thumbnail to edit" = "文字 · 双击缩览图以编辑";
+"Adjustment · Double-click its thumbnail to edit" = "调整 · 双击缩览图以编辑";
+"More options" = "更多选项";
+"Skew H" = "斜切 H";
+"This layer is hidden. Show it first." = "此图层已隐藏，请先显示它。";

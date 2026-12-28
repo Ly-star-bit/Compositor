@@ -100,7 +100,7 @@ struct ExportPresetList: View {
 
     private func row(_ label: String, isOn: Binding<Bool>, chosen: Bool, @ViewBuilder title: () -> some View, caption: () -> String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Toggle(label, isOn: isOn).toggleStyle(.checkbox).labelsHidden().help("Tick what to export: several go out at once")
+            Toggle(label, isOn: isOn).toggleStyle(.studio).labelsHidden().help("Tick what to export: several go out at once")
             VStack(alignment: .leading, spacing: 2) {
                 title()
                 Text(caption()).noteStyle().lineLimit(3)
@@ -108,7 +108,7 @@ struct ExportPresetList: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 6).padding(.vertical, 5)
-        .background(chosen ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(chosen ? CompositorAppearance.ink.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: PanelCorner.control, style: .continuous))
         .contentShape(Rectangle())
     }
 

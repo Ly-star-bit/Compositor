@@ -18,61 +18,62 @@ struct LevelsSheet: View {
         })
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        PanelRows {
             // The channel over the histogram, Reset across from it.
-            HStack(spacing: 10) {
-                Text("Channel").rowLabel(.body).frame(width: 60, alignment: .leading)
-                Picker("Channel", selection: Binding(get: { settings.channel }, set: { channel in update { $0.channel = channel } })) {
+            PanelRow("Channel") {
+                StudioPopUp("Channel", selection: Binding(get: { settings.channel }, set: { channel in update { $0.channel = channel } }), shows: settings.channel.title) {
                     ForEach(LevelsChannel.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.labelsHidden().fixedSize()
+                }
                 Spacer()
                 Button("Reset") { edit?.sampleMode = nil; update { $0 = LevelsSettings() } }
             }
             VStack(spacing: 2) {
-                histogram.frame(height: 150).toneGraphWell(palette)
+                histogram.frame(height: 120).toneGraphWell(palette)
                     .overlay(alignment: .topLeading) {
                         if edit?.histogramReady != true { Text("Loading histogram…").noteStyle().padding(8) }
                     }
                 handles(output: false).frame(height: 14)
             }
-            HStack {
+            .rowGap(4)
+            HStack(spacing: 10) {
                 field("Input black", value(\.black), decimals: 0)
-                Spacer()
                 field("Gamma", value(\.gamma), decimals: 2)
-                Spacer()
                 field("Input white", value(\.white), decimals: 0)
             }
+            .rowGap(2)
             VStack(spacing: 2) {
-                ToneGraph.ramp(.black, .white, vertical: false).frame(height: 12)
+                ToneGraph.ramp(.black, .white, vertical: false).frame(height: 10)
                 handles(output: true).frame(height: 14)
             }
-            HStack {
+            .rowGap()
+            HStack(spacing: 10) {
                 field("Output black", value(\.outputBlack), decimals: 0)
-                Spacer()
+                // Under the ends of the ramp they set.
+                Color.clear.frame(height: 1).accessibilityHidden(true)
                 field("Output white", value(\.outputWhite), decimals: 0)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Text("Sample").rowLabel(.body).frame(width: 64, alignment: .leading)
-                    ForEach(LevelsSample.allCases, id: \.self) { mode in
-                        Button {
-                            edit?.sampleMode = edit?.sampleMode == mode ? nil : mode
-                            session.brushRevision += 1
-                        } label: {
-                            Label(mode.title, systemImage: "eyedropper")
-                        }.tint(edit?.sampleMode == mode ? Color.accentColor : nil)
-                    }
+            .rowGap(2)
+            PanelRow("Sample") {
+                ForEach(LevelsSample.allCases, id: \.self) { mode in
+                    Button {
+                        edit?.sampleMode = edit?.sampleMode == mode ? nil : mode
+                        session.brushRevision += 1
+                    } label: {
+                        Label { Text(mode.title) } icon: { Image(systemName: "eyedropper").font(.system(size: 10)) }
+                            .labelIconToTitleSpacing(3).minimumScaleFactor(0.85).frame(maxWidth: .infinity)
+                    }.buttonStyle(StudioButtonStyle(on: edit?.sampleMode == mode))
                 }
-                if let mode = edit?.sampleMode {
-                    Text(sampleHint(mode)).noteStyle().padding(.leading, 70)
-                }
-                HStack(spacing: 6) {
-                    Text("Auto").rowLabel(.body).frame(width: 64, alignment: .leading)
-                    ForEach(LevelsAuto.allCases, id: \.self) { mode in
-                        Button(mode.title) { session.autoLevels(mode) }
-                    }
-                }.disabled(edit?.histogramReady != true)
             }
+            .rowGap()
+            if let mode = edit?.sampleMode {
+                Text(sampleHint(mode)).noteStyle()
+            }
+            PanelRow("Auto") {
+                ForEach(LevelsAuto.allCases, id: \.self) { mode in
+                    Button { session.autoLevels(mode) } label: { Text(shortTitle(mode)).frame(maxWidth: .infinity) }
+                        .help(mode.title).accessibilityLabel(mode.title)
+                }
+            }.disabled(edit?.histogramReady != true)
             if session.adjustmentOriginal == nil, session.selection != nil { Text("Limited to the selection").noteStyle() }
             PanelFooter {
                 // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
@@ -85,25 +86,30 @@ struct LevelsSheet: View {
                 if edit?.committing == true { ProgressView().controlSize(.small) }
                 Button { session.cancelLevels() } label: { Text("Cancel").footerTitle() }.configuredNativeShortcut(.escape)
                 Button { Task { await session.commitLevels() } } label: { Text("OK").footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
             }
+            .rowGap()
         }
-        .padding(24).frame(width: 440).fixedSize()
+        .panelFrame(width: 440).fixedSize(horizontal: false, vertical: true)
         .disabled(edit?.committing == true)
     }
     private func field(_ name: String, _ binding: Binding<Double>, decimals: Int) -> some View {
         let range: ClosedRange<Double> = name == "Gamma" ? 0.1...9.99 : 0...255
-        return VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: 3) {
             Text(name.localized).rowLabel(PanelText.note)
                 .scrubbable(sensitivity: decimals == 0 ? 1 : 0.01, value: binding, range: range)
             TextField(name.localized, value: binding, format: .number.precision(.fractionLength(decimals)))
-                .textFieldStyle(.compositor).multilineTextAlignment(.trailing).frame(width: 80)
+                .textFieldStyle(.compositor).multilineTextAlignment(.trailing)
                 .arrowSteps(ArrowStep.step(in: range), value: { binding.wrappedValue }, change: { stepped in
                     let step = pow(10, Double(decimals))
                     binding.wrappedValue = min(range.upperBound, max(range.lowerBound, (stepped * step).rounded() / step))
                 })
                 .accessibilityIdentifier("levels\(name.replacingOccurrences(of: " ", with: ""))")
         }
+    }
+    /// A name short enough for three buttons in a row; the whole one is each button's help.
+    private func shortTitle(_ mode: LevelsAuto) -> String {
+        mode == .neutral ? String(localized: "Neutral") : mode.title
     }
     /// Which pixels the histogram counts.
     private var histogramSource: LocalizedStringResource {

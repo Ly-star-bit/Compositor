@@ -162,7 +162,7 @@ extension EditorSession {
         if case .matchColor(let edit) = panelEdit { edit } else { nil }
     }
 
-    var canMatchColor: Bool { canEditLayers && activeLayer != nil && selectedLayerIDs.count == 1 }
+    var canMatchColor: Bool { canEditLayers && effectsEditing == nil && activeLayer != nil && selectedLayerIDs.count == 1 }
 
     /// Opens Image › Match Color on the active layer or, with a match's own Color Lookup layer active, on the layer it is for.
     func beginMatchColor(projects: [MatchColorEdit.Project] = []) {

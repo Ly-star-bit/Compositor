@@ -6,7 +6,7 @@ struct EffectsSheet: View {
     let kind: LayerEffectKind
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        PanelRows {
             switch kind {
             case .stroke: stroke
             case .shadow: shadow
@@ -20,10 +20,11 @@ struct EffectsSheet: View {
                 Button { session.finishEffectsEditing(commit: false) } label: { Text("Cancel").footerTitle() }
                     .configuredNativeShortcut(.escape)
                 Button { session.finishEffectsEditing(commit: true) } label: { Text("OK").footerTitle() }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                    .configuredNativeShortcut(.return).buttonStyle(.studioPrimary)
             }
+            .rowGap()
         }
-        .padding(24).frame(width: 380).fixedSize()
+        .panelFrame(width: 380).fixedSize(horizontal: false, vertical: true)
         // The picker previews its working color on the layer while it is open.
         .onChange(of: session.colorPicker?.color) { _, _ in session.previewEffectColor() }
     }
@@ -37,15 +38,13 @@ struct EffectsSheet: View {
             slider("Opacity", value: Binding(get: { CGFloat(effect.opacity * 100) }, set: { value in
                 session.changeEffects { $0.stroke?.opacity = Double(value) / 100 }
             }), range: 0...100, unit: "%")
-            HStack(spacing: 10) {
-                Text("Position").rowLabel(.body).frame(width: 60, alignment: .leading)
+            PanelRow("Position") {
                 CompositorSegmentedPicker("Position", selection: Binding(get: { effect.inside }, set: { inside in
                     session.changeEffects { $0.stroke?.inside = inside }
                 }),
                                          options: [false, true]) {
                     $0 ? Text("Inside") : Text("Outside")
-                }.fixedSize()
-                Spacer()
+                }
             }
         }
     }
@@ -129,11 +128,7 @@ struct EffectsSheet: View {
 
     /// The effect's color, its swatch where the sliders start.
     private func colorRow(_ kind: LayerEffectKind) -> some View {
-        HStack(spacing: 10) {
-            Text("Color").rowLabel(.body).frame(width: 60, alignment: .leading)
-            swatch(kind)
-            Spacer()
-        }
+        PanelRow("Color") { swatch(kind) }
     }
 
     /// The effect's color, opened in the app's own picker.
@@ -154,20 +149,20 @@ struct EffectsSheet: View {
             guard amount.isFinite else { return }
             value.wrappedValue = min(limits.upperBound, max(limits.lowerBound, CGFloat(amount)))
         }
+        let quiet = value.wrappedValue == 0
         return HStack(spacing: 10) {
-            Text(title).rowLabel(.body).frame(width: 60, alignment: .leading)
+            Text(title).panelRowName(quiet: quiet)
                 .scrubbable(sensitivity: 1, value: value, range: limits)
             // A manually entered larger value stays intact; only the thumb is pinned
             // to the end of the slider until the user drags it again.
             AppSlider(value: Binding(get: { min(range.upperBound, max(range.lowerBound, value.wrappedValue)) },
-                                  set: { value.wrappedValue = $0 }), in: range)
+                                  set: { value.wrappedValue = $0 }), in: range, origin: 0)
             TextField(String(localized: title), value: Binding(get: { Double(value.wrappedValue) },
                                             set: setAmount),
                       format: .number.precision(.fractionLength(0)))
-                .frame(width: CompositorFieldStyle.sliderWidth).textFieldStyle(.compositor).multilineTextAlignment(.trailing)
+                .sliderField(unit, quiet: quiet)
                 .arrowSteps(value: { Double(value.wrappedValue) },
                             change: setAmount)
-                .unitSuffix(unit)
         }
     }
 }

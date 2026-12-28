@@ -727,6 +727,8 @@ final class EditorSession {
     func selectTool(_ value: NavigationTool) {
         if tool != value, !finishText() { return }
         guard !refusesStrokes, brushStroke == nil, warpStroke == nil, levels == nil else { return }
+        // A crop changes the document's size, under whatever the dialog that is open is made for.
+        if value == .crop, tool != value, sayPanelIsOpen() { return }
         if tool != value { commitTransform(); cancelCrop(); resolveGradient(); cancelLasso(); cancelShape() }
         // A Liquify session holds a copy of the layer and its offsets on the GPU: let them go with the tool, keeping the
         // freeze mask for when Liquify comes back to the layer.
@@ -1131,12 +1133,13 @@ final class EditorSession {
         return selectionAmountOperation == nil && colorRange == nil && panelEdit == nil && textDraft == nil && hasDocument && brushStroke == nil && warpStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
     }
 
-    /// The title of the panel over the canvas that holds up everything else until its OK or Cancel; nil with none open.
+    /// The title of the dialog that holds up everything else until its OK or Cancel; nil with none open.
     var openPanelTitle: String? {
         if let colorPicker { return colorPicker.target.title }
         if let selectionAmountOperation { return (selectionAmountOperation.rawValue + " Selection").localized }
         if colorRange != nil { return String(localized: "Color Range") }
         if let panelEdit { return panelEdit.name.localized }
+        if let effectsEditing { return effectsEditing.kind.rawValue.localized }
         if levels != nil { return String(localized: "Levels") }
         if hueSaturation != nil { return String(localized: "Hue/Saturation") }
         if let filterEdit { return filterEdit.kind.rawValue.localized }

@@ -61,12 +61,12 @@ final class FontListPanel: NSPanel, NSTableViewDataSource, NSTableViewDelegate, 
         background.autoresizingMask = [.width, .height]
         contentView = background
 
-        // The search box: a thin border in the app's accent blue, in place of the system's thick focus ring.
+        // The search box: a thin gray border, in place of the system's thick focus ring.
         let box = NSView(frame: NSRect(x: 8, y: frame.height - Self.searchHeight + 8, width: frame.width - 16, height: 30))
         box.wantsLayer = true
         box.layer?.cornerRadius = 6
         box.layer?.borderWidth = 1
-        box.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        box.layer?.borderColor = NSColor(white: 0.5, alpha: 0.7).cgColor
         box.autoresizingMask = [.width, .minYMargin]
         // A plain field beside a magnifier of its own: a borderless search field draws its icon over its text.
         let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
@@ -268,7 +268,7 @@ final class FontListTable: NSTableView {
 /// A face's row: its name inset from the edges, on a rounded highlight when it's the one highlighted.
 final class FontListRow: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.controlAccentColor.withAlphaComponent(0.35).setFill()
+        NSColor.labelColor.withAlphaComponent(0.13).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 1), xRadius: 5, yRadius: 5).fill()
     }
     override func layout() {

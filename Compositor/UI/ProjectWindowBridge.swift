@@ -40,6 +40,7 @@ final class ProjectWindowView: NSView {
             }
             // The strip with the tabs: the title bar's own ground is white in Light, brighter than the bar under it.
             window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
             window.backgroundColor = NSColor(EditorToolbarPillStyle.strip)
             Self.fillScreenOnceForThisBuild(window)
         }

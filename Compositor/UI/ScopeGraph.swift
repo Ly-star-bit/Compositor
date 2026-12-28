@@ -4,12 +4,14 @@ import SwiftUI
 struct ScopeLayout {
     let mode: CameraRawScopeMode
     let size: CGSize
+    /// Whether the clipping keys are in the upper corners: the waveforms start below them.
+    var hasKeys = false
     /// The levels are written beside the waveforms where there's room for it.
     var labels: CGFloat { (mode == .waveform || mode == .parade) && size.height >= 130 && size.width >= 240 ? 26 : 0 }
 
     /// The plots the levels go up in: one, or the parade's three.
     var plots: [CGRect] {
-        let top: CGFloat = mode == .histogram ? 2 : 7, bottom: CGFloat = mode == .histogram ? 0 : 7
+        let top: CGFloat = mode == .histogram ? hasKeys ? 8 : 4 : hasKeys ? 20 : 7, bottom: CGFloat = mode == .histogram ? 0 : 7
         let area = CGRect(x: labels, y: top, width: max(1, size.width - labels), height: max(1, size.height - top - bottom))
         guard mode == .parade else { return [area] }
         let gap: CGFloat = 5, width = max(1, (area.width - gap * 2) / 3)
@@ -44,11 +46,14 @@ struct ScopeMark: Equatable {
 struct ScopeGraph: View {
     let mode: CameraRawScopeMode
     let scope: CameraRawScope?
-    /// Another picture's, drawn under this one's to match it by.
+    /// Another picture's, to match this one by: under this one's, and over the histogram, whose fills would cover it.
     var reference: CameraRawScope?
     var showsSkinLine = true
-    /// How often the histogram is evened: twice for one counted from a small copy, whose tones fall in clumps.
-    var evened = 1
+    /// How often the histogram is evened, over a few tones each way: it reads as the picture's shape rather than each bin's
+    /// own count, and one counted from a small copy, whose tones fall in clumps, as the picture's own does.
+    private static let evened = 8
+    /// The clipping keys lie over its upper corners.
+    var hasKeys = false
     /// Whether the skin line shows, one setting for both panels.
     static let skinLineKey = "scopes.skinLine"
     @Environment(\.colorScheme) private var colorScheme
@@ -56,7 +61,7 @@ struct ScopeGraph: View {
 
     var body: some View {
         Canvas { context, size in
-            let layout = ScopeLayout(mode: mode, size: size)
+            let layout = ScopeLayout(mode: mode, size: size, hasKeys: hasKeys)
             switch mode {
             case .histogram: histogram(context, layout)
             case .waveform, .parade: waves(context, layout)
@@ -69,15 +74,21 @@ struct ScopeGraph: View {
 
     private func histogram(_ context: GraphicsContext, _ layout: ScopeLayout) {
         // Five zones, as Camera Raw's: blacks, shadows, exposure, highlights, whites.
-        ToneGraph.grid(context, in: CGRect(origin: .zero, size: layout.size), columns: 5, rows: 1, color: palette.grid)
-        func draw(_ scope: CameraRawScope?, dash: [CGFloat], opacity: Double) {
-            guard let scope, scope.peak > 0 else { return }
-            func bins(_ values: [Double]) -> [Double] { (0..<evened).reduce(values) { bins, _ in ToneGraph.smoothed(bins) } }
-            ToneGraph.rgbLines(context, red: bins(scope.red), green: bins(scope.green), blue: bins(scope.blue), peak: scope.peak, in: layout.plots[0],
-                               palette: palette, dash: dash, opacity: opacity)
+        ToneGraph.grid(context, in: CGRect(origin: .zero, size: layout.size), columns: 5, rows: 1, color: palette.grid.opacity(0.7))
+        func bins(_ scope: CameraRawScope) -> (all: [[Double]], peak: Double) {
+            let all = [scope.red, scope.green, scope.blue].map { (0..<Self.evened).reduce($0) { bins, _ in ToneGraph.smoothed(bins) } }
+            // Evened, the tallest is lower than it was counted: it still reaches the top.
+            return (all, min(scope.peak, all.compactMap { $0.max() }.max() ?? 0))
         }
-        draw(reference, dash: [2, 3], opacity: 0.75)
-        draw(scope, dash: [], opacity: 1)
+        if let scope, scope.peak > 0 {
+            let bins = bins(scope)
+            ToneGraph.rgbFills(context, red: bins.all[0], green: bins.all[1], blue: bins.all[2], peak: bins.peak, in: layout.plots[0], palette: palette)
+        }
+        if let reference, reference.peak > 0 {
+            let bins = bins(reference)
+            ToneGraph.rgbLines(context, red: bins.all[0], green: bins.all[1], blue: bins.all[2], peak: bins.peak, in: layout.plots[0],
+                               palette: palette, dash: [2, 3], opacity: 0.75)
+        }
     }
 
     private func waves(_ context: GraphicsContext, _ layout: ScopeLayout) {
@@ -159,16 +170,17 @@ struct ScopeMarks: View {
     let mode: CameraRawScopeMode
     let mark: ScopeMark
     var zoom = 1
+    var hasKeys = false
     @Environment(\.colorScheme) private var colorScheme
     private var palette: ToneGraph.Palette { ToneGraph.Palette(light: colorScheme == .light) }
 
     var body: some View {
         Canvas { context, size in
-            let layout = ScopeLayout(mode: mode, size: size)
+            let layout = ScopeLayout(mode: mode, size: size, hasKeys: hasKeys)
             func ring(_ point: CGPoint, faint: Bool = false) {
                 let circle = Path(ellipseIn: CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9))
                 context.stroke(circle, with: .color(palette.well), lineWidth: 3.5)
-                context.stroke(circle, with: .color(Color.accentColor.opacity(faint ? 0.5 : 1)), lineWidth: 1.5)
+                context.stroke(circle, with: .color(Studio.mark.opacity(faint ? 0.5 : 1)), lineWidth: 1.5)
             }
             switch mode {
             case .histogram:
@@ -176,7 +188,7 @@ struct ScopeMarks: View {
                 var line = Path()
                 line.move(to: CGPoint(x: x, y: 0))
                 line.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(line, with: .color(Color.accentColor.opacity(0.85)), lineWidth: 1)
+                context.stroke(line, with: .color(Studio.mark.opacity(0.85)), lineWidth: 1)
             case .waveform, .parade:
                 let levels = mode == .waveform ? [mark.brightness] : [mark.red, mark.green, mark.blue].map { Double($0) / 255 }
                 for (level, plot) in zip(levels, layout.plots) {
@@ -214,7 +226,7 @@ struct ScopeZoomButton: View {
     }
 }
 
-/// What of the picture a scope counts: named, and lit, when that isn't all of it.
+/// What of the picture a scope counts: named, and with a dot after it, when that isn't all of it.
 struct ScopeRegionMenu: View {
     let region: ScopeRegion
     /// Skin is being looked for.
@@ -230,12 +242,13 @@ struct ScopeRegionMenu: View {
                 Toggle(other.title, isOn: Binding(get: { region == other }, set: { _ in choose(other) })).disabled(!has(other))
             }
         } label: {
-            // As text: a menu draws an image in its own color.
-            (region == .whole || isCompact ? Text(Image(systemName: region.symbol)) : Text(name))
-                .foregroundStyle(region == .whole ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.accentColor))
+            ScopeMenuLabel {
+                Group { if region == .whole || isCompact { Image(systemName: region.symbol) } else { Text(name) } }
+                    .font(PanelText.row).foregroundStyle(CompositorAppearance.ink.opacity(region == .whole ? 0.72 : 0.92))
+                if region != .whole { Circle().fill(Studio.mark).frame(width: 5, height: 5) }
+            }
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        .scopeMenu()
         .help((isCompact && region != .whole ? name + "\n" : "") + String(localized: "What the scope counts: the whole picture, or only the skin, the selection or the layer’s mask."))
         .accessibilityLabel("Counted part of the picture")
         .accessibilityValue(name)
@@ -258,7 +271,7 @@ extension CameraRawScopeMode {
     /// How high the graph is in Camera Raw's panel.
     var height: CGFloat {
         switch self {
-        case .histogram: 110
+        case .histogram: 82
         case .waveform, .parade: 160
         case .vectorscope: 240
         }
