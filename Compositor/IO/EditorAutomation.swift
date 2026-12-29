@@ -624,6 +624,7 @@ final class EditorAutomation {
         case .lensEffects: var fl = copy.filterLayer; fl.lens = fl.lens ?? LensEffectSettings(); copy.filterLayerSettings = fl
         case .sharpen: var fl = copy.filterLayer; fl.sharpen = fl.resolvedSharpen; copy.filterLayerSettings = fl
         case .reduceNoise: var fl = copy.filterLayer; fl.reduceNoise = fl.resolvedReduceNoise; copy.filterLayerSettings = fl
+        case .lighting: copy.lightingSettings = copy.lighting
         case .levels, .curves, .invert, .liquify: break
         }
         return copy
@@ -648,6 +649,11 @@ final class EditorAutomation {
         if let table = old.colorLookSettings?.table, old.colorLook.isImported, value.colorLook.isImported,
            value.colorLookSettings?.importedName == old.colorLookSettings?.importedName {
             value.colorLookSettings?.table = table
+        }
+        // What a lighting layer read in its picture isn't in the settings either, and stays with it.
+        if value.kind == .lighting {
+            value.lightingSettings?.analysis = old.lightingSettings?.analysis
+            value.lightingSettings?.analysisFile = old.lightingSettings?.analysisFile
         }
         // A mask is drawn from its shape by the panel only: another shape would leave the layer with one its mask isn't.
         // Compared with the old one as it was sent, which is without what its kind doesn't use.

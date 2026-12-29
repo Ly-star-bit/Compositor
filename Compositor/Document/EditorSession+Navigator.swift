@@ -40,6 +40,9 @@ private extension CanvasDocument {
             if let radius = layer.adjustment?.blurRadius { small.adjustment?.blurRadius = radius * x }
             if let distance = layer.adjustment?.motionDistance { small.adjustment?.motionDistance = distance * x }
             if let adjustment = layer.adjustment, adjustment.kind == .cameraRaw { small.adjustment?.cameraRaw = adjustment.cameraRaw.sized(by: x).moved(by: CGAffineTransform(scaleX: x, y: y)) }
+            if let adjustment = layer.adjustment, adjustment.kind == .lighting {
+                small.adjustment?.lighting = adjustment.lighting.moved(canvas: size) { $0.applying(CGAffineTransform(scaleX: x, y: y)) }
+            }
             return small
         }, resolution: resolution)
     }

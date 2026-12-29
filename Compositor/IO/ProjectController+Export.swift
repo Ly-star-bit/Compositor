@@ -122,7 +122,7 @@ extension ProjectController {
     }
 
     /// One output's file: the one the dialog already made, or a new one. And whether it's larger than its limit all the same.
-    private func data(for output: ExportRequest.Output, from rasters: ExportRasters, snapshot: ProjectSnapshot) async throws -> (data: Data, isOverLimit: Bool) {
+    func data(for output: ExportRequest.Output, from rasters: ExportRasters, snapshot: ProjectSnapshot) async throws -> (data: Data, isOverLimit: Bool) {
         if let data = output.data { return (data, output.isOverLimit) }
         let settings = output.settings
         switch settings.format {

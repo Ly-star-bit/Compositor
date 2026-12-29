@@ -173,6 +173,9 @@ struct CompositorApp: App {
                     Button("Export Again") { Task { await applicationDelegate.projects.exportAgain() } }
                         .assignableShortcut("Export Again")
                         .disabled(!session.hasDocument || !applicationDelegate.projects.canStart)
+                    Button("Export All Open Photos…") { Task { await applicationDelegate.workspace.chooseAndExportOpenPhotos() } }
+                        .assignableShortcut("Export All Open Photos")
+                        .disabled(!applicationDelegate.workspace.canExportOpenPhotos)
                     Divider()
                     Button("Close Project") {
                         if let window = NSApp.keyWindow,
@@ -534,6 +537,9 @@ struct CompositorApp: App {
                             session.adjustmentEditingID = session.activeLayerID
                         }
                     }.assignableShortcut("Edit Adjustment").disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
+                    Button("Apply to All Open Photos") { applicationDelegate.workspace.applyToOpenPhotosCommand() }
+                        .assignableShortcut("Apply to All Open Photos")
+                        .disabled(!applicationDelegate.workspace.canApplyToOpenPhotos)
                     Divider()
                     Button(session.canTransformSelection ? "Free Transform Selection" : "Free Transform") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)

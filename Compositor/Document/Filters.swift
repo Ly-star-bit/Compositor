@@ -858,6 +858,10 @@ final class FilterEdit {
     var seed = UInt32.random(in: .min ... .max)
     /// Lighting Effects: which of its lamps the panel shows and the canvas drags.
     var relightLamp = 0
+    /// Setting a Lighting Effects layer: what was read in the picture under it while the panel was open, and where that
+    /// picture lies, and the read going on.
+    @ObservationIgnored var lighting: (analysis: LightingAnalysis, place: CGAffineTransform)?
+    @ObservationIgnored var lightingTask: Task<Void, Never>?
     /// Face-Aware Liquify: the faces found as the panel opened, in the layer's pixels, which the preview and OK both
     /// reshape, so OK makes what the preview showed.
     var faces: [FaceLandmarks] = []
@@ -1574,7 +1578,11 @@ extension EditorSession {
             catch { brushError = error.localizedDescription }
         }
         // An adjustment layer shows its settings itself; Camera Raw's panel also needs the picture they make.
-        if previewAdjustmentEditing(preview: preview), edit.kind != .cameraRaw { return }
+        if previewAdjustmentEditing(preview: preview), edit.kind != .cameraRaw {
+            // A lighting layer set to light the scene too, or by a finer shape, reads the picture again.
+            if edit.kind == .relight { readLighting(for: edit) }
+            return
+        }
         if edit.kind == .contentAwareFill && !preview {
             // Keep the full-resolution fill ready for OK even with Preview off.
             brushRevision += 1

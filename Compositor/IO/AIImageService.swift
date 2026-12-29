@@ -76,8 +76,16 @@ nonisolated struct AIProviderConfig: Codable, Equatable, Identifiable, Sendable 
     }
 }
 
-/// The area to work on, already cut out and sized by the app. `image` and `mask` are the same size (≤ 2048 a side);
-/// the mask is 8-bit gray, white where the pixels are to change (remove/fill/background: the selection; expand: the new
+/// The largest picture a service is sent, in pixels: its longest side and its area.
+nonisolated struct AIImageLimit: Sendable, Equatable {
+    var side: CGFloat
+    var pixels: CGFloat = .infinity
+    /// What every service takes, and what's sent unless larger pictures are asked for.
+    static let standard = AIImageLimit(side: 1536)
+}
+
+/// The area to work on, already cut out and sized by the app. `image` and `mask` are the same size (within the
+/// `AIImageLimit` it was cut for); the mask is 8-bit gray, white where the pixels are to change (remove/fill/background: the selection; expand: the new
 /// border). For `.expand`, `expansion` gives the border widths in `image`'s pixels (the image there holds the
 /// original in the middle and its edge pixels smeared outward in the border).
 nonisolated struct AIImageRequest: Sendable {
@@ -144,14 +152,26 @@ nonisolated enum AIKeychain {
     }
     /// The chosen provider, or the first when none is chosen (or the chosen one has gone).
     var selected: AIProviderConfig? { providers.first { $0.id == selectedID } ?? providers.first }
+    /// Whether a large area goes to a service that makes use of it at its own size, which can cost more: off to start.
+    var sendsLargeImages: Bool {
+        didSet { defaults.set(sendsLargeImages, forKey: Self.largeKey) }
+    }
+    /// Whether what's filled or removed is matched to the color and grain around it.
+    var matchesResults: Bool {
+        didSet { defaults.set(matchesResults, forKey: Self.matchKey) }
+    }
 
     @ObservationIgnored private let defaults: UserDefaults
     private static let providersKey = "ai.providers"
     private static let selectedKey = "ai.selected"
+    private static let largeKey = "ai.large"
+    private static let matchKey = "ai.match"
 
     /// `defaults` is the app's own everywhere but tests, which use a throwaway suite.
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        sendsLargeImages = defaults.bool(forKey: Self.largeKey)
+        matchesResults = defaults.object(forKey: Self.matchKey) as? Bool ?? true
         if let data = defaults.data(forKey: Self.providersKey),
            let saved = try? JSONDecoder().decode([AIProviderConfig].self, from: data) { providers = saved }
         // OpenAI shut down the model that was the default. A service at another address may still have it.
@@ -245,6 +265,20 @@ nonisolated enum AIImageService {
         }
     }
 
+    /// The largest picture `config`'s service makes use of for `task`, sent when larger pictures are asked for: one that
+    /// only ever makes about 1K or 1.5K pixels is sent no more than usual.
+    static func largestPicture(for config: AIProviderConfig, task: AIImageTask) -> AIImageLimit {
+        let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch config.kind {
+        case .openAI: return model.hasPrefix("gpt-image-2") ? AIImageLimit(side: 3840, pixels: mostOpenAIPixels) : .standard
+        case .gemini: return geminiTakesSize(model) ? AIImageLimit(side: 4096) : .standard
+        // Outpaint grows no side by more than 2,000 pixels.
+        case .stability: return task == .expand ? AIImageLimit(side: 2000) : AIImageLimit(side: 4096, pixels: 9_437_184)
+        // A ComfyUI workflow sets its own, and FLUX Fill's makers name no most: a moderate step up.
+        case .comfyUI, .replicate, .fal: return AIImageLimit(side: 2048)
+        }
+    }
+
     // MARK: OpenAI-compatible
 
     /// The Images API's edit endpoint. The picture goes in at a size the model makes, and each result is cut back to
@@ -293,16 +327,19 @@ nonisolated enum AIImageService {
         return images
     }
 
-    /// GPT Image 2 and later make any size with sides in multiples of 16 up to 3840, no longer than 3:1 and of at least
-    /// 655,360 pixels: the picture's own, or the nearest above it. Other models, and the services that stand in for
+    private static let mostOpenAIPixels: CGFloat = 8_294_400
+
+    /// GPT Image 2 and later make any size with sides in multiples of 16 up to 3840, no longer than 3:1 and of 655,360
+    /// to 8,294,400 pixels: the picture's own, or the nearest above it (below it, at the most they make). Other models, and the services that stand in for
     /// them, make only a square and 3:2 either way, whichever is nearest the picture's shape.
     static func openAISize(width: Int, height: Int, model: String) -> (width: Int, height: Int) {
         if model.hasPrefix("gpt-image-2") {
             var wide = Double(width), tall = Double(height)
             wide = max(wide, tall / 3); tall = max(tall, wide / 3)
             let grown = max(1, (655_360 / (wide * tall)).squareRoot())
-            func side(_ length: Double) -> Int { min(3840, Int((length * grown / 16).rounded(.up)) * 16) }
-            return (side(wide), side(tall))
+            func side(_ length: Double, _ rule: FloatingPointRoundingRule) -> Int { min(3840, Int((length * grown / 16).rounded(rule)) * 16) }
+            let above = (side(wide, .up), side(tall, .up))
+            return CGFloat(above.0 * above.1) <= mostOpenAIPixels ? above : (side(wide, .down), side(tall, .down))
         }
         let aspect = Double(width) / Double(height), between = 1.5.squareRoot()
         if aspect > between { return (1536, 1024) }
@@ -319,14 +356,21 @@ nonisolated enum AIImageService {
         if model.hasPrefix("models/") { model.removeFirst("models/".count) }
         guard !model.isEmpty else { throw noModel(job) }
         let url = try job.url("models/\(model):generateContent")
+        let picture = try upload(job.pixels.image, opaque: job.pixels.opaque, limit: 10_000_000)
         let parts: [[String: Any]] = [
             ["text": AIPrompt.instruction(job.task, job.prompt, maskIsImage: true)],
-            ["inline_data": ["mime_type": "image/png", "data": try png(job.pixels.image).base64EncodedString()]],
+            ["inline_data": ["mime_type": picture.type, "data": picture.data.base64EncodedString()]],
             ["inline_data": ["mime_type": "image/png", "data": try png(job.pixels.maskImage).base64EncodedString()]],
         ]
+        var generation: [String: Any] = ["responseModalities": ["IMAGE", "TEXT"]]
+        // Past its usual 1K, asked for only of the models that make it, and only for a picture sent larger than usual.
+        let longest = max(job.width, job.height)
+        if CGFloat(longest) > AIImageLimit.standard.side, geminiTakesSize(model) {
+            generation["imageConfig"] = ["imageSize": longest > 2048 ? "4K" : "2K"]
+        }
         let body = try JSONSerialization.data(withJSONObject: [
             "contents": [["role": "user", "parts": parts]],
-            "generationConfig": ["responseModalities": ["IMAGE", "TEXT"]],
+            "generationConfig": generation,
         ] as [String: Any])
         job.progress(String(localized: "Uploading…"))
         return try await concurrently(job.count, job: job) { _ in
@@ -338,6 +382,13 @@ nonisolated enum AIImageService {
             let (data, _) = try await send(request, job: job, uploaded: { job.progress(generating(job.count)) })
             return [try geminiImage(in: data, job: job)]
         }
+    }
+
+    /// Whether Gemini's `model` makes pictures larger than 1K when asked: the 3 series and later image models, but not
+    /// the Lite ones. Asked of another, the request fails.
+    private static func geminiTakesSize(_ model: String) -> Bool {
+        let model = model.hasPrefix("models/") ? String(model.dropFirst("models/".count)) : model
+        return (model.hasPrefix("gemini-3") || model.hasPrefix("gemini-nano-banana")) && !model.contains("lite")
     }
 
     /// The first picture in Gemini's answer; with none, whatever it said instead, or why it stopped.
@@ -555,14 +606,16 @@ nonisolated enum AIImageService {
            let original = job.pixels.image?.cropping(to: middle) {
             // Outpaint answers with the original and its borders: the request's whole picture.
             endpoint = "outpaint"
-            form.file("image", filename: "image.png", type: "image/png", data: try png(original))
+            let picture = try upload(original, opaque: job.pixels.opaque?.cropping(to: middle), limit: 8_000_000)
+            form.file("image", filename: picture.name, type: picture.type, data: picture.data)
             let edges = job.expansion ?? AIEdges(top: 0, left: 0, bottom: 0, right: 0)
             for (side, width) in [("left", edges.left), ("right", edges.right), ("up", edges.top), ("down", edges.bottom)] {
                 form.field(side, "\(max(0, width))")
             }
             form.field("prompt", AIPrompt.description(job.task, job.prompt))
         } else {
-            form.file("image", filename: "image.png", type: "image/png", data: try png(job.pixels.image))
+            let picture = try upload(job.pixels.image, opaque: job.pixels.opaque, limit: 8_000_000)
+            form.file("image", filename: picture.name, type: picture.type, data: picture.data)
             form.file("mask", filename: "mask.png", type: "image/png", data: try png(job.pixels.maskImage))
             if job.task == .remove {
                 endpoint = "erase"
@@ -854,6 +907,14 @@ nonisolated enum AIImageService {
     /// For the services that take pictures in JSON as data URIs, where a photo's PNG would be several times larger.
     static func jpeg(_ image: CGImage?) throws -> Data {
         try encode(image, as: .jpeg, properties: [kCGImageDestinationLossyCompressionQuality: 0.95])
+    }
+
+    /// `image` as a PNG, or where that would be more than `limit` bytes, which a large photo's is for a service that
+    /// takes only so much at once, as `opaque` in a JPEG.
+    private static func upload(_ image: CGImage?, opaque: CGImage?, limit: Int) throws -> (data: Data, type: String, name: String) {
+        let whole = try png(image)
+        guard whole.count > limit else { return (whole, "image/png", "image.png") }
+        return (try jpeg(opaque), "image/jpeg", "image.jpg")
     }
 
     private static func encode(_ image: CGImage?, as type: UTType, properties: [CFString: Any]) throws -> Data {

@@ -1351,6 +1351,13 @@ struct AIPanel: View {
             }
             // The same for every task, as the panel is sized once: the prompt takes what the others leave.
             .frame(height: 150)
+            HStack(spacing: 16) {
+                Toggle("Larger Images", isOn: Binding(get: { store.sendsLargeImages }, set: { store.sendsLargeImages = $0 }))
+                    .help("A large area goes at its own size to services that take one, for a sharper result. It can cost more.")
+                Toggle("Match Color and Grain", isOn: Binding(get: { store.matchesResults }, set: { store.matchesResults = $0 }))
+                    .help("What’s filled or removed is matched to the color and grain around it.")
+            }
+            .font(PanelText.row)
             HStack(spacing: 8) {
                 Stepper(value: $count, in: 1...4) { Text("Results: \(count)").rowLabel() }
                 // How it goes is said where the results will be; once they are there, here, and what went wrong at the foot.

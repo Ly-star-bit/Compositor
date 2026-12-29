@@ -635,8 +635,10 @@ struct FilterSheet: View {
 
     /// Lighting Effects: the layer's visible part, which the lamp's direction turns round — the box it starts in.
     private var relightArea: CGRect? {
-        guard let edit, let document = session.document,
-              let layer = document.layers.first(where: { $0.id == edit.layerID }) else { return nil }
+        guard let edit, let document = session.document else { return nil }
+        // A lighting layer's panel works on the picture under it, which fills the canvas.
+        if session.adjustmentEditingID != nil { return CGRect(origin: .zero, size: document.size) }
+        guard let layer = document.layers.first(where: { $0.id == edit.layerID }) else { return nil }
         return Relighting.area(of: layer.transform, on: document.size)
     }
 

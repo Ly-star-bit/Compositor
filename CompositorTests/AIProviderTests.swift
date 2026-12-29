@@ -100,6 +100,25 @@ struct AIProviderTests {
         #expect(sent.contains("name=\"prompt\"") && sent.contains("name=\"mask\""))
     }
 
+    /// Gemini is asked for more than 1K only of a model that makes it, with a picture sent larger than usual.
+    @Test(arguments: [("gemini-3-pro-image", 1600, true), ("gemini-3-pro-image", 1200, false), ("gemini-2.5-flash-image", 1600, false)])
+    func geminiIsAskedForALargerResult(model: String, width: Int, asks: Bool) async throws {
+        let picture = try AIImageService.png(Self.gray(64, 48, mask: false)).base64EncodedString()
+        let server = try await StubServer(answer: try JSONSerialization.data(withJSONObject: [
+            "candidates": [["content": ["parts": [["inlineData": ["data": picture]]]]]],
+        ]))
+        defer { server.stop() }
+        var config = AIProviderConfig(kind: .gemini)
+        config.baseURL = "http://127.0.0.1:\(server.port)/v1beta"
+        config.model = model
+        let request = AIImageRequest(task: .fill, image: try Self.gray(width, 64, mask: false), mask: try Self.gray(width, 64, mask: true),
+                                     prompt: "a boat", count: 1, expansion: nil)
+        let images = try await AIImageService.generate(request, with: config, key: "test") { _ in }
+        #expect(images.map(\.width) == [width])
+        let sent = String(decoding: server.received, as: UTF8.self)
+        #expect(sent.contains("\"imageSize\":\"2K\"") == asks)
+    }
+
     private static func gray(_ width: Int, _ height: Int, mask: Bool) throws -> CGImage {
         let context = try BrushRaster.context(width: width, height: height, mask: mask)
         context.setFillColor(gray: 0.5, alpha: 1)

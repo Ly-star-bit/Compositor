@@ -112,7 +112,9 @@ tool("set_adjustment", "Update fields on a native adjustment layer. Read the exi
      + "mixer.hue, .saturation and .luminance 8 values each from reds to magentas, curve points 0 to 1 on both axes; "
      + "its geometry can't be used on a layer, and cameraRawMask, what its mask was made from, can only be read. "
      + "skinTone evens the skin; with a group each of its people has a color, isLeftOut and, where it isn't everyone's, a uniformity (0 to 100) "
-     + "of their own: send all the people back in the same order to change one.",
+     + "of their own: send all the people back in the same order to change one. A Lighting Effects layer takes lightingSettings.relight: "
+     + "lamps (up to 3, each with position [x, y] in canvas pixels, height, falloff, strength, shadows 0 to 100, color), softness, depth, "
+     + "roundness, edge (-100 to 100), subjectOnly, castShadows, skin, catchLights, ambient, flatten and detailedShape.",
      ["layer_id": uuid, "settings": ["type": "object"]])
 tool("add_mask", "Add a layer mask using the current selection, or fill it to reveal or hide the whole layer.", [:],
      ["reveal": boolean])

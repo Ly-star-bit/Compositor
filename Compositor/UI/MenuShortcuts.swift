@@ -46,6 +46,7 @@ enum ShortcutMenu: String, CaseIterable {
             command("Export PNG", "e", 9),
             command("Export As", "s", 11),
             command("Export Again"),
+            command("Export All Open Photos"),
             command("Close Project", "w", 1),
         ]
         case .edit: return [
@@ -136,6 +137,7 @@ enum ShortcutMenu: String, CaseIterable {
         ]
         case .layer: return [
             command("Edit Adjustment"),
+            command("Apply to All Open Photos"),
             command("Transform Layer / Selection", "t", 1),
             command("Warp Layer / Selection"),
             command("Puppet Warp"),

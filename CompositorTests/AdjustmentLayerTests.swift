@@ -162,6 +162,9 @@ import Testing
         let asset = try fixtures.image(.white)
         session.insert(asset)
         let baseID = try #require(session.activeLayerID)
+        // Lighting Effects' panel reads the picture under it, which is not to fetch the depth model here.
+        NoDepthModel.begin()
+        defer { NoDepthModel.end() }
         session.addAdjustment(kind)
         let id = try #require(session.adjustmentEditingID)
         // As created: a Gradient Map takes the palette's colors and a Grain layer its own pattern.
@@ -170,6 +173,15 @@ import Testing
         #expect(session.adjustmentOriginal?.kind == kind)
         #expect(!session.showsBusy)
         switch kind {
+        case .lighting:
+            let edit = try #require(session.filterEdit)
+            #expect(edit.kind == .relight)
+            await edit.lightingTask?.value
+            var settings = edit.settings
+            settings.relight.lamps[0].strength = 90
+            session.updateFilter(settings, preview: true)
+            #expect(session.activeLayer?.adjustment?.lighting.relight == settings.relight)
+            await session.commitFilter()
         case .invert, .liquify: return   // filtered out above: no editor to share
         case .levels:
             let edit = try #require(session.levels)
@@ -249,10 +261,19 @@ import Testing
         #expect(session.document?.layers.first { $0.id == baseID }?.asset?.image === asset.image)
         #expect(session.activeLayer?.asset == nil)
         let encoded = try JSONEncoder().encode(saved)
-        #expect(try JSONDecoder().decode(LayerAdjustment.self, from: encoded) == saved)
+        var decoded = try JSONDecoder().decode(LayerAdjustment.self, from: encoded)
+        // What a lighting layer read in the picture is a file of the project's own, not in its settings.
+        decoded.lightingSettings?.analysis = saved.lightingSettings?.analysis
+        #expect(decoded == saved)
         session.adjustmentEditingID = id
         await session.beginAdjustmentEditing(id)
         switch kind {
+        case .lighting:
+            let reopened = try #require(session.filterEdit)
+            await reopened.lightingTask?.value
+            #expect(reopened.settings.relight == saved.lighting.relight)
+            session.updateFilter(FilterSettings(), preview: true)
+            session.cancelFilter()
         case .invert, .liquify: return   // filtered out above: nothing to reopen
         case .levels:
             #expect(session.levels?.settings == saved.levels)

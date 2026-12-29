@@ -54,6 +54,8 @@ struct AIRetryTests {
     private func generation(_ service: Service) -> AIGeneration {
         let store = AIProviderStore(defaults: HeldDefaults())
         _ = store.add(.comfyUI)
+        // The grays the service sends are looked for as they are, not matched to the photo round them.
+        store.matchesResults = false
         return AIGeneration(providers: store) { request, _, _ in try await service.answer(request) }
     }
 

@@ -19,10 +19,10 @@ nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write when they need it: 25 brought Color Lookup layers and Bloom / Glow's threshold,
     /// 26 Liquify layers, 28 Camera Raw layers and curves whose ends are moved in (27 is the GIF branch's own), 29
     /// vertical text, 30 Bloom / Glow's Light Sources style, 31 Camera Raw masks of a part of people and point colors'
-    /// Uniformity, 32 those masks of beards, glasses and clothes and ones kept to one person, 33 Camera Raw's Skin Tone, and
-    /// 34 the same for several people in one layer. A project is saved at the earliest version that has what it holds (24 when
-    /// none of those), which builds from before the later ones open.
-    static let current = 34
+    /// Uniformity, 32 those masks of beards, glasses and clothes and ones kept to one person, 33 Camera Raw's Skin Tone,
+    /// 34 the same for several people in one layer, and 35 Lighting Effects layers. A project is saved at the earliest version
+    /// that has what it holds (24 when none of those), which builds from before the later ones open.
+    static let current = 35
     static let beforeVersion25 = 24
     static let beforeVersion26 = 25
     static let beforeVersion28 = 26
@@ -32,6 +32,7 @@ nonisolated struct ProjectManifest: Codable, Sendable {
     static let beforeVersion32 = 31
     static let beforeVersion33 = 32
     static let beforeVersion34 = 33
+    static let beforeVersion35 = 34
     /// Every version `load` accepts: each one a release has written (1 through `current`), 27 from the GIF branch's own
     /// builds among them. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -238,6 +239,17 @@ actor ProjectStore {
                 manifest.layers[index].adjustment = adjustment
             }
         }
+        // What a lighting layer read in the picture under it goes in a file of its own.
+        var needsVersion35 = false
+        for index in manifest.layers.indices {
+            guard var adjustment = manifest.layers[index].adjustment, adjustment.kind == .lighting else { continue }
+            needsVersion35 = true
+            if var settings = adjustment.lightingSettings {
+                settings.analysisFile = settings.analysis == nil ? nil : "\(manifest.layers[index].id.uuidString).lighting"
+                adjustment.lightingSettings = settings
+                manifest.layers[index].adjustment = adjustment
+            }
+        }
         let needsVersion28 = manifest.layers.contains { $0.adjustment?.needsVersion28 == true }
         let needsVersion29 = manifest.layers.contains { $0.text?.isVertical == true }
         let needsVersion30 = manifest.layers.contains { $0.adjustment?.filterLayerSettings?.bloomStyle != nil }
@@ -245,8 +257,9 @@ actor ProjectStore {
         let needsVersion32 = manifest.layers.contains { $0.adjustment?.needsVersion32 == true }
         let needsVersion33 = manifest.layers.contains { $0.adjustment?.needsVersion33 == true }
         let needsVersion34 = manifest.layers.contains { $0.adjustment?.needsVersion34 == true }
-        if manifest.version == ProjectManifest.current, !needsVersion34 {
-            manifest.version = needsVersion33 ? ProjectManifest.beforeVersion34
+        if manifest.version == ProjectManifest.current, !needsVersion35 {
+            manifest.version = needsVersion34 ? ProjectManifest.beforeVersion35
+                : needsVersion33 ? ProjectManifest.beforeVersion34
                 : needsVersion32 ? ProjectManifest.beforeVersion33
                 : needsVersion31 ? ProjectManifest.beforeVersion32
                 : needsVersion30 ? ProjectManifest.beforeVersion31
@@ -268,6 +281,9 @@ actor ProjectStore {
             }
             if let settings = layer.adjustment?.liquifySettings, let file = settings.fieldFile, let brush = settings.brush {
                 others[file] = try brush.fileData()
+            }
+            if let settings = layer.adjustment?.lightingSettings, let file = settings.analysisFile, let analysis = settings.analysis {
+                others[file] = try analysis.fileData()
             }
           for isMask in [false, true] {
             guard let filename = isMask ? layer.maskFile : layer.imageFile else { continue }
@@ -517,6 +533,14 @@ actor ProjectStore {
             settings.setBrush(brush)
             manifest.layers[index].adjustment?.liquifySettings = settings
         }
+        // What lighting layers read in their pictures.
+        for index in manifest.layers.indices {
+            guard let file = manifest.layers[index].adjustment?.lightingSettings?.analysisFile else { continue }
+            let analysisURL = url.appendingPathComponent("images").appendingPathComponent(file)
+            try checkFile(analysisURL, inside: url, maximumBytes: LightingAnalysis.byteLimit)
+            do { manifest.layers[index].adjustment?.lightingSettings?.analysis = try LightingAnalysis.read(Data(contentsOf: analysisURL)) }
+            catch { throw ProjectError.missingImage }
+        }
         return ProjectSnapshot(manifest: manifest, images: images, masks: masks, animations: animations)
     }
 
@@ -694,6 +718,12 @@ actor ProjectStore {
                     let file = adjustment.liquifySettings?.fieldFile
                     guard manifest.version >= 26, adjustment.kind == .liquify,
                           file == nil || file == "\(layer.id.uuidString).liquify" else { throw ProjectError.invalid }
+                }
+                // Lighting Effects layers came with version 35; what one read in its picture is a file of the layer's own.
+                if adjustment.kind == .lighting || adjustment.lightingSettings != nil {
+                    let file = adjustment.lightingSettings?.analysisFile
+                    guard manifest.version >= 35, adjustment.kind == .lighting,
+                          file == nil || file == "\(layer.id.uuidString).lighting" else { throw ProjectError.invalid }
                 }
                 // Bloom / Glow's threshold came with version 25.
                 if filterLayer?.bloomThreshold != nil {

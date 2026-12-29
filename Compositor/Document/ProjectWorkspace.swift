@@ -27,6 +27,8 @@ final class ProjectWorkspace {
     @ObservationIgnored private let filterMemory = FilterMemory()
     /// What the undo steps of every tab may keep between them.
     @ObservationIgnored let undoBudget = UndoBudget()
+    /// The copy Apply to All Open Photos made of a layer in each tab, by the layer and the tab, to change when applied again.
+    @ObservationIgnored var appliedCopies: [UUID: [UUID: UUID]] = [:]
     /// Copies of unsaved work, once the app has started them (`startAutosave`).
     @ObservationIgnored private(set) var autosave: ProjectAutosave?
     var current: ProjectTab { tabs.first { $0.id == selectedID } ?? tabs[0] }

@@ -4529,6 +4529,7 @@ extension CanvasView {
         // An adjustment re-colors what's under it, through its own mask and its folders' masks, at its opacity.
         func adjusted(_ below: CIImage, by layer: ImageLayer, adjustment: LayerAdjustment, folders: Bool, graded: CIImage? = nil) -> CIImage? {
             var changed: CIImage
+            if adjustment.kind == .lighting, adjustment.lightingSettings?.analysis == nil { session.readLightingLayer(layer.id) }
             if let graded {
                 changed = graded
                 // What the open panel shows in the grade's place (what's clipped, a mask) is shown as it is.

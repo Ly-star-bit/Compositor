@@ -24,6 +24,8 @@ nonisolated struct AIJob: @unchecked Sendable {
     var expansion: AIEdges?
     /// Asked for again: the result was made without the last one, and goes in its place.
     var isRetry = false
+    /// The picture as it was where the result goes, `region`-sized, for matching a fill or a removal to it.
+    var surroundings: CGImage?
     let id = UUID()
 }
 
@@ -65,8 +67,6 @@ nonisolated struct AIJob: @unchecked Sendable {
         self.service = service
     }
 
-    /// The longest side sent to a provider: as much detail as any of them works with, and a quick upload.
-    nonisolated static let workingSide: CGFloat = 1536
     /// The fewest pixels across the area sent with a selection, what these models work at: a smaller selection goes at the
     /// picture's own size, where a wider area would be shrunk to send it and the result stretched back soft.
     nonisolated static let leastSide: CGFloat = 1024
@@ -128,6 +128,8 @@ nonisolated struct AIJob: @unchecked Sendable {
         guard !isRunning else { return }
         if let reason = refusal(task, session: session, prompt: prompt) { error = reason; return }
         guard let config = providers.selected, let document = session.document else { return }
+        let limit = providers.sendsLargeImages ? AIImageService.largestPicture(for: config, task: task) : .standard
+        let matches = providers.matchesResults
         error = nil
         isRunning = true
         isWaiting = true
@@ -136,8 +138,9 @@ nonisolated struct AIJob: @unchecked Sendable {
         running = Task {
             defer { isRunning = false; isWaiting = false; running = nil }
             do {
-                let prepared = try prepare(task, prompt: prompt, expansion: expansion, session: session, document: document)
-                let request = try await Task.detached(priority: .userInitiated) {
+                var prepared = try prepare(task, prompt: prompt, expansion: expansion, session: session, document: document)
+                prepared.limit = limit
+                let request = try await Task.detached(priority: .userInitiated) { [prepared] in
                     try AIGeneration.request(task, prompt: prompt, count: count, prepared: prepared)
                 }.value
                 let images = try await service(request.request, config) { [weak self] line in
@@ -145,9 +148,13 @@ nonisolated struct AIJob: @unchecked Sendable {
                 }
                 try Task.checkCancellation()
                 guard !images.isEmpty else { throw AIImageError(errorDescription: String(localized: "The service sent back no image.")) }
-                let size = request.job.region.size
+                let job = request.job, surroundings = matches ? job.surroundings : nil
                 let results = try await Task.detached(priority: .userInitiated) {
-                    Images(all: try images.map { try AIGeneration.resized($0, to: size) })
+                    Images(all: try images.map {
+                        let result = try AIGeneration.resized($0, to: job.region.size)
+                        guard let surroundings else { return result }
+                        return try AIResultMatch.matched(result, to: surroundings, mask: job.mask)
+                    })
                 }.value.all
                 try Task.checkCancellation()
                 offer(results, for: request.job, session: session)
@@ -342,6 +349,8 @@ nonisolated struct AIJob: @unchecked Sendable {
         var isRetry = false
         /// Expand asked for again: where the picture lies in the canvas the last run grew, which `layers` are on.
         var picture: CGRect?
+        /// The largest picture to send.
+        var limit = AIImageLimit.standard
     }
 
     func prepare(_ task: AIImageTask, prompt: String, expansion: AIEdges, session: EditorSession,
@@ -423,9 +432,13 @@ nonisolated struct AIJob: @unchecked Sendable {
         var composite = try SnapshotCompositor.composite(prepared.layers)
         if let picture = prepared.picture { composite = try cropped(composite, to: picture) }
         var region = prepared.region
-        var scale: CGFloat { min(1, workingSide / max(region.width, region.height)) }
+        var scale: CGFloat {
+            // A shade under the most pixels, so rounding the sides can't pass it.
+            min(1, prepared.limit.side / max(region.width, region.height), (prepared.limit.pixels / (region.width * region.height)).squareRoot() * 0.999)
+        }
         var size: CGSize { CGSize(width: max(8, (region.width * scale).rounded()), height: max(8, (region.height * scale).rounded())) }
         var expansion: AIEdges?
+        var surroundings: CGImage?
         let image: CGImage, modelMask: CGImage, blendMask: CGImage
         if let edges = prepared.expansion {
             // The picture in the middle of the grown canvas, its edge pixels drawn out into the border as a start the
@@ -475,6 +488,8 @@ nonisolated struct AIJob: @unchecked Sendable {
         } else {
             let crop = try cropped(composite, to: region)
             image = try scaled(crop, to: size, mask: false)
+            // A new background is a picture of its own, and Expand's border has nothing under it to match.
+            if task == .fill || task == .remove { surroundings = crop }
             var hard: CGImage
             if let mask = prepared.mask {
                 hard = try cropped(mask, to: region)
@@ -504,7 +519,7 @@ nonisolated struct AIJob: @unchecked Sendable {
                                      expansion: expansion)
         let job = AIJob(task: task, documentID: prepared.documentID, region: region, mask: blendMask,
                         canvas: prepared.canvas, sentFrom: prepared.sentFrom, place: prepared.place, anchor: prepared.anchor, name: prepared.name,
-                        selection: prepared.selection, expansion: prepared.expansion, isRetry: prepared.isRetry)
+                        selection: prepared.selection, expansion: prepared.expansion, isRetry: prepared.isRetry, surroundings: surroundings)
         return (request, job)
     }
 

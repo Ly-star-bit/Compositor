@@ -180,6 +180,8 @@ nonisolated extension LayerAdjustment {
         case .cameraRaw where move.scale != 1 || cameraRaw.skinTone?.group != nil:
             // Perspective Crop draws whose each place is anew, as it does a liquify layer's field.
             result.cameraRaw = cameraRaw.sized(by: move.scale).moved(by: move.affine ?? .identity).asLayer
+        case .lighting:
+            result.lighting = lighting.moved(canvas: canvas, move.point)
         case .lensEffects:
             guard let lens = filterLayer.lens else { break }
             result.filterLayer.lens?.starAngle = move.angle(lens.starAngle)

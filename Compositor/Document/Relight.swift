@@ -6,7 +6,7 @@ import Vision
 
 /// One of Lighting Effects' lamps: where it stands in the picture, how far in front, how fast its effect fades, how
 /// strong it is, how dark its shadows, and its color.
-nonisolated struct RelightLamp: Equatable, Sendable, Identifiable {
+nonisolated struct RelightLamp: Codable, Equatable, Sendable, Identifiable {
     var id = UUID()
     /// Where the lamp stands in the picture, in the document's pixels; nil until the panel places it, then above and
     /// to the left of the subject (or of the layer's visible part without one).
@@ -45,7 +45,7 @@ nonisolated struct RelightLamp: Equatable, Sendable, Identifiable {
 /// and faces make. What gets more of a lamp's light than the subject does on average brightens, what turns away darkens, so
 /// the lights move rather than the exposure; and the lamps add up, one filling the shade another leaves. Their rays fan out
 /// from where they stand, so different parts of the picture see each from different sides.
-nonisolated struct RelightSettings: Equatable, Sendable {
+nonisolated struct RelightSettings: Codable, Equatable, Sendable {
     static let maximumLamps = 3
     /// The lamps, in the order the panel lists them; at least one.
     var lamps = [RelightLamp()]
@@ -127,6 +127,41 @@ nonisolated struct RelightSettings: Equatable, Sendable {
         result.ambient = ImageAdjustmentPixels.clamp(ambient, 0...100, 30)
         result.flatten = ImageAdjustmentPixels.clamp(flatten, 0...100, 0)
         return result
+    }
+}
+
+/// A lighting layer's settings are read from a project, where one written by hand may give only some: the rest start as
+/// the panel's do.
+extension RelightLamp {
+    nonisolated init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? id
+        position = try values.decodeIfPresent(CGPoint.self, forKey: .position)
+        height = try values.decodeIfPresent(Double.self, forKey: .height) ?? height
+        falloff = try values.decodeIfPresent(Double.self, forKey: .falloff) ?? falloff
+        strength = try values.decodeIfPresent(Double.self, forKey: .strength) ?? strength
+        shadows = try values.decodeIfPresent(Double.self, forKey: .shadows) ?? shadows
+        color = try values.decodeIfPresent(AdjustmentColor.self, forKey: .color) ?? color
+    }
+}
+
+extension RelightSettings {
+    nonisolated init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        lamps = try values.decodeIfPresent([RelightLamp].self, forKey: .lamps) ?? lamps
+        softness = try values.decodeIfPresent(Double.self, forKey: .softness) ?? softness
+        depth = try values.decodeIfPresent(Double.self, forKey: .depth) ?? depth
+        roundness = try values.decodeIfPresent(Double.self, forKey: .roundness) ?? roundness
+        subjectOnly = try values.decodeIfPresent(Bool.self, forKey: .subjectOnly) ?? subjectOnly
+        edge = try values.decodeIfPresent(Double.self, forKey: .edge) ?? edge
+        castShadows = try values.decodeIfPresent(Double.self, forKey: .castShadows) ?? castShadows
+        skin = try values.decodeIfPresent(Double.self, forKey: .skin) ?? skin
+        catchLights = try values.decodeIfPresent(Double.self, forKey: .catchLights) ?? catchLights
+        ambient = try values.decodeIfPresent(Double.self, forKey: .ambient) ?? ambient
+        flatten = try values.decodeIfPresent(Double.self, forKey: .flatten) ?? flatten
+        detailedShape = try values.decodeIfPresent(Bool.self, forKey: .detailedShape) ?? detailedShape
     }
 }
 
@@ -400,7 +435,7 @@ nonisolated enum Relighting {
     /// The faces' boxes, skin, eyes and mouths in an image, for the light's sheen on skin, the catch lights and the surface: found once
     /// for an image, and only when one of them is asked for.
     struct Features: @unchecked Sendable {
-        struct Eye: Sendable {
+        struct Eye: Sendable, Codable {
             /// The pupil, a unit point of the image (across, rows running down), and the iris's radius, in longer sides.
             let center: CGPoint
             let radius: CGFloat
@@ -876,18 +911,22 @@ nonisolated enum Relighting {
     /// The catch light of each open eye that wants one, over `image`: a small clear spot in the iris, a little way from the
     /// pupil toward the lamp at `light` (a unit point, rows running down) and between the lids, screened over so it is
     /// never brighter than white. It shows only where `irises` do. `amount` 0–1.
-    static func caughtLights(in image: CIImage, eyes: [Features.Eye], irises: CGImage? = nil, light: CGPoint, amount: Double) -> CIImage {
-        let extent = image.extent, side = max(extent.width, extent.height)
-        func place(_ unit: CGPoint) -> CGPoint { CGPoint(x: extent.minX + unit.x * extent.width, y: extent.maxY - unit.y * extent.height) }
-        let lamp = place(light)
+    static func caughtLights(in image: CIImage, eyes: [Features.Eye], irises: CGImage? = nil, light: CGPoint, amount: Double,
+                             place: CGAffineTransform? = nil) -> CIImage {
+        let extent = image.extent, map = place ?? placement(filling: extent)
+        // The picture's own size in the image's pixels, to work out each spot in: rows running down, as its places are.
+        let picture = CGSize(width: hypot(map.a, map.b), height: hypot(map.c, map.d)), side = max(picture.width, picture.height)
+        func pixel(_ unit: CGPoint) -> CGPoint { CGPoint(x: unit.x * picture.width, y: unit.y * picture.height) }
+        let lamp = pixel(light)
         var spots: CIImage?
         for eye in eyes where eye.open && eye.wantsLight {
-            let pupil = place(eye.center), iris = eye.radius * side
-            let toward = CGVector(dx: lamp.x - pupil.x, dy: lamp.y - pupil.y)
+            let at = pixel(eye.center), iris = eye.radius * side
+            let toward = CGVector(dx: lamp.x - at.x, dy: at.y - lamp.y)
             let length = max(1, hypot(toward.dx, toward.dy))
             let size = iris * 0.24, up = toward.dy / length * iris * 0.42
-            let center = CGPoint(x: pupil.x + toward.dx / length * iris * 0.42,
-                                 y: pupil.y + min(max(0, eye.above * side - size), max(-max(0, eye.below * side - size), up)))
+            let held = min(max(0, eye.above * side - size), max(-max(0, eye.below * side - size), up))
+            let spotted = CGPoint(x: at.x + toward.dx / length * iris * 0.42, y: at.y - held)
+            let center = CGPoint(x: spotted.x / picture.width, y: spotted.y / picture.height).applying(map), pupil = eye.center.applying(map)
             // Fainter for a lower amount, but white and with a clear edge at once, or it would be a gray dot.
             let glow = CIColor(red: 1, green: 1, blue: 1, alpha: CGFloat(min(1, amount.squareRoot())))
             let spot = CIFilter(name: "CIRadialGradient", parameters: [
@@ -905,8 +944,7 @@ nonisolated enum Relighting {
         guard var spots else { return image }
         if let irises {
             let seen = CIImage(cgImage: irises, options: [.colorSpace: NSNull()])
-                .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(irises.width), y: extent.height / CGFloat(irises.height)))
-                .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                .transformed(by: placing(width: irises.width, height: irises.height, map))
             spots = spots.applyingFilter("CIBlendWithMask", parameters: [kCIInputMaskImageKey: seen, kCIInputBackgroundImageKey: CIImage.empty()])
         }
         return spots.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: image]).cropped(to: extent)
@@ -1009,13 +1047,23 @@ nonisolated enum Relighting {
     /// positive reaches past the subject, negative pulls it in, and 0 leaves the mask as the subject mask made it. The
     /// growing, shrinking and feathering are done on the mask's own grid, so they cost the same at any size of picture,
     /// and kept per mask and edge, so the preview redraws a slider without redoing them.
-    static func coverage(of subject: CGImage, in extent: CGRect, edge: Double) -> CIImage {
+    static func coverage(of subject: CGImage, in extent: CGRect, edge: Double, place: CGAffineTransform? = nil) -> CIImage {
         let mask = CIImage(cgImage: subject, options: [.colorSpace: NSNull()])
         let shaped = edge == 0 ? mask : shapedMask(of: subject, mask: mask, edge: edge)
         return shaped
-            .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(subject.width), y: extent.height / CGFloat(subject.height)))
-            .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+            .transformed(by: placing(width: subject.width, height: subject.height, place ?? placement(filling: extent)))
             .cropped(to: extent)
+    }
+
+    /// Unit places in a picture (across, rows running down) to Core Image's coordinates, for one filling `extent`.
+    static func placement(filling extent: CGRect) -> CGAffineTransform {
+        CGAffineTransform(a: extent.width, b: 0, c: 0, d: -extent.height, tx: extent.minX, ty: extent.maxY)
+    }
+
+    /// Where a `width` × `height` image of the whole picture goes, `place` taking the picture's unit places (rows down)
+    /// into the image being lit.
+    static func placing(width: Int, height: Int, _ place: CGAffineTransform) -> CGAffineTransform {
+        CGAffineTransform(a: 1 / CGFloat(width), b: 0, c: 0, d: -1 / CGFloat(height), tx: 0, ty: 1).concatenating(place)
     }
 
     private static let coverageCache = CoverageCache()
@@ -1055,14 +1103,16 @@ nonisolated enum Relighting {
     /// `image` lit as `settings` say over `shape`, where `coverage` lets it (everywhere without one), by a light at
     /// `light`, a unit point of the picture (across, rows running down); `skin`, where the faces' skin is, for its sheen.
     /// `evening`, a grid whose green evens out the broad light in place of the shape's own.
+    /// `place`, for a picture that doesn't fill the image as it stands: its unit places (across, rows down) into the
+    /// image's coordinates.
     static func lit(_ image: CIImage, coverage: CIImage?, shape: Shape, settings: RelightSettings,
-                    lights: [CGPoint] = [defaultLight], skin: CIImage? = nil, evening: CIImage? = nil) throws -> CIImage {
-        let extent = image.extent
+                    lights: [CGPoint] = [defaultLight], skin: CIImage? = nil, evening: CIImage? = nil,
+                    place map: CGAffineTransform? = nil) throws -> CIImage {
+        let extent = image.extent, map = map ?? placement(filling: extent)
         let grids = self.grids(of: shape)
         func spread(_ grid: CIImage) -> CIImage {
             grid.clampedToExtent().samplingLinear()
-                .transformed(by: CGAffineTransform(scaleX: extent.width / grid.extent.width, y: extent.height / grid.extent.height))
-                .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                .transformed(by: placing(width: Int(grid.extent.width), height: Int(grid.extent.height), map))
                 .cropped(to: extent)
         }
         let everywhere = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: extent)
@@ -1072,12 +1122,16 @@ nonisolated enum Relighting {
         // Which places each lamp reaches, worked out on the grid: nothing is in shadow when nothing casts one.
         let casts = settings.castShadows > 0 && shape.hasDepth && settings.depth > 0
         let visibility = casts ? spread(try MetalRelight.visibility(of: grids.fields, lights: unitLights, settings: settings)) : everywhere
-        // Where the lamps stand in the image's own coordinates, rows running up as Core Image's do.
-        func place(_ unit: CGPoint) -> CGPoint { CGPoint(x: extent.minX + unit.x * extent.width, y: extent.maxY - unit.y * extent.height) }
+        // The slopes are the picture's own: turned as it lies in the image, whose rows run down from Core Image's top.
+        let across = CGVector(dx: map.a, dy: map.b), down = CGVector(dx: map.c, dy: map.d)
+        let wide = max(1e-6, hypot(across.dx, across.dy)), tall = max(1e-6, hypot(down.dx, down.dy))
+        let turn = SIMD4(Float(across.dx / wide), Float(down.dx / tall), Float(-across.dy / wide), Float(-down.dy / tall))
         return try MetalRelight.lit(image, coverage: coverage ?? everywhere, slopes: spread(grids.slopes), visibility: visibility,
                                     fields: spread(evening ?? grids.fields), surroundings: spread(grids.surroundings), hair: spread(grids.hair),
-                                    skin: skin ?? nowhere, settings: settings, lights: unitLights.map(place), middle: shape.middle.map(place),
-                                    levels: levels(of: shape, settings: settings, lights: unitLights)).cropped(to: extent)
+                                    skin: skin ?? nowhere, settings: settings, lights: unitLights.map { $0.applying(map) },
+                                    middle: shape.middle.map { $0.applying(map) },
+                                    levels: levels(of: shape, settings: settings, lights: unitLights),
+                                    side: max(wide, tall), turn: turn).cropped(to: extent)
     }
 
     /// How much light each lamp, standing at its place in `lights` (unit points, rows running down), gives what is lit on

@@ -1659,6 +1659,8 @@ final class EditorSession {
     var preparingDepth = false
     /// Lighting Effects' detailed shape model is downloading or loading (`NormalModel`).
     var preparingShape = false
+    /// Lighting Effects layers whose pictures the canvas is having read, or couldn't be (`readLightingLayer`).
+    @ObservationIgnored var lightingReads: Set<UUID> = []
     /// Set while Convert to 8-Bit ends its edit, so `keepLayerDepths` lets it make 16-bit layers 8-bit.
     @ObservationIgnored var convertsToEightBit = false
 

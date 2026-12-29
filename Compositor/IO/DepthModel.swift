@@ -45,6 +45,8 @@ nonisolated enum DepthModel {
 
     /// Whether the model is loaded and `depth` works.
     static var isReady: Bool { state.lock.withLock { state.model != nil } }
+    /// Whether it has been downloaded already, so loading it needs no connection.
+    static var isDownloaded: Bool { FileManager.default.fileExists(atPath: compiled.path) }
 
     /// Loads the model, downloading and compiling it the first time. True once it's ready; false if it couldn't be
     /// had (no connection, a file that doesn't match), to be tried again next time.

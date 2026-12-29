@@ -15,15 +15,8 @@ extension EditorSession {
               let snapshot = projectSnapshot(),
               let index = snapshot.manifest.layers.firstIndex(where: { $0.id == id }),
               let original = snapshot.manifest.layers[index].adjustment else { return }
-        var manifest = snapshot.manifest
-        // Keep records for live-mask references and group ancestry, but exclude the
-        // adjustment itself and everything above it from the sampling image.
-        let underneath = Set(LayerHierarchy.entries(manifest.layers).prefix { $0.layer.id != id }.map { $0.layer.id })
-        for i in manifest.layers.indices where manifest.layers[i].isGroup != true && !underneath.contains(manifest.layers[i].id) {
-            manifest.layers[i].isVisible = false
-        }
-        let source = ProjectSnapshot(manifest: manifest, images: snapshot.images, masks: snapshot.masks,
-                                     animations: snapshot.animations)
+        let manifest = snapshot.manifest
+        let source = Self.snapshot(snapshot, under: id)
         do {
             var layer: ImageLayer
             if original.kind == .cameraRaw, let input = try await cameraRawInput(under: id) {
@@ -50,6 +43,8 @@ extension EditorSession {
                     return
                 }
                 filterEdit = edit
+            case .lighting:
+                filterEdit = try lightingEdit(for: original, on: layer, canvas: CGSize(width: manifest.width, height: manifest.height))
             case .invert: break
             case .levels:
                 let edit = try LevelsEdit(layer: layer, selection: nil)
@@ -91,6 +86,7 @@ extension EditorSession {
             }
             adjustmentOriginal = original
             beginEdit("Edit \(original.kind.rawValue) Adjustment")
+            if original.kind == .lighting, let filterEdit { readLighting(for: filterEdit, opening: true) }
             // Its panel works on the filter's own preview: the histogram, the readout and what's clipped come from it.
             if original.kind == .cameraRaw, let filterEdit {
                 cameraRawPictures.beginEditing(id)
@@ -110,6 +106,12 @@ extension EditorSession {
         case .liquify:
             guard let filterEdit else { return nil }
             value.take(filterEdit.settings, kind: filterEdit.kind, faces: filterEdit.liquifyFaces, bodies: filterEdit.liquifyBodies)
+        case .lighting:
+            guard let filterEdit else { return nil }
+            var lighting = value.lighting
+            lighting.relight = filterEdit.settings.relight
+            if let read = filterEdit.lighting { (lighting.analysis, lighting.place) = (read.analysis, read.place) }
+            value.lighting = lighting
         // Nothing to carry back: Invert has no settings.
         case .invert: break
         case .levels:
@@ -190,6 +192,7 @@ extension EditorSession {
         levels?.previewTask?.cancel()
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()
+        filterEdit?.lightingTask?.cancel()
         if original.kind == .cameraRaw, let edit = filterEdit {
             let shown = edit.isPainted ? nil : edit.livePart?.settings ?? (edit.preparedIsGrade ? edit.preparedSettings : nil), shows = shown?.cameraRaw == edit.renderSettings().cameraRaw
             cameraRawPictures.endEditing(id, cancelled: !commit, preview: shows ? edit.preparedPreview ?? edit.previewSource : nil, part: edit.livePart,

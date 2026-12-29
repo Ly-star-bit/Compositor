@@ -876,6 +876,11 @@ nonisolated enum GPUAdjustment {
             return image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": dimension, "inputCubeData": cube])
         case .liquify:
             return LiquifyKernel.apply(adjustment.liquifySettings, to: image, mapping: mapping, document: document)
+        case .lighting:
+            // Its places are the document's, which only the canvas's caller knows the size of.
+            guard let document else { return image }
+            let lighting = adjustment.lighting
+            return (try? lighting.lit(image, reading: lighting.analysis, toImage: mapping, canvas: document)) ?? image
         case .gaussianBlur:
             return onCanvas(image, document, mapping) { $0.applyingGaussianBlur(sigma: adjustment.gaussianRadius * scale) }
         case .motionBlur:

@@ -31,6 +31,9 @@ nonisolated final class MetalRelight: @unchecked Sendable {
         var aims: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero)
         /// Where each input's texels sit against the output's: two inputs to a vector.
         var offsets: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero)
+        /// How the picture's slopes turn in the image, a 2 × 2 matrix by rows: as they are unless the picture is turned
+        /// or mirrored there.
+        var turn = SIMD4<Float>(1, 0, 0, 1)
         /// How much of the depth's slopes and of the rounding's go into the surface.
         var depthGain: Float = 1
         var roundGain: Float = 1
@@ -112,13 +115,16 @@ nonisolated final class MetalRelight: @unchecked Sendable {
     /// much of each lamp each place sees, a lamp to a channel; `fields`' green how much the broad light is raised or lowered to even it out,
     /// `surroundings` the colors round the subject there, `hair` the subject's own near its outline, and `skin`'s red where the
     /// faces' skin is; `lights` are the lamps' places and `middle` the subject's in the image's own coordinates (Core Image's,
-    /// y up), and `levels` how much light each lamp gives what is lit on average.
+    /// y up), and `levels` how much light each lamp gives what is lit on average. `side`, the longer side of the picture in
+    /// the image's pixels (the image's own without it), and `turn`, how the slopes lie in it (`Parameters.turn`).
     static func lit(_ image: CIImage, coverage: CIImage, slopes: CIImage, visibility: CIImage, fields: CIImage, surroundings: CIImage,
-                    hair: CIImage, skin: CIImage, settings: RelightSettings, lights: [CGPoint], middle: CGPoint?, levels: [Float]) throws -> CIImage {
+                    hair: CIImage, skin: CIImage, settings: RelightSettings, lights: [CGPoint], middle: CGPoint?, levels: [Float],
+                    side: CGFloat? = nil, turn: SIMD4<Float> = SIMD4(1, 0, 0, 1)) throws -> CIImage {
         guard shared != nil else { throw ExportError.render }
         let lamps = settings.lamps
         var parameters = Parameters()
-        parameters.side = Float(max(image.extent.width, image.extent.height))
+        parameters.side = Float(side ?? max(image.extent.width, image.extent.height))
+        parameters.turn = turn
         parameters.wrap = Float(settings.softness / 100)
         parameters.depthGain = Float(settings.depth / 50)
         parameters.roundGain = Float(settings.roundness / 50)
@@ -172,6 +178,7 @@ struct Parameters {
     float4 tints[3];
     float4 aims[3];
     float4 offsets[4];
+    float4 turn;
     float depthGain;
     float roundGain;
     float wrap;
@@ -286,6 +293,7 @@ kernel void relight(texture2d<float, access::read> image [[texture(0)]],
     float4 slope = texel(slopes, here + offsetOf(p, 2));
     float2 rise = slope.xy * p.depthGain + slope.zw * p.roundGain;
     if (!all(isfinite(rise))) rise = float2(0);
+    rise = float2(dot(p.turn.xy, rise), dot(p.turn.zw, rise));
     // Rows run down, so a surface rising down the image faces up.
     float3 normal = normalize(float3(-rise.x, rise.y, 1.0));
     float3 original = color.rgb / color.a, base = original;
