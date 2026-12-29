@@ -475,7 +475,7 @@ struct ExportAsSheet: View {
             Toggle("RGB", isOn: Binding(get: { !cmyk }, set: { if $0 { export.cmyk = false } }))
             Toggle("CMYK", isOn: Binding(get: { cmyk }, set: { if $0 { export.cmyk = true } }))
         } label: { StudioPopUpLabel(cmyk ? "CMYK" : "RGB") }
-        .menuStyle(.button).buttonStyle(.studio).fixedSize()
+        .menuStyle(.button).buttonStyle(.studio).fixedSize().nativeMenuToggles()
         .help("CMYK writes a printer's inks through the profile in View › CMYK › Profile")
     }
 
@@ -497,7 +497,7 @@ struct ExportAsSheet: View {
             Picker("More formats", selection: $export.format) {
                 ForEach(others, id: \.self) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.inline).labelsHidden()
+            .pickerStyle(.inline).labelsHidden().nativeMenuToggles()
         } label: {
             StudioPopUpLabel(chosen ? format.title : String(localized: "More"))
         }
@@ -555,7 +555,7 @@ struct ExportAsSheet: View {
                         Toggle(unit.rawValue, isOn: Binding(get: { export.limit.unit == unit }, set: { if $0 { export.limit.unit = unit } }))
                     }
                 } label: { StudioPopUpLabel(export.limit.unit.rawValue) }
-                .menuStyle(.button).buttonStyle(.studio).fixedSize()
+                .menuStyle(.button).buttonStyle(.studio).fixedSize().nativeMenuToggles()
             }
         }
     }
@@ -587,7 +587,7 @@ struct ExportAsSheet: View {
             Divider()
             ForEach([ExportSize.Rule.longEdge, .shortEdge, .width, .height], id: \.self) { ruleToggle($0) }
         } label: { StudioPopUpLabel(export.size.rule.title) }
-        .menuStyle(.button).buttonStyle(.studio).fixedSize()
+        .menuStyle(.button).buttonStyle(.studio).fixedSize().nativeMenuToggles()
         .help("How the file’s size is set. The document stays as it is.")
     }
     private func ruleToggle(_ rule: ExportSize.Rule) -> some View {

@@ -248,7 +248,7 @@ struct ScopeRegionMenu: View {
                 if region != .whole { Circle().fill(Studio.mark).frame(width: 5, height: 5) }
             }
         }
-        .scopeMenu()
+        .scopeMenu().nativeMenuToggles()
         .help((isCompact && region != .whole ? name + "\n" : "") + String(localized: "What the scope counts: the whole picture, or only the skin, the selection or the layer’s mask."))
         .accessibilityLabel("Counted part of the picture")
         .accessibilityValue(name)

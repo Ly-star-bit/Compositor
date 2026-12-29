@@ -175,7 +175,7 @@ struct HistogramPanelView: View {
                     Text(modes.count == 1 ? modes[0].title : String(localized: "Scopes")).font(PanelText.heading).foregroundStyle(CompositorAppearance.ink.opacity(0.92))
                 }
             }
-            .scopeMenu()
+            .scopeMenu().nativeMenuToggles()
             .help("Choose what the panel shows: one scope or several at once.")
             .accessibilityLabel("Scope options")
             ScopeRegionMenu(region: region != .whole && scopes.has(region) ? region : .whole, isFinding: scopes.findsSkin, has: { scopes.has($0) }) { chosen in
@@ -198,7 +198,7 @@ struct HistogramPanelView: View {
                         .foregroundStyle(scopes.reference == nil || !scopes.showsReference ? CompositorAppearance.ink.opacity(0.72) : palette.reference)
                 }
             }
-            .scopeMenu()
+            .scopeMenu().nativeMenuToggles()
             .help("A picture to match this one by: its scopes are drawn under this one’s.")
             .accessibilityLabel("Reference")
         }
@@ -236,7 +236,7 @@ struct HistogramPanelView: View {
             }
         }
         .frame(minHeight: 60)
-        .contextMenu { scopeChoices }
+        .contextMenu { Group { scopeChoices }.nativeMenuToggles() }
     }
 
     private func graph(_ mode: CameraRawScopeMode, isNamed: Bool) -> some View {

@@ -74,7 +74,7 @@ struct GIFTimeline: View {
                 Text(timing.mode == .uniform ? "\(Int(delay.rounded())) ms" : originalDelays())
                     .monospacedDigit()
             }
-            .menuStyle(.button).buttonStyle(.studio).menuIndicator(.hidden).fixedSize()
+            .menuStyle(.button).buttonStyle(.studio).menuIndicator(.hidden).fixedSize().nativeMenuToggles()
             .disabled(!canEditTiming)
             .help("How long each frame shows")
             .accessibilityLabel("Frame delay")

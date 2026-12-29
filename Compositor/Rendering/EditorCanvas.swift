@@ -4677,7 +4677,15 @@ extension CanvasView {
                     note(exactAdjustments[id]?.key == exactLatest[id] ? "exact" : "live")
                 }
                 let steady = !prints.contains { $0.hasPrefix("transient") }
-                if cachesAdjustments, steady, let entry = adjustmentCache[id], entry.key == prints {
+                // Lighting's result is kept for the visible part only; in the crisp zoom its placement is identity
+                // whatever the pan, so the part kept is part of what tells one frame's result from another's.
+                let cacheKey: [String]
+                if adjustment.kind == .lighting, let visible = placement.shows {
+                    cacheKey = prints + ["visible \(visible)"]
+                } else {
+                    cacheKey = prints
+                }
+                if cachesAdjustments, steady, let entry = adjustmentCache[id], entry.key == cacheKey {
                     result = entry.image
                     cached.insert(id)
                     continue
@@ -4685,10 +4693,23 @@ extension CanvasView {
                 guard let changed = adjusted(result, by: layer, adjustment: adjustment, folders: true, graded: picture) else { return nil }
                 // What comes of a part of Camera Raw's picture isn't kept: the next frame has another one, and without this only
                 // what's on screen is worked out for it, not all of a large document.
-                let isPart = prints.contains { $0.hasPrefix("shown part") }
-                if cachesAdjustments, steady, !isPart, let held = placement.renderer.keep(changed) {
-                    adjustmentCache[id] = (prints, kept, held)
-                    cached.insert(id)
+                let caching = cachesAdjustments && steady && !prints.contains { $0.hasPrefix("shown part") }
+                // Lighting Effects is a Metal processor kernel. Core Image tiles a large canvas within one command buffer
+                // and reuses the kernel's input textures between tiles, so part of the frame can show another tile's or
+                // unlit picture. Kept first, cut to what's on screen, its tiles are written out before the frame reads them.
+                let held: CIImage?
+                if adjustment.kind == .lighting {
+                    held = placement.renderer.keep(changed, showing: placement.shows)
+                } else if caching {
+                    held = placement.renderer.keep(changed)
+                } else {
+                    held = nil
+                }
+                if let held {
+                    if caching {
+                        adjustmentCache[id] = (cacheKey, kept, held)
+                        cached.insert(id)
+                    }
                     result = held
                 } else {
                     result = changed

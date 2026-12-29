@@ -61,7 +61,7 @@ struct CameraRawControls: View {
                 .overlay(alignment: .bottomTrailing) {
                     if mode == .vectorscope { ScopeZoomButton(zoom: zoom) { storedZoom = $0; session.setCameraRawScopeZoom($0) } }
                 }
-                .contextMenu { scopeChoices(mode) }
+                .contextMenu { Group { scopeChoices(mode) }.nativeMenuToggles() }
                 .help(mode.help + " " + String(localized: "Control-click to show another scope."))
             if edit?.cameraRawScopeRegion == .skin, let message = edit?.scopeSkinMessage {
                 Text("\(message) The whole picture is counted.").noteStyle().padding(.top, 6)
@@ -94,7 +94,7 @@ struct CameraRawControls: View {
     private func header(_ mode: CameraRawScopeMode) -> some View {
         HStack(spacing: 14) {
             Menu { scopeChoices(mode) } label: { ScopeMenuLabel { Text(mode.title).font(PanelText.heading).foregroundStyle(CompositorAppearance.ink.opacity(0.92)) } }
-                .scopeMenu()
+                .scopeMenu().nativeMenuToggles()
                 .help("Choose what the graph shows: the histogram, the waveform, the RGB parade or the vectorscope.")
                 .accessibilityLabel("Scope")
                 .accessibilityValue(mode.title)

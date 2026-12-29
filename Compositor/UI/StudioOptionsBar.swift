@@ -270,7 +270,7 @@ struct StudioBarMenu<Value: Hashable, Option: View, Chosen: View>: View {
 
     var body: some View {
         Menu {
-            Picker(title, selection: $selection) { options }.pickerStyle(.inline).labelsHidden()
+            Picker(title, selection: $selection) { options }.pickerStyle(.inline).labelsHidden().nativeMenuToggles()
         } label: { StudioPopUpLabel { chosen } }
         .menuStyle(.button).buttonStyle(.studio).menuIndicator(.hidden).fixedSize(horizontal: least == nil, vertical: true).frame(minWidth: least)
         .accessibilityLabel(title).accessibilityValue(Text(verbatim: shows))

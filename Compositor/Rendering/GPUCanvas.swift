@@ -171,6 +171,13 @@ import QuartzCore
         return read.transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY)).cropped(to: extent)
     }
 
+    /// `image` kept on its own, showing only `visible` of it when given. A processor kernel such as Lighting Effects'
+    /// rendered with the frame in one tiled command buffer can be handed another tile's textures; kept first, its tiles
+    /// are written out before the frame reads them.
+    func keep(_ image: CIImage, showing visible: CGRect?) -> CIImage? {
+        keep(visible.map { image.cropped(to: $0) } ?? image)
+    }
+
     func image(_ image: CGImage, level: Int = 0, mask: Bool = false, transient: Bool = false) -> CIImage? {
         texture(image, level: level, mask: mask, transient: transient, drawing: true)
     }

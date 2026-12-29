@@ -86,7 +86,7 @@ struct CameraRawPresetBar: View {
         } label: {
             if let use { StudioMenuLabel("\(use.preset.title)") } else { StudioMenuLabel("Presets") }
         }
-        .menuStyle(.button).menuIndicator(.hidden)
+        .menuStyle(.button).menuIndicator(.hidden).nativeMenuToggles()
         .disabled(isBusy)
         // The whole name first, for a long one that's cut.
         .help((use.map { $0.preset.title + "\n" } ?? "") + String(localized: "Put on a look kept by name. It changes only the sections it was saved with."))

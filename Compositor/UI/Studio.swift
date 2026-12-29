@@ -103,6 +103,12 @@ extension ButtonStyle where Self == StudioButtonStyle {
     static var studioPrimary: StudioButtonStyle { StudioButtonStyle(primary: true) }
 }
 
+extension View {
+    /// A menu's ticked items are the system's own. A panel's checkbox style (`StudioCheckbox`) would otherwise be drawn
+    /// inside them too, hiding their names and doubling the tick.
+    func nativeMenuToggles() -> some View { toggleStyle(.automatic) }
+}
+
 /// One of a few, in a well with the chosen one raised. `even` gives each as much room as the others.
 struct StudioSegments<Value: Hashable, Option: View>: View {
     @Binding var selection: Value

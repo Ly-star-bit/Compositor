@@ -148,7 +148,7 @@ struct NewCanvasSheet: View {
                                 ForEach(CanvasPreset.groups[group]) { Text($0.title.localized).tag(CanvasPreset?.some($0)) }
                             }
                         }
-                        .pickerStyle(.inline).labelsHidden()
+                        .pickerStyle(.inline).labelsHidden().nativeMenuToggles()
                     } label: {
                         // Three dots drawn exactly (a rotated symbol keeps its sideways width), flush with the fields'
                         // right edge; the frame keeps it easy to click.
