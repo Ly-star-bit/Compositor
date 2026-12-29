@@ -921,5 +921,28 @@ kernel void cr_sharpen(texture2d<float, access::read> in [[texture(0)]], texture
     float sharpened = unit(center + (center - blur.read(beside).x) * p.strength * share);
     out.write(rounded(with_luminance(straight(pixel), sharpened), pixel.a, f.most), gid);
 }
+
+// MARK: Over the finished picture
+
+// `PixelAdjust.blend`: as much of the grade as is selected, and the photo as it was for the rest. The planes cover the whole picture.
+kernel void cr_chosen(texture2d<float, access::read> in [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                      texture2d<float, access::read> mask [[texture(2)]], texture2d<float, access::read> original [[texture(3)]],
+                      constant Frame &f [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+    gid.y += f.row;
+    uint2 beside = uint2(int2(gid) + f.beside);
+    out.write(mix(original.read(beside), in.read(uint2(int2(gid) + f.from)), mask.read(beside).x), gid);
+}
+// `adjust_camera_raw_clip_overlay` and its `paint_clipped`. `shows`: the shadows, the highlights.
+static inline float3 clip_painted(float3 c, float3 paint) { return c * 0.35f + paint * 0.65f; }
+kernel void cr_clipped(texture2d<float, access::read> in [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                       constant Frame &f [[buffer(0)]], constant int2 &shows [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    gid.y += f.row;
+    float4 pixel = in.read(uint2(int2(gid) + f.from));
+    if (pixel.a == 0) { out.write(pixel, gid); return; }
+    float3 c = straight(pixel);
+    if (shows.x && any(c <= 0.5f / 255.0f)) c = clip_painted(c, float3(0, 0, 1));
+    if (shows.y && any(c >= 254.5f / 255.0f)) c = clip_painted(c, float3(1, 0, 0));
+    out.write(rounded(c, pixel.a, f.most), gid);
+}
 """
 }

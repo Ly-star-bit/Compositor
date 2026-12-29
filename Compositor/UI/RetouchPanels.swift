@@ -222,7 +222,10 @@ struct PortraitRetouchPanel: View {
                     bodyRow(session, .bodyTone, "Even Tone", autoEdits.bodyTone)
                 }
             }
-            facesCard(session)
+            facesCard(session, session.autoPortraitFaces, session.autoPortraitFaceShares, named: String(localized: "Auto Portrait Faces"),
+                      info: "How much of the retouch each face takes, from left to right in the photo: 0% leaves that face as it was.") {
+                session.setAutoPortraitFaceShares($0, standalone: !tuning)
+            }
         } foot: {
             HStack(spacing: 6) {
                 let hides = session.isAutoPortraitShown || !built
@@ -316,12 +319,13 @@ struct PortraitRetouchPanel: View {
 
     /// Each face's own share, when the photo has more than one: a face can be turned down or left out without touching any
     /// part's mask.
-    @ViewBuilder private func facesCard(_ session: EditorSession) -> some View {
-        let faces = session.autoPortraitFaces
+    /// `held`: the shares as the project has them, 0…1; `name`, what undo calls a change of them.
+    @ViewBuilder private func facesCard(_ session: EditorSession, _ faces: [CGRect], _ held: [Double], named name: String, info: LocalizedStringKey,
+                                        _ set: @escaping ([Double]) -> Void) -> some View {
         if faces.count >= 2 {
             // Read from the folder's mask each time, not kept here: after an undo the sliders show what the project holds.
-            let shares = session.autoPortraitFaceShares.map { ($0 * 100).rounded() }
-            PanelCard("Faces", symbol: "person.2", info: "How much of the retouch each face takes, from left to right in the photo: 0% leaves that face as it was.") {
+            let shares = held.map { ($0 * 100).rounded() }
+            PanelCard("Faces", symbol: "person.2", info: info) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(faces.enumerated()), id: \.offset) { index, box in
                         HStack(spacing: 8) {
@@ -331,11 +335,11 @@ struct PortraitRetouchPanel: View {
                                                 set: { value in
                                                     var next = shares
                                                     if index < next.count { next[index] = value }
-                                                    session.setAutoPortraitFaceShares(next.map { $0 / 100 }, standalone: !tuning)
+                                                    set(next.map { $0 / 100 })
                                                 })
                             AppSlider(value: share, in: 0...100, step: 1, reset: 100) { editing in
                                 tuning = editing
-                                if editing { session.beginEdit(String(localized: "Auto Portrait Faces")) } else { session.endEdit() }
+                                if editing { session.beginEdit(name) } else { session.endEdit() }
                             }
                             .accessibilityLabel(Text("Face \(index + 1)"))
                             number(share, 0...100, unit: "%")
@@ -349,7 +353,7 @@ struct PortraitRetouchPanel: View {
 
     /// The photo to look for faces in, while a page is open that lists them; nil when there is nothing to look for.
     private func faceSearch(_ session: EditorSession) -> ObjectIdentifier? {
-        guard page == .recipes || (page == .auto && session.hasAutoPortrait) else { return nil }
+        guard page == .recipes || (page == .auto && session.hasAutoPortrait) || (page == .makeup && session.hasMakeup) else { return nil }
         return session.retouchPhotoLayer?.asset.map { ObjectIdentifier($0.image) }
     }
 
@@ -554,6 +558,10 @@ struct PortraitRetouchPanel: View {
                     .padding(.leading, Self.indent).padding(.trailing, Self.colorWidth + 8 + Self.brushWidth + 8)
                     .disabled(!makeup.hair.isOn)
                 }
+            }
+            facesCard(session, session.makeupFaces, session.makeupFaceShares, named: String(localized: "Makeup Faces"),
+                      info: "How much of the makeup each face wears, from left to right in the photo: 0% leaves that face as it was.") {
+                session.setMakeupFaceShares($0, standalone: !tuning)
             }
         } foot: {
             if session.isMakeupBehind { behindNote }

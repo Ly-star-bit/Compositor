@@ -26,16 +26,14 @@ extension PeopleParts {
         var lips = masks.lips, eyes = masks.eyeWhites.union(masks.irises)
         for (index, known) in faces.enumerated() {
             func owns(_ x: Int, _ y: Int) -> Bool { FacePlace.owner(Float(x), Float(y), of: places) == index }
-            // Of clear glasses no more than the frames lies on the eyes; dark ones cover them.
-            let both = [known.face.leftEye, known.face.rightEye]
-            let isShaded = both.map { found.share(of: .glasses, in: bounds(of: $0, grownBy: 0), over: size) }.reduce(0, +) > 1.1
+            let isShaded = known.isShaded(by: found, over: size)
             try known.features?.correct(lips: &lips, known.face, isShaded: isShaded, beard: { found.level(of: .beard, at: $0, $1, over: size) }, owns: owns)
             try heads[index]?.finish(known.face, eyes: &eyes, lips: &lips, frame: known.frame, pixels: pixels)
             guard isShaded else {
                 try known.features?.correct(eyes: &eyes, known.face, owns: owns)
                 continue
             }
-            let hidden = bounds(of: both.flatMap { $0 }, grownBy: known.frame.eyeDistance * 0.3)
+            let hidden = known.eyesBox(grownBy: known.frame.eyeDistance * 0.3)
             for y in FaceMasks.span(hidden.minY, hidden.maxY, limit: size.height) {
                 for x in FaceMasks.span(hidden.minX, hidden.maxX, limit: size.width) where owns(x, y) { eyes.data[y * size.width + x] = 0 }
             }
@@ -43,7 +41,7 @@ extension PeopleParts {
         return (lips, eyes)
     }
 
-    private nonisolated static func bounds(of points: [CGPoint], grownBy amount: CGFloat) -> CGRect {
+    fileprivate nonisolated static func bounds(of points: [CGPoint], grownBy amount: CGFloat) -> CGRect {
         guard let left = points.map(\.x).min(), let right = points.map(\.x).max(), let top = points.map(\.y).min(), let bottom = points.map(\.y).max() else { return .zero }
         return CGRect(x: left - amount, y: top - amount, width: right - left + amount * 2, height: bottom - top + amount * 2)
     }
@@ -105,6 +103,14 @@ extension PeopleParts {
 }
 
 extension PeopleParts.KnownFace {
+    /// Whether it has dark glasses on: of clear ones no more than the frames lies on the eyes; dark ones cover them.
+    nonisolated func isShaded(by found: PeopleSegments, over size: (width: Int, height: Int, factor: CGFloat)) -> Bool {
+        [face.leftEye, face.rightEye].map { found.share(of: .glasses, in: PeopleParts.bounds(of: $0, grownBy: 0), over: size) }.reduce(0, +) > 1.1
+    }
+
+    /// The box round both eyes, `amount` larger to all sides.
+    nonisolated func eyesBox(grownBy amount: CGFloat) -> CGRect { PeopleParts.bounds(of: face.leftEye + face.rightEye, grownBy: amount) }
+
     /// A part of a mask round the face on cells a fortieth of the distance between the eyes wide, where a pixel no longer counts.
     private nonisolated struct Cells {
         let columns: Range<Int>, rows: Range<Int>

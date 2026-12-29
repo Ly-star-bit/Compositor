@@ -204,16 +204,9 @@ extension EditorSession {
         }
         isProjectBusy = true
         brushError = nil
-        let wantsHair = options.hair.isOn
+        let wanted = options
         let found: Result<FaceMaskSet?, Error> = await Task.detached(priority: .userInitiated) {
-            Result {
-                let image = try source.pixels().image
-                let (first, more) = try FaceDetection.everyone(in: image)
-                guard !first.isEmpty else { return nil }
-                let faces = try first + more.value()
-                let person = wantsHair ? try? PortraitLookMasks.person(in: image) : nil
-                return try FaceMasks.masks(for: faces, in: image, workSide: 2560, includeHair: wantsHair, person: person)
-            }
+            Result { try MakeupMasks.find(in: source.pixels().image, wanted) }
         }.value
         isProjectBusy = false
         let masks: FaceMaskSet
@@ -236,6 +229,7 @@ extension EditorSession {
             guard let worn = split.options else { removeMakeup(); return true }
             options = worn
         } else { shares = makeupFolder.flatMap { RetouchSettingsMemory.shared.makeupShares[$0.id] }?.matched(to: boxes) }
+        AutoPortraitReport.shared.remember(faces: boxes, in: image, layer: photo.id)
         do {
             var layers = current.layers
             let names = PortraitRetouchNames.self
@@ -367,6 +361,14 @@ extension EditorSession {
             if let adjustment = change.adjustment { self.document?.layers[index].adjustment = adjustment }
         }
         if standalone { endEdit() }
+    }
+
+    /// The faces the makeup is on, and each one's share of it, 0…1: as Auto Portrait's (`setAutoPortraitFaceShares`), in the
+    /// mask of the makeup's own folder. What a recipe gave each person is in the items' masks, and this comes on top of it.
+    var makeupFaces: [CGRect] { hasMakeup ? (portraitPeople ?? []).map(\.box) : [] }
+    var makeupFaceShares: [Double] { faceShares(on: makeupFolder) }
+    func setMakeupFaceShares(_ shares: [Double], standalone: Bool = true) {
+        setFaceShares(shares, on: makeupFolder, named: String(localized: "Makeup Faces"), standalone: standalone)
     }
 
     /// The Brush on a makeup item's mask, to paint it by hand.

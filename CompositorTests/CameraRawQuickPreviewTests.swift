@@ -524,18 +524,18 @@ import Testing
         session.cancelFilter()
     }
 
-    /// What has no quick picture goes as before: something else shown than the grade, a selection, a photo the filter is
-    /// quick enough with. Geometry has one.
+    /// What has no quick picture goes as before: something shown in the grade's place, whatever is painted over it, and a photo
+    /// the filter is quick enough with. Geometry has one, and the clipping warnings and a selection have (`CameraRawQuickSelectionTests`).
     @Test func otherViewsGoByTheFilter() async throws {
         guard hasGPU else { return }
         let (session, edit) = try await opened()
         press(edit)
-        for name in ["clipping", "mask", "shadows", "geometry"] {
+        for name in ["clipping", "mask", "mask and shadows", "shadows", "geometry"] {
             edit.cameraRawClipping = name == "clipping" ? .highlights : nil
-            edit.cameraRawSharpenMask = name == "mask"
-            edit.showsShadowClipping = name == "shadows"
+            edit.cameraRawSharpenMask = name.hasPrefix("mask")
+            edit.showsShadowClipping = name.hasSuffix("shadows")
             try change(session) { $0.exposure += 0.1; $0.detail.sharpenAmount = 40; $0.geometry.vertical = name == "geometry" ? 20 : 0 }
-            #expect(edit.isQuickUnderWay == (name == "geometry"), "\(name)")
+            #expect(edit.isQuickUnderWay == ["shadows", "geometry"].contains(name), "\(name)")
             try await wait(edit)
             #expect(edit.preparedSettings == edit.renderSettings(), "\(name)")
         }
@@ -545,12 +545,5 @@ import Testing
         try change(small) { $0.exposure = 0.3 }
         #expect(small.filterEdit?.isQuickUnderWay == false)
         small.cancelFilter()
-        let chosen = try Made.session(.eight, Made.picture(Self.size.width, Self.size.height))
-        chosen.document?.selection = DocumentSelection(path: CGPath(rect: CGRect(x: 0, y: 0, width: 900, height: 900), transform: nil))
-        chosen.beginFilter(.cameraRaw)
-        try await Task.sleep(for: .milliseconds(200))
-        try change(chosen) { $0.exposure = 0.3 }
-        #expect(chosen.filterEdit?.isQuickUnderWay == false)
-        chosen.cancelFilter()
     }
 }

@@ -26,6 +26,8 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
         /// Where `image` is only some of the photo: which, and all of the photo, small, with the same settings and with those of
         /// the picture it goes into.
         var part: (region: MetalCameraRawChain.Region, around: CGImage, before: CGImage?)?
+        /// The whole picture without the clipping warnings, where `image` has them painted over it.
+        var unpainted: CGImage?
         /// Of the whole picture, also where `image` is a part.
         let scope: CameraRawScope?
         let brightness: CameraRawTables.Brightness
@@ -38,6 +40,8 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
         let image: CGImage
         /// `image` on the GPU, a picked lens's correction and Geometry done already.
         let source: MetalCameraRawChain.Source
+        /// What the panel is kept to, on the same pixels.
+        let selection: MetalCameraRawChain.Selection?
     }
 
     /// Photos with fewer pixels than this have no quick pictures. The chain is the quicker one at any size, 2 to 3 ms against
@@ -52,6 +56,9 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
     /// The panel has closed, or a picture failed.
     private var isOver = false
     private var whole: Kept?, small: Kept?
+    /// How much of the photo's pixels is selected: worked out once, by whoever asks first.
+    private var coverage: (photo: CGImage, made: CameraRawCoverage)?
+    private let covering = NSLock()
     /// The small copy with the settings of the last whole picture there is: a drag's parts all go into the same one.
     private var before: (photo: CGImage, settings: CameraRawSettings, image: CGImage)?
     /// The small copy's own, so moving Geometry's sliders doesn't have the lens worked over it each time.
@@ -86,19 +93,20 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
                 var job = job
                 let brightness = job.cameraRawBrightness ?? CameraRawTables.brightness(of: job.image)
                 job.cameraRawBrightness = brightness
-                func picture(_ size: Size, _ settings: CameraRawSettings? = nil) throws -> MetalCameraRawChain.Picture {
+                func picture(_ size: Size, _ settings: CameraRawSettings? = nil, _ paint: CameraRawClipPaint = CameraRawClipPaint()) throws -> MetalCameraRawChain.Picture {
                     let kept = try kept(job, size, chain, canvas)
                     var run = job, part: MetalCameraRawChain.Region?
                     if let settings { run.settings.cameraRaw = settings }
                     if kept.image !== job.image { run.read(kept.image) }
                     if case .part(let region) = size { part = region }
                     return try chain.picture(run.settings.cameraRaw, of: kept.source, brightness: brightness, scale: Double(run.scale), seed: run.seed,
-                                             part: part, place: run.mapping, keepsNoiseLevel: isHeld)
+                                             part: part, place: run.mapping, keepsNoiseLevel: isHeld, selection: kept.selection, paint: paint,
+                                             keepsUnpainted: part == nil)
                 }
-                let made = try picture(size)
+                let made = try picture(size, nil, job.paint)
                 guard case .part(let region) = size else {
                     let level = shown.map { DownsampleCache.level(for: $0 * CGFloat(job.image.width) / CGFloat(made.image.width)) } ?? 0
-                    return Made(image: made.image, scope: CameraRawScope.make(made.image, for: job.scopes.placed(by: job)), brightness: brightness,
+                    return Made(image: made.image, unpainted: made.unpainted, scope: CameraRawScope.make(made.unpainted ?? made.image, for: job.scopes.placed(by: job)), brightness: brightness,
                                 ready: canvas.ready(made.texture, for: made.image, level: level))
                 }
                 // The histogram is the whole picture's, counted from a small one. The canvas has that for what's around the part.
@@ -134,6 +142,8 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
             defer { self.chain = nil }
             return self.chain
         }
+        // Closing doesn't wait for one being worked out: that goes with the panel.
+        if covering.try() { coverage = nil; covering.unlock() }
         if let chain { Task.detached(priority: .utility) { chain.empty() } }
     }
 
@@ -143,9 +153,19 @@ nonisolated final class CameraRawQuickPreviews: @unchecked Sendable {
         if known?.photo !== photo || known?.size != size { known = nil }
         if let known, known.source.fits(settings) { return known }
         let image = try known?.image ?? Self.reduced(photo, size, canvas), lens = size.isReduced ? smallLens : job.cameraRawLensCache
-        let made = Kept(photo: photo, size: size, image: image, source: try chain.source(image, deep: false, for: settings, lensCache: lens))
+        let selection = try known?.selection ?? job.selection.map { try chain.selection(covered(job, $0).reduced(to: image.width, image.height), of: image) }
+        let made = Kept(photo: photo, size: size, image: image, source: try chain.source(image, deep: false, for: settings, lensCache: lens), selection: selection)
         lock.withLock { if !isOver { if size.isReduced { small = made } else { whole = made } } }
         return made
+    }
+    /// `selection` on the whole photo's pixels.
+    private func covered(_ job: FilterJob, _ selection: SelectionClip) throws -> CameraRawCoverage {
+        try covering.withLock {
+            if let coverage, coverage.photo === job.image { return coverage.made }
+            let made = try CameraRawCoverage(selection, width: job.image.width, height: job.image.height, mapping: job.mapping)
+            coverage = (job.image, made)
+            return made
+        }
     }
     private static func reduced(_ photo: CGImage, _ size: Size, _ canvas: GPUCanvasRenderer?) throws -> CGImage {
         let made: CGImage?
@@ -175,4 +195,7 @@ nonisolated struct CameraRawLivePart: @unchecked Sendable {
     let region: MetalCameraRawChain.Region
     let photo: CGSize
     let settings: FilterSettings
+    /// What of its clipping is painted over `image`, and over none of the small copies.
+    var paint = CameraRawClipPaint()
+    var shown: CameraRawShown { CameraRawShown(settings: settings, paint: paint) }
 }

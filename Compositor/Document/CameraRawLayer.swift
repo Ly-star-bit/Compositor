@@ -298,7 +298,7 @@ nonisolated extension FilterJob {
 
 extension FilterEdit {
     /// Whether what the panel paints is in the preview there is.
-    var isPainted: Bool { preparedPreview != nil && !preparedIsGrade }
+    var isPainted: Bool { livePart?.paint.isOn == true || preparedPreview != nil && !preparedIsGrade }
     func paintsOver(_ id: UUID) -> Bool { isPainted && previewImage(for: id) != nil }
     var showsCameraRawView: Bool {
         cameraRawClipping != nil || showsShadowClipping || showsHighlightClipping || pointColorVisualizeIndex >= 0 || cameraRawSharpenMask

@@ -171,7 +171,11 @@ struct SelectionGridTests {
                 #expect(SelectionGrid.combined(start.path, shape, adding: mode == .add, canvas: Self.canvas) == nil)
                 let session = session(start)
                 session.applySelection(shape, mode: mode, name: "Lasso")
-                #expect(session.selection?.path == ByPaths.combined(start.path, shape, mode))
+                // SelectionTiles combines them; only the shape's edge can differ, by how the curve is drawn.
+                let now = try coverage(#require(session.selection).path), old = try coverage(ByPaths.combined(start.path, shape, mode))
+                #expect(now.contains { $0 > 0 && $0 < 255 }, "\(mode.rawValue): the edge has steps")
+                let apart = zip(now, old).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                #expect(apart <= (shape === ellipse ? 80 : 1), "\(mode.rawValue): \(apart) levels apart")
             }
         }
     }

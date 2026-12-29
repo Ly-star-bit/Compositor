@@ -500,13 +500,18 @@ extension EditorSession {
     /// was. Kept as the folder's own mask, gray where the people turned down are, so every part's own mask stays as it was
     /// painted. All at 1, the folder has no mask. One undo step, or part of the open one when `standalone` is false.
     func setAutoPortraitFaceShares(_ shares: [Double], standalone: Bool = true) {
-        guard canEditLayers, let folder = autoPortraitFolder, let document, let photo = retouchPhotoLayer,
+        setFaceShares(shares, on: autoPortraitFolder, named: String(localized: "Auto Portrait Faces"), standalone: standalone)
+    }
+
+    /// The same for the folder of any retouch of the photo's faces.
+    func setFaceShares(_ shares: [Double], on folder: ImageLayer?, named name: String, standalone: Bool) {
+        guard canEditLayers, let folder, let document, let photo = retouchPhotoLayer,
               let image = photo.asset?.image,
               let index = document.layers.firstIndex(where: { $0.id == folder.id }) else { return }
-        let faces = autoPortraitFaces
+        let faces = (portraitPeople ?? []).map(\.box)
         guard !faces.isEmpty, shares.count == faces.count else { return }
         // As the mask already has them (the panel sets what it has just read back as it opens): nothing to do.
-        let current = autoPortraitFaceShares
+        let current = faceShares(on: folder)
         guard current.count != shares.count || zip(current, shares).contains(where: { abs($0 - min(1, max(0, $1))) > 0.006 }) else { return }
         var mask: LayerMask?
         do {
@@ -515,16 +520,18 @@ extension EditorSession {
             }
         } catch { brushError = error.localizedDescription; return }
         guard mask != nil || folder.mask != nil else { return }
-        if standalone { beginEdit(String(localized: "Auto Portrait Faces")) }
+        if standalone { beginEdit(name) }
         self.document?.layers[index].mask = mask
         self.document?.layers[index].transform = photo.transform
         if standalone { endEdit() }
     }
 
     /// Each face's share as the folder's mask holds it now, read at the middle of each face; all 1 without a mask.
-    var autoPortraitFaceShares: [Double] {
-        let faces = autoPortraitFaces
-        guard let folder = autoPortraitFolder, let photo = retouchPhotoLayer, let image = photo.asset?.image,
+    var autoPortraitFaceShares: [Double] { faceShares(on: autoPortraitFolder) }
+
+    func faceShares(on folder: ImageLayer?) -> [Double] {
+        let faces = folder == nil ? [] : (portraitPeople ?? []).map(\.box)
+        guard let folder, let photo = retouchPhotoLayer, let image = photo.asset?.image,
               let mask = folder.mask?.asset.image, !faces.isEmpty else { return faces.map { _ in 1 } }
         guard let plane = try? FaceMasks.plane(of: mask, width: mask.width, height: mask.height) else { return faces.map { _ in 1 } }
         // From the photo's pixels to the mask's, wherever it lies: over the photo, or, made before, over the canvas.
@@ -639,20 +646,22 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         return masks.boxes.map { CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale) }
     }
 
-    /// `known`: the faces, for a picture whose faces needn't be looked for.
-    static func make(image: CGImage, deep: CGImage?, options: AutoPortraitOptions, known: [FaceLandmarks]? = nil) throws -> AutoPortraitBuild? {
+    /// `known`: the faces, for a picture whose faces needn't be looked for; `finders`, what tells its skin and the parts of a face.
+    static func make(image: CGImage, deep: CGImage?, options: AutoPortraitOptions, known: [FaceLandmarks]? = nil, finders: PeopleParts.Finders = .init()) throws -> AutoPortraitBuild? {
         // The photo at the masks' size, for what is measured or averaged there.
         let size = FaceMasks.workingSize(image, side: 2560)
         // What doesn't wait on something else is worked out beside it: the people while the faces' masks are made, then the
         // copies of the photo beside the body's skin.
         let wantsBody = options.bodySmoothing || options.bodyTone || options.skinTone
+        // What the landmarks have wrong of the lips and the eyes is put right by the same look at the picture as the body's skin is found by.
+        let corrects = options.eyes || options.catchLight || options.teeth || options.lips
         let bodies = Later { wantsBody ? BodySkin.bodies(in: image) : [] }
         let seen = Later { () -> (skin: PeopleSegments?, people: BodySkin.People?) in
-            guard wantsBody else { return (nil, nil) }
-            let segments = try BodySkin.segments(in: image, width: size.width, height: size.height)
-            return (segments, segments == nil ? BodySkin.people(in: image) : nil)
+            guard wantsBody || corrects else { return (nil, nil) }
+            let segments = try BodySkin.segments(in: image, width: size.width, height: size.height, find: finders.segments)
+            return (segments, wantsBody && segments == nil ? BodySkin.people(in: image) : nil)
         }
-        let (first, more) = try known.map { faces in (faces, Later { [] }) } ?? FaceDetection.everyone(in: image)
+        let (first, more) = try known.map { faces in (faces, Later { [] }) } ?? finders.faces(image)
         guard !first.isEmpty else { return nil }
         let workPixels = try FaceMasks.workingPixels(image, width: size.width, height: size.height)
         func masksFor(_ faces: [FaceLandmarks], others: FaceMaskSet? = nil) throws -> FaceMaskSet? {
@@ -670,6 +679,14 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         // Each face is worked on at its own size, and what is under it with it.
         let places = framed.map { FacePlace(box: $0.face.bounds, frame: $0.frame) }
         let faceSizes = FaceSizes(places, width: image.width, height: image.height, shown: masks.face.union(masks.skin)), hasSizes = !faceSizes.own.isEmpty
+        let near = Later { try seen.value().skin?.nearer(to: faces.map(\.bounds), in: image, find: finders.segments) }
+        let parts = Later { corrects ? finders.features(image, framed.map(\.face.bounds)) : [] }
+        let corrected = Later { () -> FaceMaskSet in
+            guard corrects, let found = try near.value() else { return masks }
+            var result = masks
+            try result.correct(by: found, faces: PeopleParts.KnownFace.all(framed.map(\.face), features: parts.value(), found, size: size), pixels: workPixels)
+            return result
+        }
         /// The largest face and those near it keep the least radii they always had; a smaller one's go lower, or they would be too much for it.
         @Sendable func isLarge(_ width: CGFloat) -> Bool { width >= faceWidth * FaceSizes.alike }
         @Sendable func field(_ skin: MaskPlane, _ sizes: FaceSizes, _ sigma: @escaping (Double) -> Double) throws -> CGImage? {
@@ -677,11 +694,11 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         }
         let body = Later { () -> (BodySkin.Found, CGImage?)? in
             guard wantsBody else { return nil }
-            let (segments, people) = try seen.value()
-            let found = try BodySkin.find(segments: segments?.nearer(to: faces.map(\.bounds), in: image, find: { PeopleSegments.find(in: $0) }),
+            let people = try seen.value().people
+            let found = try BodySkin.find(segments: near.value(),
                                           pixels: workPixels, masks: masks, frames: frames, bodies: bodies.value,
                                           people: { try BodySkin.completed(people ?? BodySkin.people(in: image), in: image, faces: places) }) { index in
-                FaceSegments.find(in: image, faces: [framed[index].face.bounds])[0].flatMap { FaceFeatures($0, factor: 1) }?.agrees(with: framed[index].face) == true
+                (corrects ? try? parts.value()[index] : finders.features(image, [framed[index].face.bounds])[0]).flatMap { FaceFeatures($0, factor: 1) }?.agrees(with: framed[index].face) == true
             }
             guard let found else { return nil }
             // Averaged more broadly than the face's color, and over its skin too: the neck's goes over into the face's at the jaw.
@@ -762,6 +779,7 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         }
         build.tone = try tone.value()
         if let (found, color) = try body.value() { build.body = found; build.bodyTone = color } else { build.bodySmooth = nil }
+        build.masks = try corrected.value()
         return build
     }
 

@@ -8,7 +8,8 @@ import Synchronization
 /// the last. The C code is the reference (CameraRawKernels.h) and makes everything that is kept. This agrees with it to within
 /// a level or so, and exactly only by chance, so what comes from here must never reach a layer or a file.
 ///
-/// Not here: a selection, HDR, and the panel's own views (clipping, Masking's and a point color's). A picked lens's
+/// A selection and the clipping warnings go over the finished picture, as `PixelFilter.run` and `CameraRawScope.overlay` have them.
+/// Not here: HDR, and the panel's views in the picture's place (Option held on a slider, a point color's range). A picked lens's
 /// correction and Geometry are worked by the C code and Core Image as the photo goes to the GPU (`source`).
 ///
 /// The GPU draws the desktop too, so no command covers more than `pixelsPerCommand` pixels of picture, and nobody waits for one
@@ -54,6 +55,8 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         let image: CGImage, texture: MTLTexture
         /// The part of the photo it covers.
         let region: Region
+        /// The same without the clipping warnings painted over it, where that was asked for too.
+        var unpainted: CGImage?
     }
 
     /// The photo on the GPU, with what the stages measured of all of it. For whoever holds it to keep while the photo stays
@@ -77,6 +80,15 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         func fits(_ settings: CameraRawSettings) -> Bool { ground == Ground(settings.normalized) }
     }
 
+    /// What is selected of a photo, on the GPU, and the photo as it was, which shows in the rest. Kept as a `Source` is, but through
+    /// another lens and Geometry: those move the picture, not the selection.
+    final class Selection: @unchecked Sendable {
+        fileprivate let image: CGImage, mask: MTLTexture
+        /// Made only for a source that isn't the photo as it was.
+        fileprivate var original: MTLTexture?
+        fileprivate init(_ image: CGImage, mask: MTLTexture) { self.image = image; self.mask = mask }
+    }
+
     /// What `apply` does to a photo before anything else, and is done to a source once.
     fileprivate struct Ground: Equatable {
         let lens: CameraRawLensProfile.Correction?, usesLens: Bool, geometry: CameraRawGeometrySettings?
@@ -84,6 +96,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
             lens = settings.optics.lensCorrection; usesLens = settings.optics.usesLens
             geometry = settings.adjustsGeometry ? settings.geometry : nil
         }
+        static let none = Ground(CameraRawSettings().normalized)
     }
 
     /// The settings of the stages before a measure of the whole photo, and what else goes into those: it holds while this does.
@@ -132,17 +145,34 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         return try working { try upload(ready, deep: deep, ground: ground) }
     }
 
+    /// `coverage`, of all of `image`, on the GPU, for the pictures of a source made from `image`.
+    func selection(_ coverage: CameraRawCoverage, of image: CGImage) throws -> Selection {
+        guard !Thread.isMainThread else { throw Failure.mainThread }
+        guard coverage.width == image.width, coverage.height == image.height, max(image.width, image.height) <= 16_384 else { throw Failure.unsupported }
+        return try working {
+            let mask = try coverage.values.withUnsafeBytes {
+                try sent($0.baseAddress, coverage.width, coverage.height, rowBytes: coverage.width, .r8Unorm, bytes: 1)
+            }
+            try finish()
+            return Selection(image, mask: mask)
+        }
+    }
+
     /// `settings` on the photo, or on `part` of it alone. `brightness` is what the adaptive sliders read from the photo before
     /// any change (`CameraRawTables.brightness`), `scale` pixels here per layer pixel and `seed` the grain's, all as `apply` is
     /// given them.
     /// `place`: what takes the photo's pixels to where they lie in the document.
     /// `keepsNoiseLevel`: the noise in the photo may stay as it was last measured, for a slider being held; measured again it
     /// costs a run over the whole photo.
+    /// `selection`: what the settings are kept to. `paint`: the clipping warnings, painted over what comes of that; `keepsUnpainted`: the
+    /// picture without them is wanted as well.
     func picture(_ settings: CameraRawSettings, of source: Source, brightness: CameraRawTables.Brightness, scale: Double, seed: UInt32,
-                 part: Region? = nil, place: CGAffineTransform = .identity, keepsNoiseLevel: Bool = false) throws -> Picture {
+                 part: Region? = nil, place: CGAffineTransform = .identity, keepsNoiseLevel: Bool = false, selection: Selection? = nil,
+                 paint: CameraRawClipPaint = CameraRawClipPaint(), keepsUnpainted: Bool = false) throws -> Picture {
         guard !Thread.isMainThread else { throw Failure.mainThread }
         guard source.fits(settings), handles(settings, width: source.width, height: source.height, deep: source.deep, part: part),
-              part?.isInside(source.whole) != false else { throw Failure.unsupported }
+              part?.isInside(source.whole) != false,
+              selection.map({ $0.mask.width == source.width && $0.mask.height == source.height }) != false else { throw Failure.unsupported }
         // A photo that is on the GPU has its lens and Geometry behind it.
         var rest = settings.normalized
         if rest.optics.usesLens { rest.optics = rest.optics.withoutLens.normalized }
@@ -151,7 +181,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         let job = Job(rest, source: source, brightness: brightness, scale: scale > 0 ? scale : 1, seed: seed)
         return try working {
             do {
-                return try picture(job, part ?? source.whole, keepsNoiseLevel: keepsNoiseLevel)
+                return try picture(job, part ?? source.whole, keepsNoiseLevel: keepsNoiseLevel, over: selection, paint, keepsUnpainted: keepsUnpainted)
             } catch {
                 // What was measured may never have been finished.
                 source.forget()
@@ -171,7 +201,8 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         guard let cut = context.makeImage() else { return }
         for image in [opaque, cut] {
             guard let source = try? source(image, deep: false) else { return }
-            _ = try? picture(.everyStage, of: source, brightness: CameraRawTables.Brightness(), scale: 1, seed: 1)
+            _ = try? picture(.everyStage, of: source, brightness: CameraRawTables.Brightness(), scale: 1, seed: 1,
+                             selection: try selection(CameraRawCoverage(filling: 64, 64), of: image), paint: CameraRawClipPaint(shadows: true, highlights: true))
         }
     }
 
@@ -345,7 +376,8 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
                       height: min(full.height, max(y + 1, Int(bottom + slack))) - y)
     }
 
-    private func picture(_ job: Job, _ part: Region, keepsNoiseLevel: Bool) throws -> Picture {
+    private func picture(_ job: Job, _ part: Region, keepsNoiseLevel: Bool, over selection: Selection?, _ paint: CameraRawClipPaint,
+                         keepsUnpainted: Bool) throws -> Picture {
         guard CameraRawTables.tables != nil else { throw Failure.unsupported }
         full = [Int32(job.source.width), Int32(job.source.height)]
         // A part needs what was measured of the whole photo: whatever isn't known, or was measured under other settings, first.
@@ -353,11 +385,42 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
            let last = job.stages.lastIndex(where: { isMissing(for: $0, job, keepsNoiseLevel: keepsNoiseLevel) }), last > 0 {
             try work(job, job.source.whole, measuringFor: last)
         }
-        let output = try outputs.take(part.width, part.height, deep: job.source.deep)
-        try work(job, part, into: output.texture)
+        // The picture without the warnings: finished as it is, unless only the painted one is wanted.
+        let plain = !paint.isOn || keepsUnpainted ? try outputs.take(part.width, part.height, deep: job.source.deep) : nil
+        let made = Layer(texture: try plain?.texture ?? take(job.format, part), region: part), most: Float = job.source.deep ? 65535 : 255
+        if let selection {
+            let graded = Layer(texture: try take(job.format, part), region: part), original = try original(selection, job.source)
+            try work(job, part, into: graded.texture)
+            try pass("cr_chosen", graded, to: made, beside: job.source.whole, most: most) { encoder in
+                encoder.setTexture(selection.mask, index: 2); encoder.setTexture(original, index: 3)
+            }
+            give(graded.texture)
+        } else {
+            try work(job, part, into: made.texture)
+        }
+        var painted: Outputs.Output?
+        if paint.isOn {
+            let output = try outputs.take(part.width, part.height, deep: job.source.deep)
+            try pass("cr_clipped", made, to: Layer(texture: output.texture, region: part), most: most) {
+                $0.set(SIMD2<Int32>(paint.shadows ? 1 : 0, paint.highlights ? 1 : 0), 1)
+            }
+            if plain == nil { give(made.texture) }
+            painted = output
+        }
         try finish()
         forgetTextures()
-        return try output.picture(of: part)
+        guard let output = painted ?? plain else { throw Failure.unsupported }
+        var picture = try output.picture(of: part)
+        if painted != nil { picture.unpainted = try plain?.picture(of: part).image }
+        return picture
+    }
+    /// The photo `selection` is of before a lens and Geometry: `source` itself, if it has neither.
+    private func original(_ selection: Selection, _ source: Source) throws -> MTLTexture {
+        if source.ground == .none { return source.texture }
+        if let known = selection.original { return known }
+        let made = try upload(selection.image, deep: source.deep, ground: .none).texture
+        selection.original = made
+        return made
     }
     private func isMissing(for stage: Stage, _ job: Job, keepsNoiseLevel: Bool) -> Bool {
         switch stage {
@@ -643,7 +706,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
     private func shownCopy(of source: Source) throws -> MTLTexture {
         let context = try BrushRaster.copy(try DeepLayer.dithered(source.image))
         let made = try withExtendedLifetime(context) {
-            try sent(context.data, source.width, source.height, rowBytes: context.bytesPerRow, deep: false)
+            try sent(context.data, source.width, source.height, rowBytes: context.bytesPerRow, .rgba8Unorm, bytes: 4)
         }
         source.shown = made
         return made
@@ -1159,7 +1222,7 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         let width = image.width, height = image.height
         func made(_ pixels: UnsafeRawPointer?, _ rowBytes: Int) throws -> Source {
             guard let pixels else { throw Failure.outOfMemory }
-            let texture = try sent(pixels, width, height, rowBytes: rowBytes, deep: deep)
+            let texture = try sent(pixels, width, height, rowBytes: rowBytes, deep ? .rgba16Unorm : .rgba8Unorm, bytes: deep ? 8 : 4)
             try finish()
             return Source(image, texture: texture, deep: deep,
                           opaque: Self.isOpaque(pixels, width, height, rowBytes: rowBytes, deep: deep), ground: ground)
@@ -1170,12 +1233,12 @@ nonisolated final class MetalCameraRawChain: @unchecked Sendable {
         let context = try deep ? DeepLayer.canonical(image) : BrushRaster.copy(image)
         return try withExtendedLifetime(context) { try made(context.data, context.bytesPerRow) }
     }
-    /// Premultiplied RGBA, 8 or 16 bits a channel, in a texture only the GPU touches.
-    private func sent(_ pixels: UnsafeRawPointer?, _ width: Int, _ height: Int, rowBytes: Int, deep: Bool) throws -> MTLTexture {
-        let made = try texture(deep ? .rgba16Unorm : .rgba8Unorm, width, height), rows = max(1, pixelsPerCommand / width)
+    /// Pixels of so many `bytes`, premultiplied RGBA or a selection's coverage, in a texture only the GPU touches.
+    private func sent(_ pixels: UnsafeRawPointer?, _ width: Int, _ height: Int, rowBytes: Int, _ format: MTLPixelFormat, bytes: Int) throws -> MTLTexture {
+        let made = try texture(format, width, height), rows = max(1, pixelsPerCommand / width)
         guard let pixels, let staging = device.makeBuffer(length: rowBytes * height,
                                                           options: .storageModeShared) else { throw Failure.outOfMemory }
-        memcpy(staging.contents(), pixels, rowBytes * (height - 1) + width * (deep ? 8 : 4))
+        memcpy(staging.contents(), pixels, rowBytes * (height - 1) + width * bytes)
         for row in stride(from: 0, to: height, by: rows) {
             commit()
             command = try newCommand()

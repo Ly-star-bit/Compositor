@@ -272,7 +272,7 @@ nonisolated struct KeptImages: Equatable, @unchecked Sendable {
         if let edit, edit.preview, let preview, preview.id == id, let shown = placed(preview.image, edit.transform, with: preview.part) {
             // By its number: quick pictures come and go, and the next may well lie where the last one did.
             let line = "shown \(preview.part == nil ? "preview" : "part") \(preview.number)"
-            showedPaint = preview.part == nil && preview.settings == nil
+            showedPaint = preview.part?.paint.isOn ?? (preview.settings == nil)
             if preview.part == nil, let followed = following(shown, madeWith: preview.settings) { return (followed.image, "\(line) \(followed.print)") }
             return (shown, line)
         }

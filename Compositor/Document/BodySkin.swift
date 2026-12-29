@@ -170,12 +170,12 @@ nonisolated enum BodySkin {
 
     /// What tells skin by its look in `image`, on a copy of `width` × `height`, the size the masks are worked out at; nil where
     /// this system has nothing that does.
-    static func segments(in image: CGImage, width: Int, height: Int) throws -> PeopleSegments? {
-        guard width != image.width || height != image.height else { return PeopleSegments.find(in: image) }
+    static func segments(in image: CGImage, width: Int, height: Int, find: PeopleEvidence.Finder = { PeopleSegments.find(in: $0) }) throws -> PeopleSegments? {
+        guard width != image.width || height != image.height else { return find(image) }
         let context = try BrushRaster.context(width: width, height: height, mask: false)
         context.interpolationQuality = .high
         BrushRaster.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
-        return context.makeImage().flatMap { PeopleSegments.find(in: $0) }
+        return context.makeImage().flatMap(find)
     }
 
     /// Which of the faces in `masks` `segments` see the skin of, a third of it at the least: where they miss one that was found,

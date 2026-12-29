@@ -191,7 +191,7 @@ extension EditorSession {
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()
         if original.kind == .cameraRaw, let edit = filterEdit {
-            let shown = edit.livePart?.settings ?? (edit.preparedIsGrade ? edit.preparedSettings : nil), shows = shown?.cameraRaw == edit.renderSettings().cameraRaw
+            let shown = edit.isPainted ? nil : edit.livePart?.settings ?? (edit.preparedIsGrade ? edit.preparedSettings : nil), shows = shown?.cameraRaw == edit.renderSettings().cameraRaw
             cameraRawPictures.endEditing(id, cancelled: !commit, preview: shows ? edit.preparedPreview ?? edit.previewSource : nil, part: edit.livePart,
                                          isQuick: edit.showsQuick, at: edit.transform)
             edit.quick.close()

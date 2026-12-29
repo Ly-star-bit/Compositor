@@ -2208,9 +2208,11 @@
 "Fair" = "白皙";
 "Finds the faces and puts the makeup on as layers you can still change" = "找到人脸并上妆，每一项都是之后还能改的图层";
 "Goes by the picture’s depth: what stands beside the person stays sharp. Uses a small depth model, downloaded the first time (about 2.6 MB); without it the whole background blurs alike" = "按画面的远近来虚化：站在人物旁边的东西保持清晰。需要一个小的深度模型，第一次使用时下载（约 2.6 MB）；没有它时整个背景虚化程度相同";
+"Makeup Faces" = "美妆逐脸力度";
 "Hold to Compare" = "按住对比";
 "Hold to see the photo without the adjustment and retouch layers, or hold \\ over the canvas. Nothing in the project changes" = "按住可查看没有调整图层和修图图层的原片，也可以在画布上按住 \\ 键。不会改动项目里的任何东西";
 "How much of the retouch each face takes, from left to right in the photo: 0% leaves that face as it was." = "每张脸吃多少修图力度，按照片里从左到右排列：0% 表示这张脸保持原样。";
+"How much of the makeup each face wears, from left to right in the photo: 0% leaves that face as it was." = "每张脸的妆上多浓，按照片里从左到右排列：0% 表示这张脸不上妆。";
 "Keeps the person sharp and puts what’s behind them out of focus, as a layer with a mask you can paint" = "人物保持清晰，背后的景物虚化；结果是一个带蒙版的图层，蒙版可以继续涂抹";
 "Mesh: drag the grid’s squares, its round handles and the picture itself" = "网格：拖动网格上的方形锚点、圆形手柄，或直接拖动画面";
 "No person found in the photo. Background Blur needs someone to keep sharp." = "照片里没有找到人物。背景虚化需要一个保持清晰的主体。";

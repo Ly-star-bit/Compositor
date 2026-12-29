@@ -421,6 +421,9 @@ extension EditorSession {
            let path = SelectionGrid.combined(mode == .replace ? none : selection?.path ?? none, shape, adding: mode != .subtract, canvas: area) {
             return setSelection(DocumentSelection(path: path, antialiased: selectionAntialiased), name: name)
         }
+        if mode != .replace, let current = selection, let path = SelectionTiles.combined(current.path, shape, adding: mode == .add, canvas: area) {
+            return setSelection(DocumentSelection(path: path, antialiased: selectionAntialiased), name: name)
+        }
         let clipped = shape.intersection(canvas, using: .winding)
         let result: CGPath
         switch mode {

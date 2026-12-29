@@ -4,7 +4,8 @@ import CoreGraphics
 /// A selection whose outline runs along pixel edges — the Magic Wand's, Color Range's, a subject's — worked on as the pixels
 /// it covers and traced again. Path arithmetic takes seconds on the hundreds of thousands of corners such an outline has on
 /// a detailed photo, and gives the same pixels. Each function returns nil for an outline this doesn't do, which path
-/// arithmetic is left to: one with a slanted or curved edge, whose smoothness pixels would lose, or a short one.
+/// arithmetic is left to: one with a slanted or curved edge, whose smoothness pixels would lose (see `SelectionTiles`), or
+/// a short one.
 nonisolated enum SelectionGrid {
     /// Outlines with at most this many elements are quick as paths.
     private static let simpleLimit = 5_000
@@ -46,10 +47,10 @@ nonisolated enum SelectionGrid {
         let cut = shape.isEmpty ? .null : shape.boundingBoxOfPath.integral.intersection(canvas)
         let region = adding ? box.union(cut) : box
         guard !region.isEmpty else { return CGMutablePath() }
-        guard var pixels = Pixels(path, in: region) else { return nil }
         let both = cut.intersection(region)
-        // Even where the two don't meet: a slanted edge isn't this function's.
-        guard let other = Pixels(shape, in: both.isEmpty ? CGRect(origin: region.origin, size: CGSize(width: 1, height: 1)) : both) else { return nil }
+        // Even where the two don't meet: a slanted edge isn't this function's. First, as it's the shape that tends to have one.
+        guard let other = Pixels(shape, in: both.isEmpty ? CGRect(origin: region.origin, size: CGSize(width: 1, height: 1)) : both),
+              var pixels = Pixels(path, in: region) else { return nil }
         if !both.isEmpty {
             let left = Int(both.minX - region.minX), top = Int(both.minY - region.minY)
             other.bytes.withUnsafeBufferPointer { from in
@@ -63,7 +64,7 @@ nonisolated enum SelectionGrid {
         return pixels.outline
     }
 
-    private static func isDetailed(_ path: CGPath) -> Bool {
+    static func isDetailed(_ path: CGPath) -> Bool {
         var elements = 0
         path.applyWithBlock { _ in elements += 1 }
         return elements > simpleLimit
