@@ -130,6 +130,61 @@ struct RecentFilesTests {
         #expect(!RecoveryStore.isInTrash(URL(fileURLWithPath: "/Users/me/Trash/One.comp")))
     }
 
+    // MARK: At launch
+
+    @Test func theWindowComesUpAsTheAppOpensUnlessToldNotTo() async throws {
+        let defaults = HeldDefaults()
+        #expect(RecentFiles.showsAtLaunch(defaults))
+        defaults.set(false, forKey: RecentFiles.launchKey)
+        #expect(!RecentFiles.showsAtLaunch(defaults))
+        // As a launch argument has it.
+        defaults.set("NO", forKey: RecentFiles.launchKey)
+        #expect(!RecentFiles.showsAtLaunch(defaults))
+
+        try await inFolder { folder in
+            let shared = RecentFiles.shared, passing = shared.passingFolder
+            shared.passingFolder = URL(fileURLWithPath: "/nowhere")
+            defer { shared.clear(); shared.passingFolder = passing }
+            let window = ShownWindow(contentRect: NSRect(x: 100, y: 100, width: 1000, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let workspace = ProjectWorkspace()
+            workspace.window = window
+            let autosave = workspace.startAutosave(in: RecoveryStore(folder: folder.appendingPathComponent("Recovery")), defaults: HeldDefaults())
+            @MainActor func shown() -> NSView? { NSApp.windows.first(where: RecoveredProjectsPanel.contains)?.contentView }
+            let before = shown()
+            // Nothing to show, not wanted, or the app was started for a file.
+            await RecoveredProjectsPanel.offer(autosave, over: workspace, showsRecent: true) { false }
+            shared.note(try file("One.jpg", in: folder))
+            await RecoveredProjectsPanel.offer(autosave, over: workspace, showsRecent: false) { false }
+            await RecoveredProjectsPanel.offer(autosave, over: workspace, showsRecent: true) { true }
+            #expect(shown() === before)
+            await RecoveredProjectsPanel.offer(autosave, over: workspace, showsRecent: true) { false }
+            let panel = try #require(NSApp.windows.first(where: RecoveredProjectsPanel.contains))
+            #expect(panel.contentView !== before)
+            // A document begun without it: it steps aside, and isn't put up over one.
+            try await Task.sleep(for: .milliseconds(100))
+            workspace.current.session.createDocument(width: 100, height: 100)
+            for _ in 0..<100 where panel.isVisible { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(!panel.isVisible)
+            let after = shown()
+            await RecoveredProjectsPanel.offer(autosave, over: workspace, showsRecent: true) { false }
+            #expect(shown() === after)
+        }
+    }
+
+    @Test func whatIsBegunCountsAndABatchsTabsDont() {
+        let workspace = ProjectWorkspace(), first = workspace.begun
+        #expect(workspace.isAtStart)
+        workspace.current.session.createDocument(width: 100, height: 100)
+        let second = workspace.begun
+        #expect(second > first && !workspace.isAtStart)
+        let tab = workspace.addTab(reuseEmpty: false)
+        #expect(workspace.begun > second)
+        tab.session.beganFromFile = nil
+        tab.session.createDocument(width: 100, height: 100)
+        #expect(workspace.begun == second)
+    }
+
     // MARK: Pictures
 
     @Test func aProjectShowsThePreviewSavedWithIt() async throws {
@@ -264,4 +319,9 @@ struct RecentFilesTests {
             #expect(await autosave.recover(copy) == nil && next.current.session.document?.layers.count == 1)
         }
     }
+}
+
+/// A window that is on the screen, for all anyone can tell.
+private final class ShownWindow: NSWindow {
+    override var isVisible: Bool { true }
 }

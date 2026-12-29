@@ -2546,6 +2546,8 @@
 "Choose a project or a photo on this Mac" = "从这台 Mac 上选择项目或照片";
 "Opening “%@”…" = "正在打开“%@”…";
 "The projects and photos you open will be here." = "打开过的项目和照片会显示在这里。";
+"Show recent files when Compositor opens" = "启动时显示最近打开的文件";
+"The projects and photos you opened before, as pictures. They’re also under File › Open Recent." = "用预览图显示以前打开过的项目和照片。也可以从“文件 › 最近打开”进入。";
 "Recover All" = "全部恢复";
 "Never saved" = "从未存储";
 "%@ (Recovered)" = "%@（已恢复）";

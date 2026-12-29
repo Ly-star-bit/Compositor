@@ -153,6 +153,7 @@ private struct GeneralSettings: View {
                 } message: {
                     Text("Open projects with unsaved changes ask to be saved first.")
                 }
+                RecentFilesSettings()
                 AutosaveSettings()
                 SettingsCard {
                     HStack {
@@ -184,6 +185,25 @@ private struct GeneralSettings: View {
                 }
             }
             .padding(24)
+        }
+    }
+}
+
+/// Whether what was opened before is shown as the app opens (see `RecentFiles`).
+struct RecentFilesSettings: View {
+    @AppStorage(RecentFiles.launchKey) private var isShown = true
+
+    var body: some View {
+        SettingsCard {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Show recent files when Compositor opens").font(SettingsText.title)
+                    Text("The projects and photos you opened before, as pictures. They’re also under File › Open Recent.").noteStyle()
+                }
+                Spacer()
+                Toggle("Show recent files when Compositor opens", isOn: $isShown)
+                    .toggleStyle(.studioSwitch).labelsHidden()
+            }
         }
     }
 }

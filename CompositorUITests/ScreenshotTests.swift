@@ -9,8 +9,8 @@ final class ScreenshotTests: XCTestCase {
     @MainActor
     func testMainScreens() throws {
         let app = XCUIApplication()
-        // A fresh window at its default size, and no update check.
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-SUEnableAutomaticChecks", "NO"]
+        // A fresh window at its default size, no update check, and nothing over the start screen.
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-SUEnableAutomaticChecks", "NO", "-recentFiles.showsAtLaunch", "NO"]
         app.launch()
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 10), "the editor window")

@@ -446,7 +446,8 @@ extension ProjectWorkspace {
     }
 }
 
-private struct ProjectTabDropDelegate: DropDelegate {
+struct ProjectTabDropDelegate: DropDelegate {
+    static let types = [UTType.fileURL.identifier, UTType.image.identifier, ProjectWorkspace.layerType]
     let workspace: ProjectWorkspace?
     let destination: UUID?
     @Binding var targeted: Bool

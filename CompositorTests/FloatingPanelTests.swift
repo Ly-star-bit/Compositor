@@ -75,6 +75,7 @@ struct FloatingPanelTests {
         try await ask(NSWindow())
         window.asked = nil
         NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         try await Task.sleep(for: .milliseconds(50))
         #expect(!panel.isFloatingPanel)
         for _ in 0..<100 where !panel.isFloatingPanel { try await Task.sleep(for: .milliseconds(20)) }
@@ -83,7 +84,20 @@ struct FloatingPanelTests {
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         for _ in 0..<100 where panel.isFloatingPanel { try await Task.sleep(for: .milliseconds(20)) }
         #expect(!panel.isFloatingPanel)
+        window.asked = nil
+        NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: window)
+        for _ in 0..<100 where !panel.isFloatingPanel { try await Task.sleep(for: .milliseconds(20)) }
+        // Another window in use, such as Settings, isn't hidden either; the editor in use stays under it.
+        window.isInUse = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        for _ in 0..<100 where panel.isFloatingPanel { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!panel.isFloatingPanel)
+        window.identifier = NSUserInterfaceItemIdentifier("editor-AppWindow-1")
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        for _ in 0..<100 where !panel.isFloatingPanel { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(panel.isFloatingPanel)
         // Shown again while the window is asking, it opens under it.
+        window.asked = NSWindow()
         controller.close()
         controller.show(title: "Files", content: Text("Files").frame(width: 300, height: 200), placement: .centered)
         #expect(!panel.isFloatingPanel)
@@ -222,8 +236,9 @@ struct FloatingPanelTests {
 
 }
 
-/// A window that is asking something, without a sheet on the screen.
+/// A window that is asking something, or in use, without being on the screen.
 private final class AskingWindow: NSWindow {
-    var asked: NSWindow?
+    var asked: NSWindow?, isInUse = false
+    override var isKeyWindow: Bool { isInUse }
     override var attachedSheet: NSWindow? { asked }
 }

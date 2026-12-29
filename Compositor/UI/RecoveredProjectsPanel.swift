@@ -1,20 +1,24 @@
 import SwiftUI
 
-/// The work a run of the app that ended without quitting left behind, offered at the next launch, and under it the projects
-/// and photos opened before, all of them as pictures. Floats over the editor, which stays in use; closing it keeps
-/// everything for later. File › Open Recent has it too.
+/// The projects and photos opened before, as pictures, put up as the app opens, and over them the work a run of the app that
+/// ended without quitting left behind. Floats over the editor, which stays in use; closing it keeps everything for later.
+/// File › Open Recent has it too.
 @MainActor
 enum RecoveredProjectsPanel {
     private static let controller = FloatingPanelController(name: "recoveredProjects")
 
-    /// Puts the panel up once there's a window to show it over, if anything was left behind.
-    static func offer(_ autosave: ProjectAutosave, over workspace: ProjectWorkspace) async {
+    /// Puts the panel up at launch, once there's a window to show it over: for what was left behind, or to go on with what was
+    /// open before. `cameWithFiles`: the app was started to open something.
+    static func offer(_ autosave: ProjectAutosave, over workspace: ProjectWorkspace, showsRecent: Bool = RecentFiles.showsAtLaunch(),
+                      cameWithFiles: () -> Bool) async {
         await autosave.findLeftBehind()
+        let hasFiles = autosave.recovered.isEmpty && showsRecent ? await !RecentFiles.shared.found().isEmpty : false
+        func isWanted() -> Bool { !autosave.recovered.isEmpty || hasFiles && !cameWithFiles() && workspace.isAtStart }
         // A photo the app was started with may be asking how it's to be developed.
-        while !autosave.recovered.isEmpty, workspace.window?.isVisible != true || workspace.window?.attachedSheet != nil {
+        while isWanted(), workspace.window?.isVisible != true || workspace.window?.attachedSheet != nil {
             try? await Task.sleep(for: .milliseconds(200))
         }
-        if !autosave.recovered.isEmpty { show(workspace) }
+        if isWanted() { show(workspace) }
     }
 
     static func show(_ workspace: ProjectWorkspace) {
@@ -50,6 +54,7 @@ struct ProjectsBrowser: View {
     @State private var status: String?
     @State private var problem: String?
     @State private var deleting: RecoveredCopy?
+    @State private var isTargeted = false
 
     private var recovered: [RecoveredCopy] { workspace.autosave?.recovered ?? [] }
     private var isWorking: Bool { !opening.isEmpty }
@@ -76,7 +81,12 @@ struct ProjectsBrowser: View {
             .padding(.horizontal, Self.margin).padding(.top, 6).padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(RoundedRectangle(cornerRadius: PanelCorner.card).strokeBorder(isTargeted ? Studio.mark : .clear, lineWidth: 2).padding(4))
+        // It lies where a photo is let go of to open it.
+        .onDrop(of: ProjectTabDropDelegate.types, delegate: ProjectTabDropDelegate(workspace: workspace, destination: nil, targeted: $isTargeted))
         .task(id: recent.entries) { files = await recent.found() }
+        // Something was begun without it, such as a new canvas: it's in the way of that. What was left behind still waits.
+        .onChange(of: workspace.begun) { old, new in if new > old, !isWorking, recovered.isEmpty { close() } }
         .alert("Delete the recovered copy of “\(deleting?.record.name ?? "")”?", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { copy in
                 Button("Delete", role: .destructive) { Task { problem = await workspace.autosave?.delete(copy) } }
@@ -92,6 +102,12 @@ struct ProjectsBrowser: View {
                     Text(status).noteStyle().lineLimit(1)
                 }
             } else {
+                Button("New Canvas…") {
+                    guard workspace.canLeaveNow() else { return }
+                    close()
+                    // The start screen asks for its size.
+                    if !workspace.isAtStart { workspace.newCanvas() }
+                }
                 Button("Open…") {
                     guard workspace.canLeaveNow() else { return }
                     close()

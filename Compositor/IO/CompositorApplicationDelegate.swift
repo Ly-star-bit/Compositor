@@ -18,6 +18,8 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
     private let updateDriver = UpdateDriver()
     private let updaterDelegate = UpdaterDelegate()
     private lazy var automation = EditorAutomation()
+    /// Whether the app has been handed something to open, perhaps what it was started for.
+    private var cameWithFiles = false
     lazy var updater: SPUUpdater = {
         let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: updateDriver, delegate: updaterDelegate)
         updateDriver.updater = updater
@@ -34,6 +36,7 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
             !EditorAutomation.isRequest(url) && !automation.claim(url) { files in Task { await workspace.receive(files) } }
         }
         guard !requests.isEmpty || !others.isEmpty else { return }
+        cameWithFiles = true
         // Reopening a window that's already showing makes SwiftUI rebuild it, so the app blinks out and back:
         // only a closed editor is reopened.
         if !application.windows.contains(where: { $0.isVisible && $0.identifier?.rawValue.hasPrefix("editor") == true }) {
@@ -68,11 +71,11 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Copies of unsaved work, and what a crash left of them last time.
+        // Copies of unsaved work, and what a crash left of them last time; or else what was open before, to go on with.
         if let folder = ProjectAutosave.defaultFolder {
             let autosave = workspace.startAutosave(in: RecoveryStore(folder: folder))
             autosave.start()
-            Task { [workspace] in await RecoveredProjectsPanel.offer(autosave, over: workspace) }
+            Task { await RecoveredProjectsPanel.offer(autosave, over: workspace) { self.cameWithFiles } }
         }
         // macOS adds Writing Tools, AutoFill, Start Dictation and Emoji & Symbols to the Edit menu; they're for typing
         // text, not editing images, and only got in the way. It adds Enter Full Screen (Globe-F) to the View menu,

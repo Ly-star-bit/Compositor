@@ -11,6 +11,9 @@ final class RecentFiles {
         NSDocumentController.shared.recentDocumentURLs
     }
     static let key = "recentFiles.v1", limit = 40
+    /// Whether the window that shows them comes up as the app opens. A launch argument's value is a string.
+    nonisolated static let launchKey = "recentFiles.showsAtLaunch"
+    nonisolated static func showsAtLaunch(_ defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: launchKey) == nil || defaults.bool(forKey: launchKey) }
 
     nonisolated struct Entry: Codable, Equatable, Sendable {
         var url: URL

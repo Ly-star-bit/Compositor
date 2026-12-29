@@ -43,6 +43,10 @@ final class ProjectWorkspace {
     }
     /// As `canSwitchNow`, to put another project in front: an effects dialog is in the column until its OK or Cancel too.
     func canLeaveNow() -> Bool { canSwitchNow() && (current.session.effectsEditing == nil || !current.session.sayPanelIsOpen()) }
+    /// Whether nothing is open, nor on its way: the start screen is up.
+    var isAtStart: Bool { tabs.count == 1 && !current.session.hasDocument && !isManaging && !current.session.isImporting }
+    /// Goes up with every tab and document the person begins. A batch's come and go on their own.
+    var begun: Int { tabs.filter { $0.session.beganFromFile != nil }.reduce(0) { $0 + ($1.session.hasDocument ? 2 : 1) } }
     init() {
         let first = ProjectTab(name: DefaultName.untitled)
         defer { attach(first) }

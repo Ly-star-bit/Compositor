@@ -140,7 +140,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 - Sharp high-quality downsampling when zoomed out, and a pixel grid when zoomed in
 - Open (⌘O) takes projects and photos together, each in a tab of its own
 - Autosave: unsaved work is copied to a folder of its own every few minutes (Settings › General) and offered back after a crash, each by its picture; a project's own file changes only when you save
-- The projects and photos you opened before, as pictures to click (File › Open Recent › Browse Recent Files)
+- The projects and photos you opened before, as pictures to click, when the app opens (or File › Open Recent › Browse Recent Files)
 - Import JPEG, PNG, HEIC, TIFF, WebP, SVG, PDF (every page its own layer, at 300 DPI or fitted to the canvas), animated GIF (one layer whose frames show in a strip under the canvas, to play, paint on, duplicate, delete and retime), camera RAW (with a develop step first; several opened together can share one photo’s settings) and Photoshop PSD and PSB (8-bit RGB; not CMYK). Each Photoshop artboard opens in a tab of its own; folders, masks, blend modes, layer effects (stroke, shadows, glows, color overlay and Fill), fill rectangles/ellipses, and simple text stay editable, vertical text where Compositor draws it as the file shows it; other vectors and text become pixels. A conversion report is shown before anything is applied.
 - Large documents: the memory budget scales with your Mac, and a Photoshop file too big to open has its layers cropped to the canvas instead
 - A warning as soon as a project passes the megapixels it can hold, not when you save it
