@@ -917,10 +917,14 @@ final class FilterEdit {
     /// The white-balance eyedropper was last clicked where there's no color to go by.
     var whiteBalanceMissed = false
     /// Defringe eyedropper, armed from Optics. Sets purple or green hue range from the clicked fringe.
-    var samplesDefringe = false { didSet { if samplesDefringe { samplesSkinTone = false } } }
+    var samplesDefringe = false { didSet { defringeMissed = false; if samplesDefringe { samplesSkinTone = false } } }
+    /// The Defringe eyedropper was last clicked where there's no purple or green to go by.
+    var defringeMissed = false
     /// Guided Upright: drag lines on the preview.
     var drawingCameraRawGeometryGuide = false
     var cameraRawGuideDraft: (start: CGPoint, end: CGPoint)?
+    /// Where what shows under the line being drawn came from; nil while everything shows where it was.
+    @ObservationIgnored var cameraRawGuideMoves: CameraRawMoves?
     /// Set while Option is held on Exposure, Highlights, Shadows, Whites, or Blacks.
     var cameraRawClipping: CameraRawClipping?
     /// Set while Option is held on Sharpening Masking.

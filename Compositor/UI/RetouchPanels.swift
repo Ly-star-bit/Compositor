@@ -177,6 +177,7 @@ struct PortraitRetouchPanel: View {
                         if session.isProjectBusy { ProgressView().controlSize(.small) }
                     }
                     .padding(.bottom, 2)
+                    if session.isAutoPortraitBehind { behindNote }
                     HStack(spacing: 8) {
                         Text("Strength").nameColumn()
                         AppSlider(value: autoEdits.strength, in: 0...100, step: 1, reset: AutoPortraitOptions().strength) { editing in
@@ -234,6 +235,11 @@ struct PortraitRetouchPanel: View {
             }
             .controlSize(.large).disabled(!built || !session.canEditLayers)
         }
+    }
+
+    /// Beside an Update button, once the photo isn't what the retouch was made from.
+    private var behindNote: some View {
+        Text("The photo has changed since. Click Update for the retouch to follow it.").noteStyle()
     }
 
     /// Each part on its own: how much of it, how it's shaped, and the brush to paint where it goes. They change the layers
@@ -550,6 +556,7 @@ struct PortraitRetouchPanel: View {
                 }
             }
         } foot: {
+            if session.isMakeupBehind { behindNote }
             HStack(spacing: 6) {
                 Button { Task { await session.buildMakeup(makeup, rebuild: false) } } label: {
                     Text(built ? "Update Makeup" : "Apply Makeup").frame(maxWidth: .infinity)
@@ -1069,7 +1076,7 @@ struct PortraitRetouchPanel: View {
                 HStack(spacing: 8) {
                     Text("Strength").nameColumn()
                     // Worked out again when the slider is let go, or a number typed: its mask stays as it was painted.
-                    let reblur = { if blurred { Task { await session.buildBackgroundBlur(amount: state.blur.amount, usesDepth: state.blur.usesDepth, rebuild: false) } } }
+                    let reblur = { _ = Task { await state.redoBlur(in: session) } }
                     AppSlider(value: $state.blur.amount, in: 5...100, step: 1, reset: BackgroundBlurSettings().amount) { editing in
                         if !editing { reblur() }
                     }
@@ -1079,7 +1086,7 @@ struct PortraitRetouchPanel: View {
                 Toggle("Blur farther things more", isOn: $state.blur.usesDepth).toggleStyle(.studio).font(PanelText.row).frame(minHeight: 22)
                     .help("Goes by the picture’s depth: what stands beside the person stays sharp. Uses a small depth model, downloaded the first time (about 2.6 MB); without it the whole background blurs alike")
                 HStack(spacing: 6) {
-                    Button { Task { await session.buildBackgroundBlur(amount: state.blur.amount, usesDepth: state.blur.usesDepth) } } label: {
+                    Button { Task { await state.redoBlur(in: session, rebuild: true) } } label: {
                         Label(blurred ? "Redo Background Blur" : "Blur Background", systemImage: "camera.aperture").frame(maxWidth: .infinity)
                     }
                     .controlSize(.large)
@@ -1292,7 +1299,8 @@ struct PortraitRetouchPanel: View {
 struct AIPanel: View {
     let workspace: ProjectWorkspace
     @State private var task = AIImageTask.remove
-    @State private var prompt = ""
+    /// Each task's own text, for as long as the panel is there: what one was told isn't sent with another.
+    @State private var prompts: [AIImageTask: String] = [:]
     @State private var count = 2
     @State private var top = 0
     @State private var left = 0
@@ -1346,7 +1354,7 @@ struct AIPanel: View {
                     Button("Stop") { generation.stop() }.controlSize(.large)
                 } else {
                     Button {
-                        generation.start(task, prompt: prompt, count: count,
+                        generation.start(task, prompt: prompts[task, default: ""], count: count,
                                          expansion: AIEdges(top: top, left: left, bottom: bottom, right: right), session: session)
                     } label: { Label("Generate", systemImage: "sparkles") }
                     .buttonStyle(.studioPrimary).controlSize(.large)
@@ -1367,7 +1375,8 @@ struct AIPanel: View {
 
     /// What to generate, in a box as tall as the task leaves it.
     private var promptField: some View {
-        TextField(placeholder, text: $prompt, axis: .vertical)
+        let task = self.task
+        return TextField(placeholder, text: Binding(get: { prompts[task, default: ""] }, set: { prompts[task] = $0 }), axis: .vertical)
             .textFieldStyle(.plain).font(PanelText.row).focused($promptFocused)
             .lineLimit(task == .expand ? 1...2 : 1...5)
             .padding(.horizontal, 6).padding(.vertical, 5)
@@ -1375,6 +1384,8 @@ struct AIPanel: View {
             .contentShape(Rectangle())
             .onTapGesture { promptFocused = true }
             .fieldBox(focused: promptFocused)
+            // Another field for each task, so letters still being composed in one don't end up in the next.
+            .id(task)
     }
 
     /// What went wrong, or how it goes.

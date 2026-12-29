@@ -13,7 +13,7 @@ nonisolated enum CameraRawProjection: String, CaseIterable, Codable, Sendable {
     var title: String { rawValue.localized }
 }
 
-/// A guide line in normalized image coordinates, 0…1 from the lower-left of the pixel grid.
+/// A guide line in the picture Geometry is given, 0…1 across it and down it from the upper-left.
 nonisolated struct CameraRawGeometryGuide: Equatable, Sendable, Codable {
     var startX: Double = 0
     var startY: Double = 0
@@ -73,8 +73,17 @@ nonisolated struct CameraRawGeometrySettings: Codable, Equatable, Sendable {
         guard settings.adjusts else { return image }
         let width = image.width, height = image.height
         guard width > 0, height > 0 else { return image }
-        let (vertical, horizontal, rotate) = settings.effectiveCorrections()
-        let corners = settings.outputCorners(width: width, height: height, vertical: vertical, horizontal: horizontal, rotation: rotate)
+        let result = try settings.warped(image)
+        guard settings.constrainCrop, let crop = try Self.trim(of: result), let cropped = result.cropping(to: crop) else { return result }
+        let fitted = try BrushRaster.context(width: width, height: height, mask: false)
+        BrushRaster.draw(cropped, in: Self.fitted(crop, width: width, height: height), mask: false, context: fitted)
+        guard let fittedImage = fitted.makeImage() else { return result }
+        return fittedImage
+    }
+
+    /// `image` with its corners taken to where these settings have them, before Constrain Crop.
+    func warped(_ image: CGImage) throws -> CGImage {
+        let width = image.width, height = image.height, corners = corners(width: width, height: height)
         func vector(_ point: CGPoint) -> CIVector { CIVector(x: point.x, y: point.y) }
         let warped = CIImage(cgImage: image).applyingFilter("CIPerspectiveTransform", parameters: [
             "inputTopLeft": vector(corners[0]),
@@ -82,71 +91,45 @@ nonisolated struct CameraRawGeometrySettings: Codable, Equatable, Sendable {
             "inputBottomRight": vector(corners[2]),
             "inputBottomLeft": vector(corners[3]),
         ])
-        let result = try PixelAdjust.render(warped, width: width, height: height, isMask: false)
-        guard settings.constrainCrop else { return result }
+        return try PixelAdjust.render(warped, width: width, height: height, isMask: false)
+    }
+
+    /// What Constrain Crop keeps of a warped picture; nil when that's all of it, or nothing.
+    static func trim(of result: CGImage) throws -> CGRect? {
+        let width = result.width, height = result.height
         let context = try BrushRaster.context(width: width, height: height, mask: false)
         BrushRaster.draw(result, in: CGRect(x: 0, y: 0, width: width, height: height), mask: false, context: context)
-        guard let data = context.data else { return result }
+        guard let data = context.data else { return nil }
         var edges = [Int](repeating: 0, count: 4)
         brush_alpha_bounds(data.assumingMemoryBound(to: UInt8.self), width, height, context.bytesPerRow, &edges)
         let crop = CGRect(x: edges[0], y: edges[1], width: edges[2] - edges[0], height: edges[3] - edges[1])
-        guard crop.width >= 1, crop.height >= 1, crop.width < CGFloat(width) || crop.height < CGFloat(height),
-              let cropped = result.cropping(to: crop) else { return result }
-        let fitted = try BrushRaster.context(width: width, height: height, mask: false)
+        guard crop.width >= 1, crop.height >= 1, crop.width < CGFloat(width) || crop.height < CGFloat(height) else { return nil }
+        return crop
+    }
+
+    /// Where Constrain Crop puts it back in the frame: as large as fits, in the middle.
+    static func fitted(_ crop: CGRect, width: Int, height: Int) -> CGRect {
         let scale = min(CGFloat(width) / crop.width, CGFloat(height) / crop.height)
-        let draw = CGRect(x: (CGFloat(width) - crop.width * scale) / 2, y: (CGFloat(height) - crop.height * scale) / 2,
-                          width: crop.width * scale, height: crop.height * scale)
-        BrushRaster.draw(cropped, in: draw, mask: false, context: fitted)
-        guard let fittedImage = fitted.makeImage() else { return result }
-        return fittedImage
+        return CGRect(x: (CGFloat(width) - crop.width * scale) / 2, y: (CGFloat(height) - crop.height * scale) / 2,
+                      width: crop.width * scale, height: crop.height * scale)
     }
 
-    private func effectiveCorrections() -> (vertical: Double, horizontal: Double, rotate: Double) {
-        switch upright {
-        case .off:
-            return (vertical, horizontal, rotate)
-        case .guided:
-            let guided = Self.guidedCorrections(guides: guides)
-            return (vertical + guided.vertical, horizontal + guided.horizontal, rotate + guided.rotate)
-        }
-    }
-
-    private static func guidedCorrections(guides: [CameraRawGeometryGuide]) -> (vertical: Double, horizontal: Double, rotate: Double) {
-        guard let first = guides.first else { return (0, 0, 0) }
-        let dx = first.endX - first.startX, dy = first.endY - first.startY
-        let length = hypot(dx, dy)
-        guard length > 1e-4 else { return (0, 0, 0) }
-        let angle = atan2(dy, dx) * 180 / .pi
-        var rotate = -angle
-        if rotate > 45 { rotate -= 90 } else if rotate < -45 { rotate += 90 }
-        var vertical = 0.0, horizontal = 0.0
-        if guides.count > 1 {
-            let second = guides[1]
-            let sx = second.endX - second.startX, sy = second.endY - second.startY
-            let sl = hypot(sx, sy)
-            if sl > 1e-4 {
-                let a2 = atan2(sy, sx) * 180 / .pi
-                vertical = abs(a2) > 45 ? (a2 > 0 ? 25 : -25) : 0
-                horizontal = abs(a2) <= 45 ? (a2 > 0 ? 25 : -25) : 0
-            }
-        }
-        return (vertical, horizontal, rotate)
-    }
-
-    /// Core Image corner positions with y measured upward from the bottom.
-    private func outputCorners(width: Int, height: Int, vertical: Double, horizontal: Double, rotation: Double) -> [CGPoint] {
+    /// Core Image corner positions with y measured upward from the bottom. `tilt`, which only the guides set, makes the left
+    /// side longer and the right one as much shorter.
+    func outputCorners(width: Int, height: Int, vertical: Double, horizontal: Double, rotation: Double, tilt: Double = 0) -> [CGPoint] {
         let w = Double(width), h = Double(height)
         let strength = projection == .perspective ? 1.0 : 0.55
         let v = vertical / 100 * w * 0.18 * strength
         let hz = horizontal / 100 * h * 0.18 * strength
+        let lean = tilt / 100 * h * 0.18 * strength
         let aspectScale = 1 + aspect / 200
         let zoom = 1 + scale / 100
         let shiftX = offsetX / 100 * w * 0.15
         let shiftY = offsetY / 100 * h * 0.15
-        var topLeft = CGPoint(x: -v + shiftX, y: h + shiftY)
-        var topRight = CGPoint(x: w + v + shiftX, y: h + shiftY)
-        var bottomRight = CGPoint(x: w + hz + shiftX, y: -shiftY)
-        var bottomLeft = CGPoint(x: -hz + shiftX, y: -shiftY)
+        var topLeft = CGPoint(x: -v + shiftX, y: h + shiftY + lean)
+        var topRight = CGPoint(x: w + v + shiftX, y: h + shiftY - lean)
+        var bottomRight = CGPoint(x: w + hz + shiftX, y: -shiftY + lean)
+        var bottomLeft = CGPoint(x: -hz + shiftX, y: -shiftY - lean)
         let center = CGPoint(x: w / 2 + shiftX, y: h / 2 + shiftY)
         let radians = rotation * .pi / 180
         func rotated(_ point: CGPoint) -> CGPoint {

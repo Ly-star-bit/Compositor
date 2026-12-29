@@ -102,7 +102,7 @@ extension EditorSession {
     /// background, one undo step. `amount` is 0–100. `usesDepth` grades the mask by distance when the depth model is on
     /// hand or can be fetched; without it the whole background blurs alike. Run again, it replaces the blur — or, with
     /// `rebuild` false, only its pixels, leaving its mask as it was painted. `findPerson` finds the people's mask in the
-    /// photo's pixels.
+    /// photo's pixels, once for as long as they are the same.
     @discardableResult
     func buildBackgroundBlur(amount: Double, usesDepth: Bool = true, rebuild: Bool = true,
                              findPerson: @escaping @Sendable (CGImage) throws -> CGImage? = { try PortraitLookMasks.person(in: $0) }) async -> Bool {
@@ -111,33 +111,31 @@ extension EditorSession {
             return false
         }
         commitTransform()
-        guard let photo = retouchPhotoLayer.map(pixelEditingLayer(for:)), let image = photo.asset?.image else {
+        guard let photo = retouchPhotoLayer.map(pixelEditingLayer(for:)), let image = photo.asset?.image, let source = healedPhoto(photo) else {
             brushError = String(localized: "Background Blur works from the photo’s layer. Select it and try again.")
             return false
         }
-        var deep: CGImage?
-        do {
-            if let asset = photo.asset, let wide = try DeepLayer.flattened(asset), !DeepLayer.isHDR(wide) { deep = wide }
-        } catch { brushError = error.localizedDescription; return false }
         isProjectBusy = true
         brushError = nil
         let hasDepth = usesDepth ? await DepthModel.prepare() : false
-        let wide = deep, sigma = BackgroundBlur.sigma(amount: amount, width: image.width, height: image.height)
-        let made: Result<(pixels: CGImage, mask: MaskPlane)?, Error> = await Task.detached(priority: .userInitiated) {
+        // With only its pixels to renew, the mask it has stays, and none is worked out.
+        let known = BackgroundPersonMemory.shared.person(in: source), wantsMask = rebuild || backgroundBlurLayer == nil
+        let sigma = BackgroundBlur.sigma(amount: amount, width: image.width, height: image.height)
+        let made: Result<(pixels: CGImage, mask: MaskPlane?, person: MaskPlane)?, Error> = await Task.detached(priority: .userInitiated) {
             Result {
-                guard let person = try findPerson(image) else { return nil }
+                let (image, deep) = try source.pixels()
                 // The mask at a working size: it is soft, and stretched over the photo loses nothing.
                 let factor = min(1, 2048 / CGFloat(max(image.width, image.height)))
                 let width = max(1, Int((CGFloat(image.width) * factor).rounded())), height = max(1, Int((CGFloat(image.height) * factor).rounded()))
-                let plane = try FaceMasks.plane(of: person, width: width, height: height)
-                let mask = BackgroundBlur.mask(person: plane, depth: hasDepth ? DepthModel.depth(for: image) : nil)
+                guard let plane = try known ?? findPerson(image).map({ try FaceMasks.plane(of: $0, width: width, height: height) }) else { return nil }
+                let mask = !wantsMask ? nil : BackgroundBlur.mask(person: plane, depth: hasDepth ? DepthModel.depth(for: image) : nil)
                 // Only what's wholly background weighs in the blur: the person's soft edge would tint it.
                 let background = try plane.scaled(by: 1.6).inverted().image(width: width, height: height)
-                return (try BackgroundBlur.blurred(wide ?? image, background: background, sigma: sigma, sixteenBit: wide != nil), mask)
+                return (try BackgroundBlur.blurred(deep ?? image, background: background, sigma: sigma, sixteenBit: deep != nil), mask, plane)
             }
         }.value
         isProjectBusy = false
-        let result: (pixels: CGImage, mask: MaskPlane)
+        let result: (pixels: CGImage, mask: MaskPlane?, person: MaskPlane)
         switch made {
         case .failure(let error): brushError = error.localizedDescription; return false
         case .success(nil):
@@ -145,8 +143,8 @@ extension EditorSession {
             return false
         case .success(let value?): result = value
         }
-        guard canEditLayers, let current = self.document, current.id == document.id,
-              let now = current.layers.first(where: { $0.id == photo.id }), pixelEditTargetMatches(now, original: photo) else {
+        BackgroundPersonMemory.shared.remember(result.person, in: source)
+        guard canEditLayers, let current = self.document, current.id == document.id, isStill(source, photo), result.mask != nil || backgroundBlurLayer != nil else {
             brushError = String(localized: "The photo changed while the background was being blurred. Try again.")
             return false
         }
@@ -165,22 +163,22 @@ extension EditorSession {
                     layers[index].name = names.backgroundBlur(BackgroundBlurSettings(amount: amount, usesDepth: said.usesDepth))
                 } else if existing.name == names.backgroundBlur { layers[index].name = name }
                 made = existing.id
-            } else {
+            } else if let mask = result.mask {
                 // The photo's last blur goes; one on the other side of a stamp is another photo's, and stays.
                 let old = layers.filter { !$0.isGroup && $0.name.hasPrefix(names.backgroundBlurMark) && $0.parentID == photo.parentID
                     && Self.retouch($0, isOf: photo, in: layers) }.map(\.id)
                 layers = Self.taking(Set(old), outOf: layers)
-                let maskImage = try result.mask.image(width: result.mask.width, height: result.mask.height)
+                let maskImage = try mask.image(width: mask.width, height: mask.height)
                 var layer = ImageLayer(id: UUID(), asset: asset, name: name, isVisible: true, transform: photo.transform,
                                        opacity: 1, blendMode: .normal,
                                        mask: LayerMask(asset: try LayerMask.asset(from: maskImage)))
                 layer.parentID = photo.parentID
                 // Over the photo and over what retouches it (the blur is of the photo, and only shows on the background),
                 // under the looks, which color the whole picture.
-                let index = Self.retouchInsertionIndex(in: layers, photo: photo, above: [names.frequencyMark, names.autoMark, names.makeupMark])
+                let index = Self.retouchInsertionIndex(in: layers, photo: photo, above: [names.frequencyMark, names.autoMark, names.makeupMark], on: source)
                 layers.insert(layer, at: index)
                 made = layer.id
-            }
+            } else { throw ProjectError.invalid }
             guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
             finishOpacityEdit()
             beginEdit(String(localized: "Background Blur"))
@@ -201,11 +199,26 @@ extension EditorSession {
     /// Takes the background blur away.
     func removeBackgroundBlur() {
         guard canEditLayers, let layer = backgroundBlurLayer, let document else { return }
+        BackgroundPersonMemory.shared.forget()
         let photo = retouchPhotoLayer?.id
         beginEdit(String(localized: "Remove Background Blur"))
         installRetouch(Self.taking([layer.id], outOf: document.layers), selecting: photo)
         endEdit()
     }
+}
+
+/// Where the people are in the photo last blurred, so another strength doesn't look for them again: one photo's, small (at the
+/// mask's working size), until another's takes its place or the blur is taken away.
+@MainActor final class BackgroundPersonMemory {
+    static let shared = BackgroundPersonMemory()
+    private var last: (source: RetouchSource, person: MaskPlane)?
+
+    func person(in photo: HealedPhoto) -> MaskPlane? {
+        guard let last, last.source.isSame(as: RetouchSource(photo)) else { return nil }
+        return last.person
+    }
+    func remember(_ person: MaskPlane, in photo: HealedPhoto) { last = (RetouchSource(photo), person) }
+    func forget() { last = nil }
 }
 
 /// What the last Background Blur went by, for the panel to say.

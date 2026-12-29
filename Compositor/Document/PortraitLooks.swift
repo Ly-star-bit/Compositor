@@ -155,9 +155,10 @@ extension EditorSession {
                         return false
                     }
                     let retouch = [names.frequencyMark, names.skinMark, names.lightMark, names.autoMark, names.makeupMark]
+                    let healed = HealedPhoto.healingLayers(on: photo, in: layers).map(\.id)
                     let under = layers.filter { layer in
                         // The photo's own retouches: one over a stamp above the photo is the stamp's.
-                        layer.id == photo.id || (layer.parentID == photo.parentID && Self.retouch(layer, isOf: photo, in: layers)
+                        layer.id == photo.id || healed.contains(layer.id) || (layer.parentID == photo.parentID && Self.retouch(layer, isOf: photo, in: layers)
                             && (layer.isGroup && retouch.contains { layer.name.hasPrefix($0) }
                                 // The background's blur is a layer by itself, and the looks color it too.
                                 || !layer.isGroup && layer.name.hasPrefix(names.backgroundBlurMark)))

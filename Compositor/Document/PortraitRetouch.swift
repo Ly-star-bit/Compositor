@@ -533,16 +533,29 @@ extension EditorSession {
         return true
     }
 
-    /// The layer a portrait retouch works from: the active layer when it holds pixels; with one of a retouch's own layers
+    /// The layer a portrait retouch works from: the active layer when it holds pixels, or the photo under it when that layer
+    /// is healing on it; with one of a retouch's own layers
     /// active, the photo that retouch lies on; otherwise the lowest layer that holds a picture, not the plain color put under it.
     var retouchPhotoLayer: ImageLayer? {
         let layers = document?.layers ?? []
         if let active = activeLayer {
-            if Self.isPhoto(active, in: layers) { return active }
+            if Self.isPhoto(active, in: layers) { return Self.photo(underHealing: active, in: layers) ?? active }
             if Self.isRetouch(active, in: layers), let photo = Self.photo(underRetouch: active, in: layers) { return photo }
         }
         let photos = layers.filter { Self.isPhoto($0, in: layers) }
         return photos.count > 1 ? photos.first { !Self.isPlain($0) } ?? photos.first : photos.first
+    }
+
+    /// The photo `layer` is healing on; nil where it is a picture of its own, or lies on none.
+    static func photo(underHealing layer: ImageLayer, in layers: [ImageLayer]) -> ImageLayer? {
+        guard !isStamp(layer), let at = layers.firstIndex(where: { $0.id == layer.id }) else { return nil }
+        for photo in layers[..<at].reversed() where photo.isVisible && photo.parentID == layer.parentID && isPhoto(photo, in: layers) {
+            guard PhotoCover.of(layer, on: photo).isPartlyOver else { continue }
+            // Over another layer healed on, it is the photo under both that tells.
+            if let base = Self.photo(underHealing: photo, in: layers) { return HealedPhoto.isHealing(layer, on: base) ? base : nil }
+            return HealedPhoto.isHealing(layer, on: photo) && !isPlain(photo) ? photo : nil
+        }
+        return nil
     }
 
     /// The photo `layer`, one of a retouch's own, lies on. Under its outermost marked folder and beside it there may be more
@@ -665,12 +678,8 @@ extension EditorSession {
             brushError = String(localized: "Frequency separation needs the photo’s layer at 100% opacity in Normal, with no mask turned on. Turn its mask off or merge it first.")
             return
         }
-        let image = photo?.asset?.image
         // A 16-bit photo gets 16-bit layers; an HDR one is worked on as its 8-bit copy.
-        var deep: CGImage?
-        do {
-            if let asset = photo?.asset, let wide = try DeepLayer.flattened(asset), !DeepLayer.isHDR(wide) { deep = wide }
-        } catch { brushError = error.localizedDescription; return }
+        let source = photo.flatMap(healedPhoto)
         // What's on the canvas now, small, for the inspection folders to measure the skin on.
         var composite: CGImage?
         if options.inspection {
@@ -684,12 +693,12 @@ extension EditorSession {
         }
         isProjectBusy = true
         let built: Built
-        let wanted = options, wide = deep, small = composite
+        let wanted = options, small = composite
         do {
             built = try await Task.detached(priority: .userInitiated) {
-                let options = wanted, deep = wide, composite = small
+                let options = wanted, composite = small
                 var built = Built()
-                if let image {
+                if let (image, deep) = try source?.pixels() {
                     let faces = PortraitPixels.facePlaces(in: image)
                     // The largest by its area comes first, as the one the brush is sized by.
                     built.faceWidth = faces.first?.width
@@ -724,15 +733,15 @@ extension EditorSession {
         isProjectBusy = false
         // The project may have moved on while the pixels were worked out.
         guard canEditLayers, let current = self.document, current.id == document.id else { return }
-        if let photo, current.layers.first(where: { $0.id == photo.id }).map({ pixelEditTargetMatches($0, original: photo) }) != true {
+        if let photo, source.map({ isStill($0, photo) }) != true {
             brushError = String(localized: "The photo changed while its retouch was being made. Try again.")
             return
         }
-        do { try insertPortraitRetouch(options, built: built, photo: photo) }
+        do { try insertPortraitRetouch(options, built: built, photo: photo, above: source?.top) }
         catch { brushError = error.localizedDescription }
     }
 
-    private func insertPortraitRetouch(_ options: PortraitRetouchOptions, built: Built, photo: ImageLayer?) throws {
+    private func insertPortraitRetouch(_ options: PortraitRetouchOptions, built: Built, photo: ImageLayer?, above top: UUID?) throws {
         guard let document else { return }
         let names = PortraitRetouchNames.self
         var layers = document.layers
@@ -798,7 +807,7 @@ extension EditorSession {
         }
 
         let parent = photo?.parentID ?? activeLayer.flatMap { $0.isGroup ? $0.id : $0.parentID }
-        var anchor: UUID? = photo?.id ?? activeLayerID
+        var anchor: UUID? = top ?? activeLayerID
         var paintOn: (id: UUID, mask: Bool)?
         if let photo, let low = built.low, let high = built.high {
             let made = folder(names.frequencyFolder, parent: parent)
@@ -896,25 +905,22 @@ extension EditorSession {
         guard canBuildPortraitRetouch else { return false }
         commitTransform()
         guard let document, let layer = skinSmoothingLayer else { return false }
-        guard let photo = smoothedPhoto(of: layer).map(pixelEditingLayer(for:)), let image = photo.asset?.image else {
+        guard let photo = smoothedPhoto(of: layer).map(pixelEditingLayer(for:)), let source = healedPhoto(photo) else {
             brushError = String(localized: "Frequency separation and skin smoothing work from a layer with pixels. Select the photo’s layer and try again.")
             return false
         }
-        var deep: CGImage?
-        do {
-            if let asset = photo.asset, let wide = try DeepLayer.flattened(asset), !DeepLayer.isHDR(wide) { deep = wide }
-        } catch { brushError = error.localizedDescription; return false }
-        let wide = deep
         isProjectBusy = true
         brushError = nil
         let made: Result<CGImage, Error> = await Task.detached(priority: .userInitiated) {
-            Result { try PortraitPixels.evened(image, deep: wide, faces: settings.radius == nil ? PortraitPixels.facePlaces(in: image) : [], settings: settings) }
+            Result {
+                let (image, deep) = try source.pixels()
+                return try PortraitPixels.evened(image, deep: deep, faces: settings.radius == nil ? PortraitPixels.facePlaces(in: image) : [], settings: settings)
+            }
         }.value
         isProjectBusy = false
         // The project may have moved on while the pixels were worked out.
         guard canEditLayers, let current = self.document, current.id == document.id,
-              let now = current.layers.first(where: { $0.id == photo.id }), pixelEditTargetMatches(now, original: photo),
-              let index = current.layers.firstIndex(where: { $0.id == layer.id }), current.layers[index].asset?.image === layer.asset?.image else {
+              isStill(source, photo), let index = current.layers.firstIndex(where: { $0.id == layer.id }), current.layers[index].asset?.image === layer.asset?.image else {
             brushError = String(localized: "The photo changed while its retouch was being made. Try again.")
             return false
         }

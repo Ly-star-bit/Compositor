@@ -25,7 +25,7 @@ nonisolated enum SubjectRemoval {
         }
     }
 
-    /// Vision's subject mask for `image`, white over the subject, as it comes: Rim Light lights the subject it finds.
+    /// Vision's subject mask for `image`, white over the subject and out to the frame that cuts it off, otherwise as it comes: Rim Light lights the subject it finds.
     static func subjectMask(_ image: CGImage) throws -> CGImage { try vision(image) }
 
     /// Vision's raw subject mask, white over the subject: the model has no settings of its own, so everything the
@@ -37,7 +37,8 @@ nonisolated enum SubjectRemoval {
             try handler.perform([request])
             guard let result = request.results?.first, !result.allInstances.isEmpty else { throw Failure.noSubject }
             let buffer = try result.generateScaledMaskForImage(forInstances: result.allInstances, from: handler)
-            return try PixelAdjust.render(CIImage(cvPixelBuffer: buffer), width: image.width, height: image.height, isMask: true)
+            let mask = try PixelAdjust.render(CIImage(cvPixelBuffer: buffer), width: image.width, height: image.height, isMask: true)
+            return try CameraRawMaskCutout.bordered(mask)
         }
     }
 

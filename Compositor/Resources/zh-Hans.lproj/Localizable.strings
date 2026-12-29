@@ -1684,6 +1684,7 @@
 "Texture" = "纹理";
 "That profile isn’t a CMYK output profile." = "该配置文件不是 CMYK 输出配置文件。";
 "That selection is too detailed to outline. Try a different Tolerance, or turn on Contiguous." = "该选区过于复杂，无法生成轮廓。请尝试其他容差，或开启“连续”。";
+"That spot is neither purple nor green. Click the fringe itself." = "那里既不是紫色也不是绿色。请点按色边本身。";
 "That spot is clear, blown out or nearly black, so there’s no color to go by. Click another one." = "那里是透明、过曝或接近全黑的，没有颜色可以参考。请点按别处。";
 "That shape is too large. A shape can cover up to %lld megapixels." = "该形状过大。形状最多可覆盖 %lld 百万像素。";
 "That text box exceeds the %@-pixel or %lld-megapixel limit." = "该文本框超出了 %@ 像素或 %lld 百万像素的上限。";
@@ -2230,6 +2231,7 @@
 "The depth model wasn’t available, so the whole background is blurred alike." = "深度模型暂时不可用，所以整个背景虚化程度相同。";
 "The photo changed while the background was being blurred. Try again." = "虚化背景的过程中照片发生了变化。请再试一次。";
 "The layers changed in the meantime. Try again." = "处理过程中图层发生了变化。请再试一次。";
+"The photo has changed since. Click Update for the retouch to follow it." = "照片改过了，点“更新”让修图跟上。";
 "Update Auto Portrait" = "更新一键人像";
 "Update Makeup" = "更新妆容";
 "Both" = "双眼";

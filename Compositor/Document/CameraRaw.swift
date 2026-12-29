@@ -401,14 +401,14 @@ extension FilterEdit {
 }
 
 extension EditorSession {
-    /// The white-balance eyedropper: what's round the clicked pixel of the original layer becomes neutral. Blown out, or as good
+    /// The white-balance eyedropper: what's round the clicked pixel, in the original layer, becomes neutral. Blown out, or as good
     /// as black, there's no color to go by: nothing changes, and the panel says why.
     func sampleCameraRawWhiteBalance(at point: CGPoint) {
         guard let edit = filterEdit, edit.kind == .cameraRaw, edit.samplesWhiteBalance, !edit.committing,
               let document, CGRect(origin: .zero, size: document.size).contains(point) else { return }
-        let pixel = point.applying(edit.mapping.inverted())
         do {
-            guard let rgb = try CameraRawSettings.patch(of: edit.original.image, round: pixel),
+            guard let pixel = cameraRawOrigin(of: point)?.applying(edit.mapping.inverted()),
+                  let rgb = try CameraRawSettings.patch(of: edit.original.image, round: pixel),
                   let solved = CameraRawSettings.neutralize(straightRed: rgb.red, green: rgb.green, blue: rgb.blue) else {
                 edit.whiteBalanceMissed = true
                 return
@@ -440,39 +440,34 @@ extension EditorSession {
         updateFilter(settings, preview: edit.preview)
     }
 
-    /// Defringe eyedropper: centers the purple or green hue range on the clicked fringe color.
+    /// Defringe eyedropper: centers the purple or green hue range on the clicked fringe color. A gray, or another color, as
+    /// skin has, is none: nothing changes, and the panel says why.
     func sampleCameraRawDefringe(at point: CGPoint) {
         guard let edit = filterEdit, edit.kind == .cameraRaw, edit.samplesDefringe, !edit.committing,
               let document, CGRect(origin: .zero, size: document.size).contains(point) else { return }
-        let pixel = point.applying(edit.mapping.inverted())
-        let rect = CGRect(x: floor(pixel.x), y: floor(pixel.y), width: 1, height: 1)
-        guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(edit.original.image.width),
-              pixel.y < CGFloat(edit.original.image.height), let sample = edit.original.image.cropping(to: rect) else { return }
-        do {
-            let context = try BrushRaster.context(width: 1, height: 1, mask: false)
-            BrushRaster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1), mask: false, context: context)
-            guard let data = context.data else { return }
-            let bytes = data.assumingMemoryBound(to: UInt8.self)
-            guard bytes[3] > 0 else { return }
-            let r = min(1, Double(bytes[0]) / Double(bytes[3]))
-            let g = min(1, Double(bytes[1]) / Double(bytes[3]))
-            let b = min(1, Double(bytes[2]) / Double(bytes[3]))
-            let hue = Self.hueDegrees(red: r, green: g, blue: b)
-            var settings = edit.settings
-            let purpleCenter = 290.0, greenCenter = 90.0
-            let span = 25.0
-            if abs(hue - purpleCenter) < abs(hue - greenCenter) {
-                settings.cameraRaw.optics.purpleHueLow = hue - span
-                settings.cameraRaw.optics.purpleHueHigh = hue + span
-                if settings.cameraRaw.optics.purpleAmount == 0 { settings.cameraRaw.optics.purpleAmount = 50 }
-            } else {
-                settings.cameraRaw.optics.greenHueLow = hue - span
-                settings.cameraRaw.optics.greenHueHigh = hue + span
-                if settings.cameraRaw.optics.greenAmount == 0 { settings.cameraRaw.optics.greenAmount = 50 }
-            }
-            settings.cameraRaw.optics = settings.cameraRaw.optics.normalized
-            updateFilter(settings, preview: edit.preview)
-        } catch { brushError = error.localizedDescription }
+        guard let pixel = cameraRawOrigin(of: point)?.applying(edit.mapping.inverted()),
+              let (red, green, blue) = Self.straightColor(of: edit.original.image, at: pixel),
+              max(red, green, blue) - min(red, green, blue) >= 0.06 else { edit.defringeMissed = true; return }
+        let hue = Self.hueDegrees(red: red, green: green, blue: blue), span = 25.0
+        var settings = edit.settings
+        switch hue {
+        // From blue to magenta, short of the pinks lips have.
+        case 225...335:
+            settings.cameraRaw.optics.purpleHueLow = hue - span
+            settings.cameraRaw.optics.purpleHueHigh = hue + span
+            if settings.cameraRaw.optics.purpleAmount == 0 { settings.cameraRaw.optics.purpleAmount = 50 }
+        // From yellow to cyan.
+        case 60...180:
+            settings.cameraRaw.optics.greenHueLow = hue - span
+            settings.cameraRaw.optics.greenHueHigh = hue + span
+            if settings.cameraRaw.optics.greenAmount == 0 { settings.cameraRaw.optics.greenAmount = 50 }
+        default:
+            edit.defringeMissed = true
+            return
+        }
+        edit.defringeMissed = false
+        settings.cameraRaw.optics = settings.cameraRaw.optics.normalized
+        updateFilter(settings, preview: edit.preview)
     }
 
     private static func hueDegrees(red: Double, green: Double, blue: Double) -> Double {
@@ -531,7 +526,8 @@ extension EditorSession {
         guard let edit = filterEdit, edit.kind == .cameraRaw, let sample = cameraRawSample(at: point) else { return }
         let onPoints = edit.targetsCameraRawCurve && edit.cameraRawCurvePage == .point, channel = edit.cameraRawPointChannel
         let tone = onPoints ? cameraRawCurveInput(at: point, channel: channel) : nil
-        let drag = CameraRawDrag(startY: point.y, settings: edit.settings.cameraRaw, tone: tone ?? sample.tone, hue: sample.hue)
+        let drag = CameraRawDrag(startY: point.y, settings: edit.settings.cameraRaw, tone: tone ?? sample.tone,
+                                hue: edit.targetsCameraRawMixer ? cameraRawMixerHue(at: point) ?? sample.hue : sample.hue)
         edit.cameraRawDrag = drag
         // The point it moves shows in the curve's graph from the press on, added there if there wasn't one near.
         guard onPoints, let held = drag.settings.curve.holding(channel, near: drag.tone) else { return }
@@ -570,6 +566,15 @@ extension EditorSession {
         let scale = edit.previewScale * max(part.width, part.height) / CGFloat(max(edit.previewSource.width, edit.previewSource.height))
         guard let graded = try? before.apply(crop, scale: scale, brightness: brightness) else { return nil }
         return tone(graded, CGPoint(x: pixel.x - part.minX, y: pixel.y - part.minY))
+    }
+
+    /// The hue the Color Mixer is given at `point`, in degrees: it weighs its families by that, whatever Color Mixer, Color
+    /// Grading and all that comes after make of it.
+    private func cameraRawMixerHue(at point: CGPoint) -> Double? {
+        guard var before = filterEdit?.renderSettings().cameraRaw.ahead(ofPoint: 0) else { return nil }
+        before.mixer = CameraRawMixerSettings()
+        before.skinTone = nil
+        return cameraRawInput(at: point, of: before).map { Self.hueDegrees(red: $0.red, green: $0.green, blue: $0.blue) }
     }
 
     /// The color of the pixel at `pixel` without its coverage, 0…1; nil past the image or where there's nothing.
@@ -662,7 +667,14 @@ extension EditorSession {
         var before = edit.renderSettings().cameraRaw
         // The Color Mixer as set, also with its eye closed: the point color shows only once that is open.
         before.mixer = edit.settings.cameraRaw.mixer
-        before = before.ahead(ofPoint: index)
+        return cameraRawInput(at: point, of: before.ahead(ofPoint: index))
+    }
+
+    /// The color `before` makes of the picture at `point`, taken together over what lies under the pointer's tip; `before` is
+    /// the settings with only what comes before the stage asked about, and what moves pixels (`ahead(ofPoint:)`).
+    private func cameraRawInput(at point: CGPoint, of before: CameraRawSettings) -> (red: Double, green: Double, blue: Double)? {
+        guard let edit = filterEdit else { return nil }
+        var before = before
         var pixel = point.applying(edit.previewMapping.inverted())
         let source = edit.hdrPreviewSource ?? edit.previewSource, whole = CGRect(x: 0, y: 0, width: source.width, height: source.height)
         guard whole.contains(pixel) else { return nil }
@@ -736,8 +748,9 @@ extension EditorSession {
     }
 
     func beginCameraRawGeometryGuide(at point: CGPoint) {
-        guard let edit = filterEdit, edit.kind == .cameraRaw, edit.drawingCameraRawGeometryGuide,
-              let normalized = cameraRawNormalizedPoint(at: point) else { return }
+        guard let edit = filterEdit, edit.kind == .cameraRaw, edit.drawingCameraRawGeometryGuide else { return }
+        edit.cameraRawGuideMoves = cameraRawMoves(at: point)
+        guard let normalized = cameraRawNormalizedPoint(at: point) else { return }
         edit.cameraRawGuideDraft = (start: normalized, end: normalized)
     }
 
@@ -755,13 +768,20 @@ extension EditorSession {
                                                                          endX: draft.end.x, endY: draft.end.y))
         settings.cameraRaw.geometry.upright = .guided
         edit.cameraRawGuideDraft = nil
+        edit.cameraRawGuideMoves = nil
         updateFilter(settings, preview: edit.preview)
     }
 
+    /// Where `point` lies in the picture Geometry is given, 0…1 across it and down it: a line drawn on a picture already
+    /// straightened is that of the one before.
     private func cameraRawNormalizedPoint(at point: CGPoint) -> CGPoint? {
         guard let edit = filterEdit else { return nil }
         let image = edit.previewSource
-        let pixel = point.applying(edit.previewMapping.inverted())
+        var pixel = point.applying(edit.previewMapping.inverted())
+        if let moves = edit.cameraRawGuideMoves {
+            guard let from = moves.beforeGeometry(pixel) else { return nil }
+            pixel = from
+        }
         guard pixel.x >= 0, pixel.y >= 0, pixel.x < CGFloat(image.width), pixel.y < CGFloat(image.height) else { return nil }
         return CGPoint(x: pixel.x / CGFloat(image.width), y: pixel.y / CGFloat(image.height))
     }

@@ -354,6 +354,12 @@ extension EditorSession {
     /// others since (an undo, another project), not while one is being moved.
     private var smoothingRead: SkinSmoothingSettings?
     private var isSmoothing = false
+    /// The same for the blur, and which project it was read from.
+    private var blurRead: BackgroundBlurSettings?
+    private weak var blurReadFrom: EditorSession?
+    /// The projects whose blur is being worked out, and what each is to be worked out again with after that.
+    private var blurring: Set<ObjectIdentifier> = []
+    private var blurNext: [ObjectIdentifier: (settings: BackgroundBlurSettings, rebuild: Bool)] = [:]
 
     init() {}
     init(reading session: EditorSession) { read(session) }
@@ -362,12 +368,35 @@ extension EditorSession {
     func read(_ session: EditorSession) {
         if let settings = session.autoPortraitSettings, settings != auto { auto = settings }
         if let settings = session.makeupSettings, settings != makeup { makeup = settings }
-        if let settings = session.backgroundBlurSettings, settings != blur { blur = settings }
+        readBlur(session)
         guard !isSmoothing else { return }
         // With none there the sliders are the next one's, so whichever is there after that is read afresh.
         let settings = session.skinSmoothingSettings
         if let settings, settings != smoothingRead { smoothing = settings }
         smoothingRead = settings
+    }
+
+    private func readBlur(_ session: EditorSession) {
+        guard !blurring.contains(ObjectIdentifier(session)) else { return }
+        let settings = session.backgroundBlurSettings
+        if let settings, settings != blur, settings != blurRead || blurReadFrom !== session { blur = settings }
+        blurRead = settings
+        blurReadFrom = session
+    }
+
+    /// The background blurred as the panel is set, or, unless `rebuild`, the blur there is at another strength behind its own
+    /// mask, once the slider is let go. Moved again meanwhile, it goes once more, for where the slider was last left.
+    func redoBlur(in session: EditorSession, rebuild: Bool = false,
+                  findPerson: @escaping @Sendable (CGImage) throws -> CGImage? = { try PortraitLookMasks.person(in: $0) }) async {
+        let key = ObjectIdentifier(session)
+        guard rebuild || session.hasBackgroundBlur || blurring.contains(key) else { return }
+        blurNext[key] = (blur, rebuild || blurNext[key]?.rebuild == true)
+        guard blurring.insert(key).inserted else { return }
+        while let next = blurNext.removeValue(forKey: key) {
+            guard await session.buildBackgroundBlur(amount: next.settings.amount, usesDepth: next.settings.usesDepth, rebuild: next.rebuild, findPerson: findPerson) else { continue }
+            if blurReadFrom === session { blurRead = session.backgroundBlurSettings }
+        }
+        blurring.remove(key)
     }
 
     /// The smoothing in the project worked out again, once a slider is let go, where it is still as it was made; `anyway`,

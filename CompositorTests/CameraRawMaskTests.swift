@@ -211,11 +211,39 @@ struct CameraRawMaskTests {
     /// Vision's subject fades over the picture's last pixels, which would leave a line where the frame cuts someone off.
     @Test func aCutoutReachesTheBorder() throws {
         let context = try BrushRaster.context(width: 400, height: 400, mask: true)
+        context.setFillColor(gray: 0.6, alpha: 1)
+        context.fill(CGRect(x: 100, y: 100, width: 300, height: 300))
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 100, y: 100, width: 299, height: 299))
         let mask = try grays(CameraRawMaskCutout.bordered(try #require(context.makeImage())))
         #expect(mask[399 * 400 + 200] == 255 && mask[200 * 400 + 399] == 255 && mask[399 * 400 + 399] == 255)
         #expect(mask[200 * 400] == 0 && mask[200] == 0 && mask[98 * 400 + 200] == 0)
+    }
+
+    /// Vision leaves next to nothing on the border of a subject that ends before it: that one isn't carried on to it, and one
+    /// that's cut off is, however large the picture.
+    @Test(arguments: [100, 400, 1500]) func aSubjectNearTheBorderStaysAsItIs(side: Int) throws {
+        /// White from `gap` pixels above the lower border, which it fades to over `fade` pixels, down to `edge` there.
+        func mask(gap: Int, fade: Int, edge: Double) -> [UInt8] {
+            (0..<side * side).map { index in
+                let up = side - gap - 1 - index / side, across = index % side
+                guard up >= 0, across >= side / 4, across < side / 4 + side / 2 else { return 0 }
+                return UInt8(255 * (up >= fade ? 1 : edge + (1 - edge) * Double(up) / Double(fade)))
+            }
+        }
+        func bordered(_ mask: [UInt8]) throws -> [UInt8] {
+            let context = try BrushRaster.context(width: side, height: side, mask: true), bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            for index in mask.indices { bytes[index / side * context.bytesPerRow + index % side] = mask[index] }
+            return try grays(CameraRawMaskCutout.bordered(try #require(context.makeImage())))
+        }
+        let fade = side / 300 + 1
+        for gap in 1...(side / 200 + 1) {
+            let near = mask(gap: gap, fade: fade, edge: 0.05)
+            #expect(try bordered(near) == near, "\(gap) from the border")
+        }
+        let cut = try bordered(mask(gap: 0, fade: fade, edge: 0.45))
+        #expect((side - 10..<side).allSatisfy { cut[$0 * side + side / 2] == 255 })
+        #expect(cut[(side - 1) * side + side / 4 - 1] == 0 && cut[side / 2] == 255, "no wider, and as it was at the other end")
     }
 
     /// Dark hair before a dark backdrop has the backdrop's colors, so an edge found by color can drop a whole head of it.

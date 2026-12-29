@@ -107,7 +107,10 @@ struct CameraRawOpticsControls: View {
                 .help("Click a purple or green fringe to set its hue range.")
             }
             if session.filterEdit?.samplesDefringe == true {
-                Text("Click the fringe on the layer. Click the eyedropper again to stop.").rawNote()
+                Text(session.filterEdit?.defringeMissed == true
+                     ? "That spot is neither purple nor green. Click the fringe itself."
+                     : "Click the fringe on the layer. Click the eyedropper again to stop.")
+                    .rawNote()
             }
             opticsSlider("Purple Amount", \.purpleAmount, range: CameraRawOpticsSettings.unitRange, reset: 0,
                          help: "Weakens purple fringes inside the purple hue range.")

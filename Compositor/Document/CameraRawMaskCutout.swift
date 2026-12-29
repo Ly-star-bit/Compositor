@@ -6,7 +6,7 @@ import Vision
 nonisolated enum CameraRawMaskCutout {
     /// The subject of `image` as Remove Background finds it; throws when nothing stands out.
     static func subject(in image: CGImage) throws -> CGImage {
-        do { return try bordered(SubjectRemoval.subjectMask(image)) }
+        do { return try SubjectRemoval.subjectMask(image) }
         catch SubjectRemoval.Failure.noSubject { throw CameraRawMaskPicture.Failure.noSubject }
     }
 
@@ -60,25 +60,32 @@ nonisolated enum CameraRawMaskCutout {
     }
 
     /// `mask` carried out to the picture's border: Vision's subject fades over the last pixels there, which would leave a
-    /// line round a layer that covers someone cut off by the frame.
+    /// line round a layer that covers someone cut off by the frame. It's found on a grid of 512 by 512 whatever the picture's
+    /// size, and fades over a cell or two, half of it left on the border itself. One that ends before the border has next to
+    /// nothing there, and is left as it is.
     static func bordered(_ mask: CGImage) throws -> CGImage {
         let context = try grays(mask), width = mask.width, height = mask.height, stride = context.bytesPerRow
         guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { throw ExportError.render }
         let reach = max(width, height) / 200 + 1
         guard width > reach * 2, height > reach * 2 else { return mask }
-        for y in 0..<reach {
-            for x in 0..<width {
-                pixels[y * stride + x] = max(pixels[y * stride + x], pixels[reach * stride + x])
-                let low = height - 1 - y
-                pixels[low * stride + x] = max(pixels[low * stride + x], pixels[(height - 1 - reach) * stride + x])
+        /// The pixels from `border` in to `reach`, `step` apart.
+        func carry(from border: Int, step: Int) {
+            let inside = Int(pixels[border + reach * step])
+            guard inside > 0 else { return }
+            let share = min(1, (Double(pixels[border]) / Double(inside) - 0.15) / 0.2)
+            guard share > 0 else { return }
+            for index in 0..<reach {
+                let at = border + index * step, value = Int(pixels[at])
+                if value < inside { pixels[at] = UInt8(value + Int((Double(inside - value) * share).rounded())) }
             }
         }
+        for x in 0..<width {
+            carry(from: x, step: stride)
+            carry(from: (height - 1) * stride + x, step: -stride)
+        }
         for y in 0..<height {
-            let row = pixels + y * stride
-            for x in 0..<reach {
-                row[x] = max(row[x], row[reach])
-                row[width - 1 - x] = max(row[width - 1 - x], row[width - 1 - reach])
-            }
+            carry(from: y * stride, step: 1)
+            carry(from: y * stride + width - 1, step: -1)
         }
         return try picture(context)
     }

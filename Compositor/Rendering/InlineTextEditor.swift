@@ -39,6 +39,14 @@ final class CanvasTextView: NSTextView {
         super.mouseDown(with: event)
     }
     override func keyDown(with event: NSEvent) {
+        // While an input method is composing, every key is its own: Escape gives up its letters, not the whole text, and
+        // Option with the arrows moves among them. The canvas doesn't hear of any of them.
+        if hasMarkedText() {
+            holdsSelection = false
+            super.keyDown(with: event)
+            NSCursor.setHiddenUntilMouseMoves(false)
+            return
+        }
         guard let event = ShortcutSettings.shared.textEvent(event) else { return }
         if event.keyCode == 53 { editor?.canvas?.session.cancelText(); return }
         // Option with the arrows sets spacing, as in Photoshop: left and right the tracking, up and down the
@@ -267,13 +275,22 @@ final class InlineTextEditor: NSView, NSTextViewDelegate, NSTextStorageDelegate 
         return result.isValid ? result : style
     }
 
-    /// An input method's letters changed, which `textDidChange` doesn't hear of.
+    /// An input method's letters changed, which `textDidChange` doesn't hear of. Nor does it when they are given up, though
+    /// what was selected when they began has gone with them: the draft lets go of it too, and the text's own Undo brings
+    /// it back to both.
     func composingChanged() {
-        guard !synchronizing, let canvas, canvas.session.textDraft?.id == draftID else { return }
+        guard !synchronizing, let canvas, let draft = canvas.session.textDraft, draft.id == draftID else { return }
+        if !textView.hasMarkedText() {
+            if textView.string != draft.style.content { takeText() }
+            pendingStyle = nil
+        }
         canvas.synchronizeDisplay()
     }
 
-    func textDidChange(_ notification: Notification) {
+    func textDidChange(_ notification: Notification) { takeText() }
+
+    /// Makes the draft what the text view holds.
+    private func takeText() {
         guard !synchronizing, let session = canvas?.session, var draft = session.textDraft else { return }
         if let pendingStyle, pendingStyle.content == textView.string {
             draft.style.colorRuns = pendingStyle.colorRuns

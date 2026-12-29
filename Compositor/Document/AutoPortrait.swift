@@ -310,20 +310,19 @@ extension EditorSession {
             return false
         }
         commitTransform()
-        guard let photo = retouchPhotoLayer.map(pixelEditingLayer(for:)), let image = photo.asset?.image else {
+        guard let photo = retouchPhotoLayer.map(pixelEditingLayer(for:)), let image = photo.asset?.image, let source = healedPhoto(photo) else {
             brushError = String(localized: "Auto Portrait works from the photo’s layer. Select it and try again.")
             return false
         }
         let names = PortraitRetouchNames.self
-        var deep: CGImage?
-        do {
-            if let asset = photo.asset, let wide = try DeepLayer.flattened(asset), !DeepLayer.isHDR(wide) { deep = wide }
-        } catch { brushError = error.localizedDescription; return false }
-        let wanted = options, wide = deep
+        let wanted = options
         isProjectBusy = true
         brushError = nil
         let built: Result<AutoPortraitBuild?, Error> = await Task.detached(priority: .userInitiated) {
-            Result { try AutoPortraitBuild.make(image: image, deep: wide, options: wanted) }
+            Result {
+                let (image, deep) = try source.pixels()
+                return try AutoPortraitBuild.make(image: image, deep: deep, options: wanted)
+            }
         }.value
         isProjectBusy = false
         let made: AutoPortraitBuild
@@ -335,8 +334,7 @@ extension EditorSession {
         case .success(let value?): made = value
         }
         // The project may have moved on while the faces were found.
-        guard canEditLayers, let current = self.document, current.id == document.id,
-              let now = current.layers.first(where: { $0.id == photo.id }), pixelEditTargetMatches(now, original: photo) else {
+        guard canEditLayers, let current = self.document, current.id == document.id, isStill(source, photo) else {
             brushError = String(localized: "The photo changed while the faces were being found. Try again.")
             return false
         }
@@ -385,6 +383,7 @@ extension EditorSession {
                 RetouchSettingsMemory.shared.remember(options, for: existing.id, shares: shares)
                 if let held = AutoPortraitReport.shared.heldSmoothing { RetouchSettingsMemory.shared.held(held, for: existing.id) }
                 RetouchMaskMemory.shared.remember(layers.filter { layer in parts.contains { $0.mask?.asset.image === layer.mask?.asset.image } })
+                RetouchSourceMemory.shared.remember(existing.id, in: self.document?.layers ?? layers, madeFrom: source)
                 return true
             }
             // What an earlier run made for the photo goes; the new parts take its place. One on the other side of a stamp
@@ -399,7 +398,7 @@ extension EditorSession {
                 var layer = layer; layer.parentID = folder.id; return layer
             }
             // Above the photo, and above the whole of a Frequency Separation folder stacked on it (its children too).
-            let index = Self.retouchInsertionIndex(in: layers, photo: photo, above: [names.frequencyMark])
+            let index = Self.retouchInsertionIndex(in: layers, photo: photo, above: [names.frequencyMark], on: source)
             layers.insert(contentsOf: [folder] + children, at: index)
             guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
             finishOpacityEdit()
@@ -408,15 +407,17 @@ extension EditorSession {
             collapsedGroupIDs.remove(folder.id)
             endEdit()
             RetouchMaskMemory.shared.remember(children)
+            RetouchSourceMemory.shared.remember(folder.id, in: self.document?.layers ?? layers, madeFrom: source)
             RetouchSettingsMemory.shared.remember(options, for: folder.id, shares: shares)
             RetouchSettingsMemory.shared.held(AutoPortraitReport.shared.heldSmoothing, for: folder.id)
             return true
         } catch { brushError = error.localizedDescription; return false }
     }
 
-    /// Where a retouch folder goes in `layers`: just above `photo`, and above the whole of each folder marked by one of
+    /// Where a retouch folder goes in `layers`: just above `photo` and what was healed over it (`source`'s, when that is known
+    /// already: the folder goes over what is in its pixels, and under what isn't), and above the whole of each folder marked by one of
     /// `marks` that sits beside it (the folder and everything inside it, as `insertPortraitRetouch` places its parts).
-    static func retouchInsertionIndex(in layers: [ImageLayer], photo: ImageLayer, above marks: [String]) -> Int {
+    static func retouchInsertionIndex(in layers: [ImageLayer], photo: ImageLayer, above marks: [String], on source: HealedPhoto? = nil) -> Int {
         func isInside(_ layer: ImageLayer, _ folder: UUID) -> Bool {
             var parent = layer.parentID, depth = 0
             while let id = parent, depth < 64 {
@@ -427,7 +428,7 @@ extension EditorSession {
             return false
         }
         func end(of id: UUID) -> Int { layers.lastIndex { $0.id == id || isInside($0, id) }.map { $0 + 1 } ?? layers.count }
-        var index = end(of: photo.id)
+        var index = end(of: source?.top ?? HealedPhoto.healingLayers(on: photo, in: layers).last?.id ?? photo.id)
         for mark in marks {
             // A retouch is a folder, but for the background's blur, a layer by itself. The photo's own: one over a stamp
             // above the photo is the stamp's.

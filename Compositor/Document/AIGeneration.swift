@@ -19,6 +19,12 @@ nonisolated struct AIJob: @unchecked Sendable {
     /// The layer the result goes above; nil for the top of the document.
     let anchor: UUID?
     let name: String
+    /// What it was asked for with, to tell the same thing asked for again.
+    var selection: DocumentSelection?
+    var expansion: AIEdges?
+    /// Asked for again: the result was made without the last one, and goes in its place.
+    var isRetry = false
+    let id = UUID()
 }
 
 /// What the AI panel sends off, what came back, and the layer a chosen result went into. One for the app: the panel
@@ -27,6 +33,8 @@ nonisolated struct AIJob: @unchecked Sendable {
     static let shared = AIGeneration()
 
     private(set) var isRunning = false
+    /// Until the results asked for are here.
+    @ObservationIgnored private var isWaiting = false
     private(set) var status = ""
     private(set) var error: String?
     /// The results, each the size of the area they fill, and small copies for the panel.
@@ -36,7 +44,26 @@ nonisolated struct AIJob: @unchecked Sendable {
     private(set) var chosen: Int?
     @ObservationIgnored private var job: AIJob?
     @ObservationIgnored private var layerID: UUID?
-    @ObservationIgnored private var running: Task<Void, Never>?
+    /// That layer as each of these results left it, and as the last run's did where these go in its place: anything else
+    /// is the person's own work on it.
+    @ObservationIgnored private var placed: [ImageLayer] = []
+    @ObservationIgnored private var replaced: ImageLayer?
+    @ObservationIgnored private(set) var running: Task<Void, Never>?
+
+    typealias Service = @Sendable (AIImageRequest, AIProviderConfig, @escaping @Sendable (String) -> Void) async throws -> [CGImage]
+    @ObservationIgnored private let service: Service
+    @ObservationIgnored private let providers: AIProviderStore
+
+    init() {
+        providers = .shared
+        service = { try await AIImageService.generate($0, with: $1, progress: $2) }
+    }
+
+    /// For tests, which answer for the service themselves.
+    init(providers: AIProviderStore, service: @escaping Service) {
+        self.providers = providers
+        self.service = service
+    }
 
     /// The longest side sent to a provider: as much detail as any of them works with, and a quick upload.
     nonisolated static let workingSide: CGFloat = 1536
@@ -63,7 +90,7 @@ nonisolated struct AIJob: @unchecked Sendable {
     /// Why `task` can't run on `session` now, or nil when it can.
     func refusal(_ task: AIImageTask, session: EditorSession, prompt: String) -> String? {
         guard session.document != nil else { return String(localized: "Open or create a project first.") }
-        guard AIProviderStore.shared.selected != nil else { return String(localized: "Add an AI service in Settings › AI first.") }
+        guard providers.selected != nil else { return String(localized: "Add an AI service in Settings › AI first.") }
         switch task {
         case .remove:
             if session.selection == nil || session.selection?.isEmpty == true {
@@ -81,29 +108,40 @@ nonisolated struct AIJob: @unchecked Sendable {
         return nil
     }
 
-    /// Sends `task` to the chosen provider and collects `count` results for the panel to show.
+    /// Whether `task` is the last run's asked for again: its result is still the active layer and as it was put in, and the
+    /// selection, or Expand's sides, are the same. Anything else is a next step, made from what shows.
+    private func isRetry(_ task: AIImageTask, expansion: AIEdges, session: EditorSession) -> Bool {
+        guard let job, job.task == task, let document = session.document, document.id == job.documentID,
+              let layer = session.activeLayer, layer.id == layerID, layer == replaced || placed.contains(layer) else { return false }
+        guard task == .expand else {
+            return (session.selection.flatMap { $0.isEmpty ? nil : $0 }) == job.selection
+        }
+        // The canvas is as that run grew it, so the picture it grew is still to be found in it.
+        guard job.expansion == expansion.grown, let canvas = job.canvas, let offset = canvas.contentOffset else { return false }
+        return document.size == CGSize(width: canvas.width, height: canvas.height)
+            && document.place.move(since: job.place)?.rectangular == CGAffineTransform(translationX: offset.x, y: offset.y)
+    }
+
+    /// Sends `task` to the chosen provider and collects `count` results for the panel to show. The last run's stay, and can
+    /// still be put in, until these are here.
     func start(_ task: AIImageTask, prompt: String, count: Int, expansion: AIEdges, session: EditorSession) {
         guard !isRunning else { return }
         if let reason = refusal(task, session: session, prompt: prompt) { error = reason; return }
-        guard let config = AIProviderStore.shared.selected, let document = session.document else { return }
+        guard let config = providers.selected, let document = session.document else { return }
         error = nil
-        candidates = []
-        thumbnails = []
-        chosen = nil
-        job = nil
-        layerID = nil
         isRunning = true
+        isWaiting = true
         status = String(localized: "Preparing…")
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         running = Task {
-            defer { isRunning = false; running = nil }
+            defer { isRunning = false; isWaiting = false; running = nil }
             do {
                 let prepared = try prepare(task, prompt: prompt, expansion: expansion, session: session, document: document)
                 let request = try await Task.detached(priority: .userInitiated) {
                     try AIGeneration.request(task, prompt: prompt, count: count, prepared: prepared)
                 }.value
-                let images = try await AIImageService.generate(request.request, with: config) { line in
-                    Task { @MainActor in AIGeneration.shared.status = line }
+                let images = try await service(request.request, config) { [weak self] line in
+                    Task { @MainActor [weak self] in self?.status = line }
                 }
                 try Task.checkCancellation()
                 guard !images.isEmpty else { throw AIImageError(errorDescription: String(localized: "The service sent back no image.")) }
@@ -111,7 +149,8 @@ nonisolated struct AIJob: @unchecked Sendable {
                 let results = try await Task.detached(priority: .userInitiated) {
                     Images(all: try images.map { try AIGeneration.resized($0, to: size) })
                 }.value.all
-                offer(results, for: request.job)
+                try Task.checkCancellation()
+                offer(results, for: request.job, session: session)
                 // The first goes straight in, as Photoshop's Generative Fill does; the others are a click away.
                 await choose(0, session: session)
             } catch is CancellationError {
@@ -125,13 +164,17 @@ nonisolated struct AIJob: @unchecked Sendable {
         }
     }
 
-    /// Shows `results` in the panel, for `job`'s place in its document.
-    func offer(_ results: [CGImage], for job: AIJob) {
+    /// Shows `results` in the panel, for `job`'s place in its document: a retry's go in place of the last ones', in `session`.
+    func offer(_ results: [CGImage], for job: AIJob, session: EditorSession? = nil) {
+        let last = job.isRetry && session?.document?.id == job.documentID ? session?.document?.layers.first { $0.id == layerID } : nil
+        replaced = last.flatMap { $0 == replaced || placed.contains($0) ? $0 : nil }
+        placed = []
+        layerID = last?.id
+        isWaiting = false
         candidates = results
         // One for each result, in its place, so the panel's slots and the results never part.
         thumbnails = results.map { (try? PixelAdjust.thumbnail(of: $0)) ?? $0 }
         chosen = nil
-        layerID = nil
         self.job = job
         status = String(localized: "Pick a result to put it in.")
     }
@@ -179,7 +222,8 @@ nonisolated struct AIJob: @unchecked Sendable {
     }
 
     /// Puts result `index` into the document: as a new layer the first time, its mask showing it only where it belongs,
-    /// and in place of the result there after that.
+    /// and in place of the result there after that. A retry's goes in place of the last run's from the start, unless that has
+    /// been worked on since: then it goes over it.
     func choose(_ index: Int, session: EditorSession) async {
         guard let job, candidates.indices.contains(index), session.document?.id == job.documentID, session.canEditLayers else {
             NSSound.beep()
@@ -188,13 +232,20 @@ nonisolated struct AIJob: @unchecked Sendable {
         let image = candidates[index]
         guard let thumbnail = try? PixelAdjust.thumbnail(of: image) else { return }
         let asset = ImportedImage(image: image, thumbnail: thumbnail, name: job.name)
+        let last = session.document?.layers.first { $0.id == layerID }
+        // Put in anew while others are on their way, one of the last run's would lie over them.
+        if isWaiting, last == nil { NSSound.beep(); return }
         error = nil
-        if let layerID, let document = session.document, let position = document.layers.firstIndex(where: { $0.id == layerID }) {
+        // The last run's result, still there or put back by Undo. Its place and mask were that run's own.
+        let isReplacing = last != nil && last == replaced
+        if chosen != nil, !isReplacing, let document = session.document, let position = document.layers.firstIndex(where: { $0.id == layerID }) {
             let move = document.place.move(since: job.place) ?? .none
             guard let map = move.rectangular else {
                 do { _ = try Self.placement(of: job, in: document) } catch { self.error = error.localizedDescription }
                 return
             }
+            // One worked on since stays known as that, whichever result is in it.
+            let isAsPlaced = last.map(self.placed.contains) == true
             session.beginEdit(String(localized: "AI Result"))
             session.document?.layers[position].asset = asset
             // Image Size drew the layer's pixels anew, upright: this one, fresh from the service, isn't turned as they are.
@@ -205,6 +256,7 @@ nonisolated struct AIJob: @unchecked Sendable {
             }
             session.endEdit()
             session.brushRevision += 1
+            if isAsPlaced { keepPlaced(session) }
             chosen = index
             return
         }
@@ -223,20 +275,33 @@ nonisolated struct AIJob: @unchecked Sendable {
             catch is CancellationError { session.isProjectBusy = false; status = String(localized: "Stopped."); return }
             catch { session.isProjectBusy = false; self.error = error.localizedDescription; return }
             session.isProjectBusy = false
-            guard session.document?.id == job.documentID, session.canEditLayers else { return }
+            guard self.job?.id == job.id, session.document?.id == job.documentID, session.canEditLayers else { return }
             placed.transform.origin.x += canvas.contentOffset?.x ?? 0
             placed.transform.origin.y += canvas.contentOffset?.y ?? 0
         }
         session.finishOpacityEdit()
         let title = String(localized: "AI \(job.task.title)")
         session.beginEdit(title)
-        defer { session.endEdit() }
+        defer {
+            session.endEdit()
+            keepPlaced(session)
+        }
         if let grown { session.applyDocumentSize(grown, actionName: title, keepingZoom: true) }
         guard var layers = session.document?.layers else { return }
+        if isReplacing, let position = layers.firstIndex(where: { $0.id == layerID }) {
+            layers[position].asset = asset
+            layers[position].name = job.name
+            layers[position].transform = placed.transform
+            layers[position].mask = LayerMask(asset: mask)
+            session.document?.layers = layers
+            session.brushRevision += 1
+            chosen = index
+            return
+        }
         var layer = ImageLayer(id: UUID(), asset: asset, name: job.name, isVisible: true,
                                transform: placed.transform,
                                mask: LayerMask(asset: mask))
-        let anchor = job.anchor.flatMap { id in layers.first { $0.id == id } }
+        let anchor = (last?.id ?? job.anchor).flatMap { id in layers.first { $0.id == id } }
         layer.parentID = anchor?.parentID
         let inside = anchor.map { session.descendantIDs(of: $0.id) } ?? []
         let position = anchor.map { anchor in (layers.lastIndex { $0.id == anchor.id || inside.contains($0.id) } ?? 0) + 1 }
@@ -246,6 +311,12 @@ nonisolated struct AIJob: @unchecked Sendable {
         session.activeLayerID = layer.id
         layerID = layer.id
         chosen = index
+    }
+
+    /// Notes the result's layer as it is now, just put in.
+    private func keepPlaced(_ session: EditorSession) {
+        guard let layer = session.document?.layers.first(where: { $0.id == layerID }), !placed.contains(layer) else { return }
+        placed.append(layer)
     }
 
     /// The work done on the main thread: the layers as they show below where the result will go, the area to send and
@@ -267,6 +338,10 @@ nonisolated struct AIJob: @unchecked Sendable {
         let expansion: AIEdges?
         let anchor: UUID?
         let name: String
+        var selection: DocumentSelection?
+        var isRetry = false
+        /// Expand asked for again: where the picture lies in the canvas the last run grew, which `layers` are on.
+        var picture: CGRect?
     }
 
     func prepare(_ task: AIImageTask, prompt: String, expansion: AIEdges, session: EditorSession,
@@ -282,16 +357,24 @@ nonisolated struct AIJob: @unchecked Sendable {
         }
         // Expand works on the whole picture and goes on top: the new border is empty in every layer.
         if task == .expand { below = document; anchor = nil }
+        // Asked for again, it's made from what the last result was: that one is left out, to be replaced.
+        let retry = isRetry(task, expansion: expansion, session: session)
+        if retry, let position = below.layers.firstIndex(where: { $0.id == layerID }) {
+            below.layers[position].isVisible = false
+            anchor = job?.anchor
+        }
         let canvas = CGRect(origin: .zero, size: document.size)
         let name = "✨ AI · " + task.title + (prompt.isEmpty ? "" : " · " + String(prompt.prefix(32)))
 
         if task == .expand {
-            let edges = AIEdges(top: max(0, expansion.top), left: max(0, expansion.left), bottom: max(0, expansion.bottom),
-                                right: max(0, expansion.right))
+            let edges = expansion.grown
             guard edges.top + edges.left + edges.bottom + edges.right > 0 else {
                 throw AIImageError(errorDescription: String(localized: "Give at least one side some room to grow."))
             }
-            let width = document.width + edges.left + edges.right, height = document.height + edges.top + edges.bottom
+            // The canvas as it was before the last run grew it, when this is that run again.
+            let last = retry ? job : nil
+            let size = last?.sentFrom ?? document.size
+            let width = Int(size.width) + edges.left + edges.right, height = Int(size.height) + edges.top + edges.bottom
             // Checked before anything is sent (and paid for), not only once the results are in.
             guard width <= DocumentLimits.maxSide, height <= DocumentLimits.maxSide,
                   width * height <= DocumentLimits.maxSurfacePixels else { throw ProjectError.tooLarge }
@@ -299,8 +382,9 @@ nonisolated struct AIJob: @unchecked Sendable {
             let options = CanvasSizeOptions(width: width, height: height,
                                             contentOffset: CGPoint(x: edges.left, y: edges.top))
             return Prepared(task: task, documentID: document.id, layers: layers, mask: nil,
-                            region: CGRect(x: 0, y: 0, width: width, height: height), span: CGFloat(max(width, height)), canvas: options, sentFrom: document.size, place: document.place, expansion: edges,
-                            anchor: nil, name: name)
+                            region: CGRect(x: 0, y: 0, width: width, height: height), span: CGFloat(max(width, height)), canvas: options, sentFrom: size, place: last?.place ?? document.place, expansion: edges,
+                            anchor: nil, name: name, isRetry: retry,
+                            picture: retry ? CGRect(origin: CGPoint(x: edges.left, y: edges.top), size: size) : nil)
         }
         guard let layers = session.shownSnapshot(of: below.layers) else { throw ExportError.render }
         var mask: CGImage?
@@ -328,14 +412,16 @@ nonisolated struct AIJob: @unchecked Sendable {
             throw AIImageError(errorDescription: String(localized: "Make a selection first."))
         }
         return Prepared(task: task, documentID: document.id, layers: layers, mask: mask, region: region, span: span, canvas: nil,
-                        sentFrom: document.size, place: document.place, expansion: nil, anchor: anchor, name: name)
+                        sentFrom: document.size, place: document.place, expansion: nil, anchor: anchor, name: name,
+                        selection: session.selection.flatMap { $0.isEmpty ? nil : $0 }, isRetry: retry)
     }
 
     /// The request, sized for the provider, and the job its results go back with. Off the main thread: compositing the
     /// layers, Vision, scaling and blurs.
     nonisolated static func request(_ task: AIImageTask, prompt: String, count: Int,
                                             prepared: Prepared) throws -> (request: AIImageRequest, job: AIJob) {
-        let composite = try SnapshotCompositor.composite(prepared.layers)
+        var composite = try SnapshotCompositor.composite(prepared.layers)
+        if let picture = prepared.picture { composite = try cropped(composite, to: picture) }
         var region = prepared.region
         var scale: CGFloat { min(1, workingSide / max(region.width, region.height)) }
         var size: CGSize { CGSize(width: max(8, (region.width * scale).rounded()), height: max(8, (region.height * scale).rounded())) }
@@ -417,7 +503,8 @@ nonisolated struct AIJob: @unchecked Sendable {
         let request = AIImageRequest(task: task, image: image, mask: modelMask, prompt: prompt, count: min(4, max(1, count)),
                                      expansion: expansion)
         let job = AIJob(task: task, documentID: prepared.documentID, region: region, mask: blendMask,
-                        canvas: prepared.canvas, sentFrom: prepared.sentFrom, place: prepared.place, anchor: prepared.anchor, name: prepared.name)
+                        canvas: prepared.canvas, sentFrom: prepared.sentFrom, place: prepared.place, anchor: prepared.anchor, name: prepared.name,
+                        selection: prepared.selection, expansion: prepared.expansion, isRetry: prepared.isRetry)
         return (request, job)
     }
 
@@ -453,6 +540,11 @@ nonisolated struct AIJob: @unchecked Sendable {
         let result = source.clampedToExtent().applyingGaussianBlur(sigma: amount / 2).cropped(to: source.extent)
         return try PixelAdjust.render(result, width: mask.width, height: mask.height, isMask: true)
     }
+}
+
+private nonisolated extension AIEdges {
+    /// What the canvas grows by: a side never shrinks it.
+    var grown: AIEdges { AIEdges(top: max(0, top), left: max(0, left), bottom: max(0, bottom), right: max(0, right)) }
 }
 
 /// Results carried back from `Task.detached`.

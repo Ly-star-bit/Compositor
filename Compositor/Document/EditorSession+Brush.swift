@@ -118,6 +118,7 @@ extension EditorSession {
                 }
             }
             stroke.isBlur = tool == .blur
+            if tool == .spotHealing || tool == .cloneStamp, layer.asset == nil || retouchPhotoLayer?.id != layer.id { HealedPhoto.isHealed(layer) }
             if let earlier = strokeShown(on: layer.id) { stroke.show(over: earlier) }
             limitGrowth(of: stroke)
             // A layer scaled so far down that paint across the canvas would outgrow it, and a stroke starting past its

@@ -198,7 +198,7 @@ extension EditorSession {
             return false
         }
         commitTransform()
-        guard let photo = retouchPhotoLayer.map(pixelEditingLayer(for:)), let image = photo.asset?.image else {
+        guard let photo = retouchPhotoLayer.map(pixelEditingLayer(for:)), let image = photo.asset?.image, let source = healedPhoto(photo) else {
             brushError = String(localized: "Makeup works from the photo’s layer. Select it and try again.")
             return false
         }
@@ -207,6 +207,7 @@ extension EditorSession {
         let wantsHair = options.hair.isOn
         let found: Result<FaceMaskSet?, Error> = await Task.detached(priority: .userInitiated) {
             Result {
+                let image = try source.pixels().image
                 let (first, more) = try FaceDetection.everyone(in: image)
                 guard !first.isEmpty else { return nil }
                 let faces = try first + more.value()
@@ -221,8 +222,7 @@ extension EditorSession {
         case .success(nil): brushError = String(localized: "No face found in the photo. Makeup needs a face to work on."); return false
         case .success(let value?): masks = value
         }
-        guard canEditLayers, let current = self.document, current.id == document.id,
-              let now = current.layers.first(where: { $0.id == photo.id }), pixelEditTargetMatches(now, original: photo) else {
+        guard canEditLayers, let current = self.document, current.id == document.id, isStill(source, photo) else {
             brushError = String(localized: "The photo changed while the faces were being found. Try again.")
             return false
         }
@@ -253,6 +253,7 @@ extension EditorSession {
                 setMakeup(options, from: before, standalone: false)
                 endEdit()
                 RetouchMaskMemory.shared.remember(layers.filter { layer in parts.contains { $0.mask?.asset.image === layer.mask?.asset.image } })
+                RetouchSourceMemory.shared.remember(existing.id, in: self.document?.layers ?? layers, madeFrom: source)
                 return true
             }
             // The photo's last makeup goes; one on the other side of a stamp is another photo's, and stays.
@@ -265,7 +266,7 @@ extension EditorSession {
                 var layer = layer; layer.parentID = folder.id; return layer
             }
             // Over the photo, over a Frequency Separation folder on it and over an Auto Portrait, so the color goes on the retouched skin.
-            let index = Self.retouchInsertionIndex(in: layers, photo: photo, above: [names.frequencyMark, names.autoMark])
+            let index = Self.retouchInsertionIndex(in: layers, photo: photo, above: [names.frequencyMark, names.autoMark], on: source)
             layers.insert(contentsOf: [folder] + children, at: index)
             guard (try? LayerHierarchy.validate(layers.map(\.hierarchyRecord))) != nil, layers.count <= 10_000 else { throw ProjectError.invalid }
             finishOpacityEdit()
@@ -274,6 +275,7 @@ extension EditorSession {
             collapsedGroupIDs.remove(folder.id)
             endEdit()
             RetouchMaskMemory.shared.remember(children)
+            RetouchSourceMemory.shared.remember(folder.id, in: self.document?.layers ?? layers, madeFrom: source)
             RetouchSettingsMemory.shared.remember(options, for: folder.id, shares: shares)
             return true
         } catch { brushError = error.localizedDescription; return false }

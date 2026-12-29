@@ -177,6 +177,8 @@ import Testing
         }
         session.selectLayer(healed.id)
         #expect(session.retouchPhotoLayer?.id == healed.id, "the active layer of pixels, as ever")
+        HealedPhoto.isHealed(healed)
+        #expect(session.retouchPhotoLayer?.id == photo, "known to be healed on, it is the photo's")
     }
 
     /// With a layer active that is neither a photo nor a retouch's, the photo is the lowest that is a picture.
