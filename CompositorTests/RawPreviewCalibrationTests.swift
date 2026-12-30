@@ -20,31 +20,33 @@ struct RawPreviewCalibrationTests {
         RawPreviewCalibration.fit(try #require(CIRAWFilter(imageURL: url)), to: preview, settings: settings, context: context)
     }
 
-    @Test func whatIsOffIsFoundInExposureTemperatureAndTintAlike() throws {
+    @Test func whatIsOffIsFoundInExposureAndTint() throws {
         try withRAW { url, shot in
             let preview = CIImage(cgImage: try RawImporter.develop(url, settings: shot))
             #expect(try fit(url, shot, to: preview) == nil, "it matches already")
-            for (exposure, temperature, tint) in [(-1, 0, -25), (-1, 800, -25), (-1, -800, 25), (-1.5, 0, -50)] as [(Float, Float, Float)] {
+            for (exposure, tint) in [(-1, 0), (-1, -25), (-1, 25), (-1.5, -50), (1, 0)] as [(Float, Float)] {
                 var off = shot
                 off.exposure += exposure
-                off.temperature += temperature
                 off.tint += tint
-                let found = try #require(try fit(url, off, to: preview), "\(exposure) \(temperature) \(tint)")
-                // It stops once the pictures look alike, which a few units of temperature and tint don't change.
-                #expect(abs(found.exposure + exposure) < 0.1 && abs(found.temperatureOffset + temperature) < 150
-                        && abs(found.tintOffset + tint) < 10, "\(exposure) \(temperature) \(tint): \(found)")
+                let found = try #require(try fit(url, off, to: preview), "\(exposure) \(tint)")
+                // It stops once the pictures look alike, which a few units of tint don't change.
+                #expect(abs(found.exposure + exposure) < 0.1 && abs(found.tintOffset + tint) < 10, "\(exposure) \(tint): \(found)")
             }
         }
     }
 
-    @Test func aPhotoInDeepShadeKeepsItsTemperature() throws {
+    /// The preview's look is the camera's, not the light's: the photo is brightened to it and keeps its own temperature.
+    @Test func aWarmStyleInThePreviewLeavesTheTemperatureAlone() throws {
         try withRAW { url, shot in
-            var shade = shot
-            shade.temperature = 16000
-            let preview = CIImage(cgImage: try RawImporter.develop(url, settings: shade))
-            shade.exposure = -1
-            let found = try #require(try fit(url, shade, to: preview))
-            #expect(abs(found.exposure - 1) < 0.1 && abs(found.temperatureOffset) < 1500, "\(found)")
+            var dark = shot
+            dark.exposure = -1
+            let right = CIImage(cgImage: try RawImporter.develop(url, settings: shot))
+            let warm = right.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 1.1, y: 0, z: 0, w: 0),
+                                                                          "inputBVector": CIVector(x: 0, y: 0, z: 0.8, w: 0)])
+            let filter = try #require(CIRAWFilter(imageURL: url))
+            let found = try #require(RawPreviewCalibration.fit(filter, to: warm, settings: dark, context: context))
+            #expect(abs(found.exposure - 1) < 0.25, "\(found)")
+            #expect(filter.neutralTemperature == shot.temperature)
         }
     }
 
