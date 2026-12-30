@@ -80,14 +80,21 @@ nonisolated struct FilmPixels {
     }
 
     /// A camera RAW in scene-linear light: no tone curve, gamut or local tone mapping, since the film brings its
-    /// own, and highlights above white are kept. White balance and baseline exposure stay as the camera set them.
-    init(raw url: URL) throws {
+    /// own, and highlights above white are kept. White balance and baseline exposure stay as the camera set them, moved
+    /// where the decoder starts dark or green of the camera's own preview, as an import is (`RawPreviewCalibration`).
+    /// `asShot`: the file's starting settings, when they're known already.
+    init(raw url: URL, asShot: RawDevelopSettings? = nil) throws {
         guard let filter = CIRAWFilter(imageURL: url) else {
             throw FilmError(message: String(localized: "This camera RAW can’t be read."))
         }
         filter.boostAmount = 0
         filter.isGamutMappingEnabled = false
         if filter.isLocalToneMapSupported { filter.localToneMapAmount = 0 }
+        if let shot = asShot ?? RawImporter.asShot(url) {
+            // Set only when there's something to set: writing the camera's own value back can shift it by a rounding.
+            if shot.previewExposure != 0 { filter.exposure += shot.previewExposure }
+            if shot.previewTintOffset != 0 { filter.neutralTint = min(150, max(-150, shot.tint + shot.previewTintOffset)) }
+        }
         guard let image = filter.outputImage else { throw FilmError(message: String(localized: "This camera RAW can’t be read.")) }
         let extent = image.extent.integral
         let width = Int(extent.width), height = Int(extent.height)

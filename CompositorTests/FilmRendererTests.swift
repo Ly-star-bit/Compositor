@@ -407,6 +407,27 @@ struct FilmRendererTests {
         await renderer.close()
     }
 
+    /// A file the decoder starts dark or green of its camera's preview is put right for film as it is for an import.
+    @Test func aCameraRawTakesThePreviewsExposureAndTint() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).dng")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try SyntheticRAW.write(to: url)
+        func mean(_ pixels: FilmPixels) -> [Float] {
+            (0 ..< 3).map { c in stride(from: c, to: pixels.rgb.count, by: 3).reduce(Float(0)) { $0 + pixels.rgb[$1] } / Float(pixels.rgb.count / 3) }
+        }
+        var shot = try #require(RawImporter.asShot(url))
+        #expect(shot.previewExposure == 0 && shot.previewTintOffset == 0)
+        let plain = try FilmPixels(raw: url)
+        #expect(try FilmPixels(raw: url, asShot: shot).rgb == plain.rgb)
+        shot.previewExposure = 1
+        let brighter = mean(try FilmPixels(raw: url, asShot: shot)), before = mean(plain)
+        #expect((0 ..< 3).allSatisfy { abs(brighter[$0] / before[$0] - 2) < 0.05 }, "\(before) \(brighter)")
+        shot.previewExposure = 0
+        shot.previewTintOffset = 30
+        let pinker = mean(try FilmPixels(raw: url, asShot: shot))
+        #expect(pinker[1] / pinker[0] < before[1] / before[0] * 0.98, "\(before) \(pinker)")
+    }
+
     // MARK: - Failures
 
     @Test func failuresAreFilmErrorsAndTheNextRenderWorks() async throws {
