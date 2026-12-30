@@ -151,7 +151,8 @@ nonisolated extension PSDAdjustments {
             // out round to where it starts to fade in.
             let isInverted = settings.invertRange && !settings.colorize && range == settings.range
             for degrees in isInverted ? [band.rangeEnd, band.falloffEnd, band.falloffStart, band.rangeStart] : band.handles {
-                out.i16((whole(degrees) % 360 + 360) % 360)
+                // Turned back first: a project may hold any number of degrees, and not all of them make a whole number.
+                out.i16((whole(degrees.truncatingRemainder(dividingBy: 360)) % 360 + 360) % 360)
             }
             values(settings.colorize ? RangeAdjustment() : settings.adjustments[range] ?? RangeAdjustment())
         }

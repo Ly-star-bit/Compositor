@@ -36,6 +36,17 @@ struct PSDAdjustmentTests {
         #expect(colorized.colorize && colorized.adjustments[.master] == RangeAdjustment(hue: 23, saturation: 25, lightness: 0))
     }
 
+    /// A project written by hand may hold a range any number of degrees round, which is where it is within one turn.
+    @Test func aRangeManyTurnsRoundIsWrittenWithinOne() throws {
+        var settings = HueSaturationSettings()
+        settings.bands[.reds] = HueBand(falloffStart: -45, rangeStart: 345 + 720, rangeEnd: 15, falloffEnd: 1e308)
+        var adjustment = LayerAdjustment(kind: .hsv)
+        adjustment.hsvSettings = settings
+        let block = try #require(PSDAdjustments.block(for: adjustment))
+        let band = try #require(PSDAdjustments.hue(block.data)?.hsvSettings?.bands[.reds])
+        #expect([band.falloffStart, band.rangeStart, band.rangeEnd] == [315, 345, 15] && (0..<360).contains(band.falloffEnd))
+    }
+
     @Test func maskPatchSitsWhereItIsOnTheCanvas() throws {
         // A 2 × 2 white patch at (3, 1) on a 6 × 4 canvas, black everywhere else, on an adjustment layer (no pixels of its
         // own, so it covers the canvas): the patch must land at (3, 1), not stretch over the whole layer.

@@ -465,7 +465,11 @@ import Testing
             try await wait(edit)
             var next = try shot(open.canvas)
             // Effects are made off the main thread.
-            for _ in 0..<500 where try Made.apart(first, next).mean < 0.1 { try await Task.sleep(for: .milliseconds(3)); next = try shot(open.canvas) }
+            for _ in 0..<500 {
+                if try Made.apart(first, next).mean > 0.1 { break }
+                try await Task.sleep(for: .milliseconds(3))
+                next = try shot(open.canvas)
+            }
             #expect(try Made.apart(first, next).mean > 0.1, "\(name)")
             if name == "plain" {
                 // Before and after side by side.
