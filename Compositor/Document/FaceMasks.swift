@@ -75,13 +75,28 @@ nonisolated struct MaskPlane: Sendable {
         guard sigma >= 0.5, width > 1, height > 1, let covered else { return self }
         let box = (12 * sigma * sigma / 3 + 1).squareRoot()
         let radius = max(1, Int(((box - 1) / 2).rounded()))
-        let x0 = Int32(max(0, covered.columns.lowerBound - radius * 3)), x1 = Int32(min(width, covered.columns.upperBound + radius * 3))
-        let y0 = Int32(max(0, covered.rows.lowerBound - radius * 3)), y1 = Int32(min(height, covered.rows.upperBound + radius * 3))
+        let x0 = max(0, covered.columns.lowerBound - radius * 3), x1 = min(width, covered.columns.upperBound + radius * 3)
+        let y0 = max(0, covered.rows.lowerBound - radius * 3), y1 = min(height, covered.rows.upperBound + radius * 3)
         var result = self
-        var scratch = [UInt8](repeating: 0, count: data.count), sums = [Int32](repeating: 0, count: Int(x1 - x0))
-        for _ in 0..<3 {
-            mask_box_rows(result.data, &scratch, Int32(width), Int32(radius), x0, x1, y0, y1)
-            mask_box_columns(scratch, &result.data, &sums, Int32(width), Int32(height), Int32(radius), x0, x1, y0, y1)
+        var scratch = [UInt8](repeating: 0, count: data.count), sums = [Int32](repeating: 0, count: x1 - x0)
+        // A large mask in bands side by side: of rows along them, of columns down them.
+        let bands = (x1 - x0) * (y1 - y0) < 200_000 ? 1 : 8, across = Int32(width), down = Int32(height), reach = Int32(radius)
+        result.data.withUnsafeMutableBufferPointer { result in
+            scratch.withUnsafeMutableBufferPointer { scratch in
+                sums.withUnsafeMutableBufferPointer { sums in
+                    nonisolated(unsafe) let result = result.baseAddress!, scratch = scratch.baseAddress!, sums = sums.baseAddress!
+                    for _ in 0..<3 {
+                        DispatchQueue.concurrentPerform(iterations: bands) { band in
+                            mask_box_rows(result, scratch, across, reach, Int32(x0), Int32(x1),
+                                          Int32(y0 + (y1 - y0) * band / bands), Int32(y0 + (y1 - y0) * (band + 1) / bands))
+                        }
+                        DispatchQueue.concurrentPerform(iterations: bands) { band in
+                            let from = (x1 - x0) * band / bands, to = (x1 - x0) * (band + 1) / bands
+                            mask_box_columns(scratch, result, sums + from, across, down, reach, Int32(x0 + from), Int32(x0 + to), Int32(y0), Int32(y1))
+                        }
+                    }
+                }
+            }
         }
         return result
     }
@@ -1312,21 +1327,29 @@ nonisolated enum FaceMasks {
         let w = box.x1 - box.x0, h = box.y1 - box.y0
         var weight = skin.cropped(x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1)
         for j in weight.data.indices where weight.data[j] <= 200 { weight.data[j] = 0 }
-        var channels = [[Float]](repeating: [Float](repeating: 0, count: w * h), count: 3)
-        var sum = [Double](repeating: 0, count: 3), total = 0.0
-        pixels.withUnsafeBufferPointer { buffer in
-            for y in 0..<h { for x in 0..<w {
-                let j = y * w + x
-                guard weight.data[j] > 200 else { continue }
-                let p = buffer.baseAddress! + ((box.y0 + y) * width + box.x0 + x) * 4
-                for c in 0..<3 { channels[c][j] = Float(p[c]); sum[c] += Double(p[c]) * Double(weight.data[j]) }
-                total += Double(weight.data[j])
-            } }
+        // Each channel by itself, with the sum of its values by their weights.
+        let read = try inParallel([0, 1, 2]) { c -> (values: [Float], sum: Int) in
+            var values = [Float](repeating: 0, count: w * h), sum = 0
+            values.withUnsafeMutableBufferPointer { values in
+                pixels.withUnsafeBufferPointer { pixels in
+                    weight.data.withUnsafeBufferPointer { weight in
+                        for y in 0..<h {
+                            let row = ((box.y0 + y) * width + box.x0) * 4 + c
+                            for x in 0..<w where weight[y * w + x] > 200 {
+                                let value = pixels[row + x * 4]
+                                values[y * w + x] = Float(value)
+                                sum += Int(value) * Int(weight[y * w + x])
+                            }
+                        }
+                    }
+                }
+            }
+            return (values, sum)
         }
+        let channels = read.map(\.values), total = weight.data.reduce(0) { $0 + Int($1) }
         guard total > 0 else { return nil }
-        let mean = (0..<3).map { UInt8(min(255, sum[$0] / total)) }
-        let weightBlur = weight.blurred(sigma: sigma)
-        let blurred = channels.map { weighted($0, weight).blurred(sigma: sigma) }
+        let mean = read.map { UInt8(min(255, Double($0.sum) / Double(total))) }
+        let blurs = try inParallel([nil] + channels.map(Optional.some)) { ($0.map { weighted($0, weight) } ?? weight).blurred(sigma: sigma) }
         let spots = try faceWidth.map { try freckles(channels, weight: weight, faceWidth: $0) }
         let context = try BrushRaster.context(width: width, height: height, mask: false)
         guard let data = context.data?.assumingMemoryBound(to: UInt8.self) else { throw ExportError.render }
@@ -1334,16 +1357,23 @@ nonisolated enum FaceMasks {
             let row = data + y * context.bytesPerRow
             for x in 0..<width { row[x * 4] = mean[0]; row[x * 4 + 1] = mean[1]; row[x * 4 + 2] = mean[2]; row[x * 4 + 3] = 255 }
         }
-        for y in 0..<h {
-            let row = data + (box.y0 + y) * context.bytesPerRow
-            for x in 0..<w {
-                let j = y * w + x
-                // A little of the mean where the weight is thin, so a pixel with almost no skin near it stays sensible.
-                let share = min(1, Float(weightBlur.data[j]) / 255 / 0.15)
-                let spot = spots?[j] ?? 0
-                for c in 0..<3 {
-                    let value = average(blurred[c], weightBlur, at: j) * share + Float(mean[c]) * (1 - share)
-                    row[(box.x0 + x) * 4 + c] = UInt8(min(255, max(0, value + (channels[c][j] - value) * spot)))
+        let rowBytes = context.bytesPerRow
+        nonisolated(unsafe) let target = data
+        DispatchQueue.concurrentPerform(iterations: 3) { c in
+            let mean = Float(mean[c])
+            blurs[0].data.withUnsafeBufferPointer { weights in
+                blurs[c + 1].data.withUnsafeBufferPointer { blurred in
+                    channels[c].withUnsafeBufferPointer { own in
+                        for y in 0..<h {
+                            let row = target + (box.y0 + y) * rowBytes + box.x0 * 4 + c
+                            for x in 0..<w {
+                                let j = y * w + x, weight = Float(weights[j]) / 255
+                                // A little of the mean where the weight is thin, so a pixel with almost no skin near it stays sensible.
+                                let share = min(1, weight / 0.15), value = Float(blurred[j]) / max(0.004, weight) * share + mean * (1 - share)
+                                row[x * 4] = UInt8(min(255, max(0, value + (own[j] - value) * (spots?[j] ?? 0))))
+                            }
+                        }
+                    }
                 }
             }
         }

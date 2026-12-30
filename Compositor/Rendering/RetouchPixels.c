@@ -64,14 +64,23 @@ static inline int within(int i, int count) { return i < 0 ? 0 : i >= count ? cou
 
 void mask_box_rows(const uint8_t *source, uint8_t *target, int width, int radius, int x0, int x1, int y0, int y1) {
     const float size = radius * 2 + 1;
+    // The sums a stretch at a time, one from the last, then their averages side by side.
+    enum { STRETCH = 512 };
+    int32_t sums[STRETCH];
+    // Between these columns the box is all inside the row.
+    const int inside = radius < x0 ? x0 : radius > x1 ? x1 : radius, outside = width - radius - 1 < inside ? inside : width - radius - 1 > x1 ? x1 : width - radius - 1;
     for (int y = y0; y < y1; ++y) {
         const uint8_t *s = source + (size_t)y * width;
         uint8_t *t = target + (size_t)y * width;
         int32_t sum = 0;
         for (int k = x0 - radius; k <= x0 + radius; ++k) sum += s[within(k, width)];
-        for (int x = x0; x < x1; ++x) {
-            t[x] = (uint8_t)(sum / size + 0.5f);
-            sum += s[within(x + radius + 1, width)] - s[within(x - radius, width)];
+        for (int from = x0; from < x1; from += STRETCH) {
+            const int to = x1 - from < STRETCH ? x1 : from + STRETCH;
+            int x = from;
+            for (; x < to && x < inside; ++x) { sums[x - from] = sum; sum += s[within(x + radius + 1, width)] - s[within(x - radius, width)]; }
+            for (; x < to && x < outside; ++x) { sums[x - from] = sum; sum += s[x + radius + 1] - s[x - radius]; }
+            for (; x < to; ++x) { sums[x - from] = sum; sum += s[within(x + radius + 1, width)] - s[within(x - radius, width)]; }
+            for (int i = 0; i < to - from; ++i) t[from + i] = (uint8_t)(int32_t)(sums[i] / size + 0.5f);
         }
     }
 }

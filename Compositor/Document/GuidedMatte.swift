@@ -5,34 +5,45 @@ import Foundation
 /// hair and fur that a segmentation model cuts straight through. Core Image's own `CIGuidedFilter` does nothing on
 /// this system and its edge-preserving upsample barely moves the mask, so this does the arithmetic directly.
 nonisolated enum GuidedMatte {
-    /// Mean over a (2r+1)² square, as two running-sum passes — the cost doesn't grow with the radius.
+    /// Mean over a (2r+1)² square, as two running-sum passes — the cost doesn't grow with the radius. Each in bands side by
+    /// side: of rows along them, and of columns down them, whose sums go down together, as the pixels lie in memory.
     static func box(_ source: [Float], width: Int, height: Int, radius: Int) -> [Float] {
-        let span = Float(radius * 2 + 1)
-        var pass = [Float](repeating: 0, count: width * height)
+        let span = Float(radius * 2 + 1), bands = width * height < 200_000 ? 1 : 8
+        var pass = [Float](repeating: 0, count: width * height), result = pass, sums = [Float](repeating: 0, count: width)
         source.withUnsafeBufferPointer { src in
             pass.withUnsafeMutableBufferPointer { out in
-                for y in 0..<height {
-                    let row = y * width
-                    var sum: Float = 0
-                    for x in -radius...radius { sum += src[row + min(width - 1, max(0, x))] }
-                    for x in 0..<width {
-                        out[row + x] = sum / span
-                        sum -= src[row + min(width - 1, max(0, x - radius))]
-                        sum += src[row + min(width - 1, max(0, x + radius + 1))]
+                nonisolated(unsafe) let src = src, out = out
+                DispatchQueue.concurrentPerform(iterations: bands) { band in
+                    for y in (height * band / bands)..<(height * (band + 1) / bands) {
+                        let row = y * width
+                        var sum: Float = 0
+                        for x in -radius...radius { sum += src[row + min(width - 1, max(0, x))] }
+                        for x in 0..<width {
+                            out[row + x] = sum / span
+                            sum -= src[row + max(0, x - radius)]
+                            sum += src[row + min(width - 1, x + radius + 1)]
+                        }
                     }
                 }
             }
         }
-        var result = [Float](repeating: 0, count: width * height)
         pass.withUnsafeBufferPointer { src in
             result.withUnsafeMutableBufferPointer { out in
-                for x in 0..<width {
-                    var sum: Float = 0
-                    for y in -radius...radius { sum += src[min(height - 1, max(0, y)) * width + x] }
-                    for y in 0..<height {
-                        out[y * width + x] = sum / span
-                        sum -= src[min(height - 1, max(0, y - radius)) * width + x]
-                        sum += src[min(height - 1, max(0, y + radius + 1)) * width + x]
+                sums.withUnsafeMutableBufferPointer { sums in
+                    nonisolated(unsafe) let src = src, out = out, sums = sums
+                    DispatchQueue.concurrentPerform(iterations: bands) { band in
+                        let columns = (width * band / bands)..<(width * (band + 1) / bands)
+                        for y in -radius...radius {
+                            let row = min(height - 1, max(0, y)) * width
+                            for x in columns { sums[x] += src[row + x] }
+                        }
+                        for y in 0..<height {
+                            let row = y * width, last = max(0, y - radius) * width, next = min(height - 1, y + radius + 1) * width
+                            for x in columns {
+                                out[row + x] = sums[x] / span
+                                sums[x] = sums[x] - src[last + x] + src[next + x]
+                            }
+                        }
                     }
                 }
             }

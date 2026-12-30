@@ -45,7 +45,12 @@ nonisolated enum MaskTracing {
         }
         guard !outgoing.isEmpty else { return nil }
         let path = CGMutablePath()
-        while let start = outgoing.keys.first {
+        // Every loop begins at one of these; a corner two loops touch at is the start of both.
+        let starts = Array(outgoing.keys)
+        var next = 0
+        while next < starts.count {
+            let start = starts[next]
+            guard outgoing[start] != nil else { next += 1; continue }
             var loop: [Int] = []
             var current = start
             repeat {

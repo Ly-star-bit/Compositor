@@ -157,20 +157,36 @@ extension FaceMasks {
         // The spot, a freckle's size at the least, and the skin about it: first all of it, then without what were spots, as where
         // they lie close most of it is.
         let fine = max(0.6, faceWidth * 0.002), broad = max(2, faceWidth * 0.045)
-        /// How much blue there is to the green, as far as skin is near.
-        func blue(_ weight: MaskPlane, _ sigma: Double) throws -> [Float?] {
+        /// How much blue there is to the green, as far as skin is near; less than none beyond.
+        func blue(_ weight: MaskPlane, _ sigma: Double) throws -> [Float] {
             let blurs = try inParallel([nil, channels[1], channels[2]]) { ($0.map { weighted($0, weight) } ?? weight).blurred(sigma: sigma) }
-            return weight.data.indices.map { blurs[0].data[$0] > 20 ? average(blurs[2], blurs[0], at: $0) / max(1, average(blurs[1], blurs[0], at: $0)) : nil }
+            return [Float](unsafeUninitializedCapacity: weight.data.count) { values, count in
+                blurs[0].data.withUnsafeBufferPointer { weights in
+                    blurs[1].data.withUnsafeBufferPointer { greens in
+                        blurs[2].data.withUnsafeBufferPointer { blues in
+                            for i in weights.indices {
+                                let weight = max(0.004, Float(weights[i]) / 255)
+                                values.initializeElement(at: i, to: weights[i] > 20 ? Float(blues[i]) / weight / max(1, Float(greens[i]) / weight) : -1)
+                            }
+                            count = weights.count
+                        }
+                    }
+                }
+            }
         }
         let spot = try blue(weight, fine)
         var bare = weight, result = [Float](repeating: 0, count: weight.data.count)
         for _ in 0..<2 {
             let round = try blue(bare, broad)
-            for i in result.indices where weight.data[i] > 200 {
-                // With hardly any bare skin about it there is nothing to tell by.
-                guard let own = spot[i], let skin = round[i] else { result[i] = 0; continue }
-                result[i] = smooth(1 - own / max(0.05, skin), 0.03, 0.08)
-                bare.data[i] = UInt8(Float(weight.data[i]) * (1 - result[i]))
+            result.withUnsafeMutableBufferPointer { result in
+                bare.data.withUnsafeMutableBufferPointer { bare in
+                    for i in result.indices where weight.data[i] > 200 {
+                        // With hardly any bare skin about it there is nothing to tell by.
+                        guard spot[i] >= 0, round[i] >= 0 else { result[i] = 0; continue }
+                        result[i] = smooth(1 - spot[i] / max(0.05, round[i]), 0.03, 0.08)
+                        bare[i] = UInt8(Float(weight.data[i]) * (1 - result[i]))
+                    }
+                }
             }
         }
         return result
