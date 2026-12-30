@@ -93,6 +93,7 @@ extension EditorSession {
         guard let edit = transformEdit, edit.mesh == nil, edit.draft.isValid else { return }
         let horizontal = horizontal ?? edit.skew.x, vertical = vertical ?? edit.skew.y
         guard horizontal != edit.skew.x || vertical != edit.skew.y else { return }
+        guard edit.corners != nil || canDistort(edit) else { NSSound.beep(); return }
         recordTransformStep(field: field)
         if transformEdit?.corners == nil { beginDistort() }
         guard let draft = transformEdit?.draft, let corners = transformEdit?.corners else { return }

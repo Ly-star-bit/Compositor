@@ -119,6 +119,19 @@ import Testing
 @MainActor struct AdjustmentEditorTests {
     /// Invert is the one adjustment with nothing to set: adding it applies straight away rather
     /// than opening an editor, and it inverts what is underneath without touching those pixels.
+    /// Edit Adjustment has nothing to open for Invert: asked for all the same, it leaves the document free to be edited and saved.
+    @Test func invertHasNoPanelToHoldTheDocument() async throws {
+        let s = EditorSession(); s.createDocument(width: 2, height: 2, emptyLayer: true)
+        #expect(!s.activeAdjustmentHasPanel)
+        s.addAdjustment(.curves, opensEditor: false)
+        #expect(s.activeAdjustmentHasPanel)
+        s.addAdjustment(.invert)
+        let id = try #require(s.activeLayerID)
+        #expect(s.adjustmentEditingID == nil && !s.activeAdjustmentHasPanel)
+        s.adjustmentEditingID = id
+        await s.beginAdjustmentEditing(id)
+        #expect(s.adjustmentEditingID == nil && !s.history.isEditing && s.canEditLayers && s.canStartProjectOperation && s.canUndo)
+    }
     @Test func invertAppliesWithoutAnEditor() throws {
         let fixtures = AdjustmentLayerTests()
         let session = EditorSession()

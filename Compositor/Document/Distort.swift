@@ -268,10 +268,16 @@ extension EditorSession {
     /// the pixels, so the edit then waits for Apply rather than applying on mouse-up.
     func beginDistort() {
         guard let edit = transformEdit, edit.mesh == nil, edit.corners == nil, edit.draft.isValid else { return }
+        guard canDistort(edit) else { NSSound.beep(); return }
         transformEdit = TransformEdit(layerID: edit.layerID, draft: edit.draft, persistent: true, floating: edit.floating,
                                       corners: DistortWarp.corners(of: edit.draft), mask: edit.mask, group: edit.group,
                                       pivot: edit.pivot, skew: edit.skew, history: edit.history, gesture: edit.gesture,
                                       openField: edit.openField)
+    }
+
+    /// Not a GIF layer, as with Warp: only the frame showing would be resampled, and the others still be of the old size.
+    func canDistort(_ edit: TransformEdit) -> Bool {
+        edit.mask || !(document?.layers.contains { $0.gifAnimation != nil && ($0.id == edit.layerID || edit.group?.originals[$0.id] != nil) } ?? false)
     }
 
     /// Moves the distortion's corners; a twisted or collapsed shape is ignored.

@@ -1,6 +1,9 @@
 import AppKit
 
 extension EditorSession {
+    /// Whether Edit Adjustment has something to open for the active layer: Invert has no settings.
+    var activeAdjustmentHasPanel: Bool { activeLayer?.adjustment.map { $0.kind != .invert } ?? false }
+
     /// Uses the ordinary color editors, but sends their changes to layer metadata.
     /// The source is only for the histogram and sampling; it never replaces layer pixels.
     func beginAdjustmentEditing(_ id: UUID) async {
@@ -15,6 +18,12 @@ extension EditorSession {
               let snapshot = projectSnapshot(),
               let index = snapshot.manifest.layers.firstIndex(where: { $0.id == id }),
               let original = snapshot.manifest.layers[index].adjustment else { return }
+        // Nothing to open: held as being edited, it would keep the document from being changed, saved or closed with no
+        // panel to end that.
+        guard original.kind != .invert else {
+            adjustmentEditingID = nil
+            return
+        }
         let manifest = snapshot.manifest
         let source = Self.snapshot(snapshot, under: id)
         do {

@@ -536,7 +536,7 @@ struct CompositorApp: App {
                         } else {
                             session.adjustmentEditingID = session.activeLayerID
                         }
-                    }.assignableShortcut("Edit Adjustment").disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
+                    }.assignableShortcut("Edit Adjustment").disabled(!session.canEditLayers || !session.activeAdjustmentHasPanel)
                     Button("Apply to All Open Photos") { applicationDelegate.workspace.applyToOpenPhotosCommand() }
                         .assignableShortcut("Apply to All Open Photos")
                         .disabled(!applicationDelegate.workspace.canApplyToOpenPhotos)

@@ -106,6 +106,39 @@ struct GIFLayerTests {
         #expect(frames.map { session.gifTimelineTiming.delay(for: $0) } == [0.04, 0.16, 0.08, 0.24])
     }
 
+    /// A distortion resamples one picture, which would leave the other frames of the old size and the project refused by
+    /// a save: a GIF layer takes none, alone or with others, and is still moved and scaled.
+    @Test func aGIFIsNotDistortedAndCanStillBeSaved() async throws {
+        let (session, id, url) = try await imported()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let before = try #require(session.document)
+        session.beginTransform()
+        session.beginDistort()
+        #expect(session.transformEdit?.corners == nil)
+        session.skewTransform(horizontal: 20)
+        #expect(session.transformEdit?.corners == nil && session.transformEdit?.history.isEmpty == true)
+        session.commitTransform()
+        #expect(session.document?.layers == before.layers)
+        let still = try #require(session.activeLayer?.asset)
+        session.insert(still)
+        let other = try #require(session.activeLayerID)
+        session.selectLayers([id, other], primary: other)
+        session.beginTransform()
+        session.beginDistort()
+        #expect(session.transformEdit?.group != nil && session.transformEdit?.corners == nil)
+        session.commitTransform()
+        // The other layer by itself takes one.
+        session.selectLayer(other)
+        session.beginTransform()
+        session.beginDistort()
+        #expect(session.transformEdit?.corners != nil)
+        session.cancelTransform()
+        let project = FileManager.default.temporaryDirectory.appendingPathComponent("GIF-\(UUID()).comp")
+        defer { try? FileManager.default.removeItem(at: project) }
+        try await ProjectStore.shared.save(try #require(session.projectSnapshot()), to: project)
+        _ = try await ProjectStore.shared.load(from: project)
+    }
+
     @Test func editedFramesTimingAndCopiesSurviveSaving() async throws {
         let (session, id, url) = try await imported()
         defer { try? FileManager.default.removeItem(at: url) }
