@@ -336,7 +336,9 @@ actor ProjectStore {
             do {
                 // Foundation stages a sibling package and atomically replaces the
                 // destination only once the complete package has been written.
+                let marks = FileMarks(of: destination)
                 try package.write(to: destination, options: .atomic, originalContentsURL: nil)
+                marks?.put(on: destination)
             } catch { writeError = error }
         }
         if let error = coordinationError ?? writeError as NSError? { throw error }

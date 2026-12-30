@@ -345,15 +345,25 @@ actor ImageExporter {
                            size: CGSize(width: m.width, height: m.height))
         guard let image = pixels.cropping(to: frame), image.width == m.width, image.height == m.height,
               image.bitsPerComponent == source.depth else { throw OriginalError.incompatible }
+        var updated = source
         let data = try autoreleasepool {
             guard let file = try? Data(contentsOf: url), SHA256.hash(data: file) == source.digest,
                   let reader = CGImageSourceCreateWithData(file as CFData, nil) else { throw OriginalError.changed }
             let offset = CGPoint(x: frame.minX + source.layerOrigin.x, y: frame.minY + source.layerOrigin.y)
-            let output = source.displayP3 ? try displayP3PNG(image, reader: reader, offset: offset) : image
+            var output = image
+            if source.displayP3 {
+                // Once the file has been saved over, what an undo brings back has its wide colors only in the opened one.
+                var references = [(reader: reader, offset: offset)]
+                if let opened = source.opened {
+                    guard let first = CGImageSourceCreateWithData(opened as CFData, nil) else { throw OriginalError.incompatible }
+                    references.append((first, frame.origin))
+                }
+                output = try displayP3PNG(image, references: references)
+                updated.opened = source.opened ?? file
+            }
             let raster = ExportRaster(image: output, resolution: m.resolution ?? 72)
             return try directImageData(raster, source: source, reader: reader)
         }
-        var updated = source
         updated.layerOrigin = layer.transform.origin
         updated.digest = SHA256.hash(data: data)
         try Task.checkCancellation()
@@ -365,18 +375,21 @@ actor ImageExporter {
 
     /// A trip through the editor's sRGB working space clips saturated P3 colors. Compare against the
     /// same conversion used on import, keeping original P3 pixels wherever the edit didn't touch them.
-    private func displayP3PNG(_ image: CGImage, reader: CGImageSource, offset: CGPoint) throws -> CGImage {
+    /// `references`: the files to compare with, and where in each the image begins; a later one's pixels go over an earlier one's.
+    private func displayP3PNG(_ image: CGImage, references: [(reader: CGImageSource, offset: CGPoint)]) throws -> CGImage {
         let w = image.width, h = image.height
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-        guard let original = CGImageSourceCreateImageAtIndex(reader, 0, nil),
-              let p3 = original.colorSpace, p3.name == CGColorSpace.displayP3,
+        guard let p3 = CGColorSpace(name: CGColorSpace.displayP3),
               let output = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                      space: p3, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw OriginalError.incompatible }
         output.setBlendMode(.copy)
         output.draw(image, in: bounds)
-        let frame = CGRect(origin: offset, size: bounds.size)
-        if CGRect(x: 0, y: 0, width: original.width, height: original.height).contains(frame) {
+        for (reader, offset) in references {
+            guard let original = CGImageSourceCreateImageAtIndex(reader, 0, nil),
+                  original.colorSpace?.name == CGColorSpace.displayP3 else { throw OriginalError.incompatible }
+            let frame = CGRect(origin: offset, size: bounds.size)
+            guard CGRect(x: 0, y: 0, width: original.width, height: original.height).contains(frame) else { continue }
             guard let crop = original.cropping(to: frame) else { throw OriginalError.incompatible }
             let rows = min(h, 128)
             let working = try BrushRaster.context(width: w, height: rows, mask: false)
@@ -501,7 +514,9 @@ actor ImageExporter {
                           let current = try? Data(contentsOf: target), SHA256.hash(data: current) == digest
                     else { throw OriginalError.changed }
                 }
+                let marks = FileMarks(of: target)
                 try data.write(to: target, options: .atomic)
+                marks?.put(on: target)
             } catch { writeError = error }
         }
         if let error = coordinationError ?? writeError { throw error }

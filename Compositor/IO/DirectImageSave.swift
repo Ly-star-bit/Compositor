@@ -24,6 +24,8 @@ nonisolated enum DirectImageSave {
         var digest: SHA256.Digest
         var displayP3 = false
         var layerOrigin: CGPoint = .zero
+        /// A Display P3 file as it was opened, kept once a save has written over it.
+        var opened: Data?
     }
 
     /// Selection changes, for example, advance undo history without changing anything in a JPEG.

@@ -230,6 +230,49 @@ struct DirectImageSaveTests {
         }
     }
 
+    @Test func undoneAfterASaveWideColorsComeBack() async throws {
+        try await withDirectSave { folder in
+            let url = folder.appendingPathComponent("Screenshot.png")
+            let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+            func context() throws -> CGContext {
+                try #require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 256,
+                    space: p3, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            }
+            /// The file's colors at a place under the stroke and one beside it.
+            func colors() throws -> [[UInt8]] {
+                let reader = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+                let read = try context()
+                read.draw(try #require(CGImageSourceCreateImageAtIndex(reader, 0, nil)), in: CGRect(x: 0, y: 0, width: 64, height: 48))
+                let bytes = try #require(read.data).assumingMemoryBound(to: UInt8.self)
+                return [(30, 20), (30, 44)].map { x, y in (0..<4).map { bytes[(y * 64 + x) * 4 + $0] } }
+            }
+            let picture = try context()
+            picture.setFillColor(try #require(CGColor(colorSpace: p3, components: [0, 1, 0, 1])))
+            picture.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+            try write(#require(picture.makeImage()), to: url)
+            let workspace = ProjectWorkspace()
+            await workspace.receive([url])
+            let session = workspace.current.session
+            try #require(session.originalImage?.source.displayP3 == true)
+            session.selectTool(.brush)
+            session.brushSettings = BrushSettings(diameter: 12, hardness: 1, red: 0, green: 0, blue: 1)
+            session.beginBrush(at: CGPoint(x: 10, y: 20))
+            session.continueBrush(at: CGPoint(x: 50, y: 20))
+            await session.finishBrush()
+            try #require(await workspace.current.controller.save())
+            let painted = try colors()
+            #expect(painted[0][2] > 230 && painted[1] == [0, 255, 0, 255])
+            session.undo()
+            try #require(session.isModified)
+            try #require(await workspace.current.controller.save())
+            #expect(try colors() == [[0, 255, 0, 255], [0, 255, 0, 255]])
+            // And the stroke again, over the file that has the green back.
+            session.redo()
+            try #require(await workspace.current.controller.save())
+            #expect(try colors() == painted)
+        }
+    }
+
     @Test func promisedPNGDropNeverSavesToTheTemporaryCopy() async throws {
         try await withDirectSave { folder in
             let url = folder.appendingPathComponent("Promise.png")
