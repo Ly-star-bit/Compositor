@@ -656,8 +656,10 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         // What the landmarks have wrong of the lips and the eyes is put right by the same look at the picture as the body's skin is found by.
         let corrects = options.eyes || options.catchLight || options.teeth || options.lips
         let bodies = Later { wantsBody ? BodySkin.bodies(in: image) : [] }
+        // And what color alone takes for the face's skin is taken out of it by that look.
+        let isOnSkin = options.smoothing || options.blemishes || options.tone || options.glow || options.pores || options.deShine || options.wrinkles || options.dimension
         let seen = Later { () -> (skin: PeopleSegments?, people: BodySkin.People?) in
-            guard wantsBody || corrects else { return (nil, nil) }
+            guard wantsBody || corrects || isOnSkin else { return (nil, nil) }
             let segments = try BodySkin.segments(in: image, width: size.width, height: size.height, find: finders.segments)
             return (segments, wantsBody && segments == nil ? BodySkin.people(in: image) : nil)
         }
@@ -669,17 +671,19 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
                                 includeShine: options.deShine, includeWrinkles: options.wrinkles, others: others)
         }
         let firstMasks = try masksFor(first), small = try more.value()
-        guard let masks = small.isEmpty ? firstMasks : try masksFor(small, others: firstMasks) else { return nil }
+        guard var found = small.isEmpty ? firstMasks : try masksFor(small, others: firstMasks) else { return nil }
         let faces = (first + small).sorted { $0.bounds.midX < $1.bounds.midX }
         let faceWidth = faces.map(\.bounds.width).max() ?? CGFloat(image.width) / 4
+        let framed = faces.compactMap { face in FaceFrame(face.scaled(by: size.factor)).map { (face: face, frame: $0) } }
+        let near = Later { try seen.value().skin?.nearer(to: faces.map(\.bounds), in: image, find: finders.segments) }
+        let strange = try found.keepToSkin(by: near.value(), places: framed.map { FacePlace(box: $0.face.scaled(by: size.factor).bounds, frame: $0.frame) }, pixels: workPixels)
+        let masks = found
         var build = AutoPortraitBuild(masks: masks, smooth: nil, spot: nil, tone: nil, faceWidth: faceWidth)
         let scale = Double(masks.width) / Double(max(1, image.width))
-        let framed = faces.compactMap { face in FaceFrame(face.scaled(by: size.factor)).map { (face: face, frame: $0) } }
         let frames = framed.map(\.frame)
         // Each face is worked on at its own size, and what is under it with it.
         let places = framed.map { FacePlace(box: $0.face.bounds, frame: $0.frame) }
         let faceSizes = FaceSizes(places, width: image.width, height: image.height, shown: masks.face.union(masks.skin)), hasSizes = !faceSizes.own.isEmpty
-        let near = Later { try seen.value().skin?.nearer(to: faces.map(\.bounds), in: image, find: finders.segments) }
         let parts = Later { corrects ? finders.features(image, framed.map(\.face.bounds)) : [] }
         let corrected = Later { () -> FaceMaskSet in
             guard corrects, let found = try near.value() else { return masks }
@@ -689,8 +693,8 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         }
         /// The largest face and those near it keep the least radii they always had; a smaller one's go lower, or they would be too much for it.
         @Sendable func isLarge(_ width: CGFloat) -> Bool { width >= faceWidth * FaceSizes.alike }
-        @Sendable func field(_ skin: MaskPlane, _ sizes: FaceSizes, _ sigma: @escaping (Double) -> Double) throws -> CGImage? {
-            try FaceMasks.skinColorField(pixels: workPixels, skin: skin, sizes: sizes, scale: scale, sigma: sigma, width: masks.width, height: masks.height)
+        @Sendable func field(_ skin: MaskPlane, _ sizes: FaceSizes, keepsFreckles: Bool = false, _ sigma: @escaping (Double) -> Double) throws -> CGImage? {
+            try FaceMasks.skinColorField(pixels: workPixels, skin: skin, sizes: sizes, scale: scale, keepsFreckles: keepsFreckles, sigma: sigma, width: masks.width, height: masks.height)
         }
         let body = Later { () -> (BodySkin.Found, CGImage?)? in
             guard wantsBody else { return nil }
@@ -700,9 +704,10 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
                                           people: { try BodySkin.completed(people ?? BodySkin.people(in: image), in: image, faces: places) }) { index in
                 (corrects ? try? parts.value()[index] : finders.features(image, [framed[index].face.bounds])[0]).flatMap { FaceFeatures($0, factor: 1) }?.agrees(with: framed[index].face) == true
             }
-            guard let found else { return nil }
+            guard var found else { return nil }
+            if let strange { found.skin = found.skin.subtracting(strange); found.eased = found.eased.subtracting(strange) }
             // Averaged more broadly than the face's color, and over its skin too: the neck's goes over into the face's at the jaw.
-            return (found, options.bodyTone ? try field(masks.skin.union(found.skin), FaceSizes(places, width: image.width, height: image.height, shown: found.skin)) {
+            return (found, options.bodyTone ? try field(masks.skin.union(found.skin), FaceSizes(places, width: image.width, height: image.height, shown: found.skin), keepsFreckles: true) {
                 max(2, $0 / 8)
             } : nil)
         }
@@ -720,7 +725,7 @@ nonisolated struct AutoPortraitBuild: @unchecked Sendable {
         let tone = Later {
             // The skin's own color averaged broadly enough to dissolve blotches and redness, put back as color only. Only skin
             // goes into the average, so the lips, hair and background beside it don't tint the skin's edge.
-            options.tone ? try field(masks.skin, faceSizes) { max(2, $0 / 14) } : nil
+            options.tone ? try field(masks.skin, faceSizes, keepsFreckles: true) { max(2, $0 / 14) } : nil
         }
         var settings = SkinSmoothingSettings()
         // All of it: how much shows is the layer's opacity.

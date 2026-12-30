@@ -1174,7 +1174,7 @@ nonisolated enum FaceMasks {
     }
 
     /// A `weights`-weighted copy of `values` (0…255 each) as bytes, for a blur that is a weighted average.
-    private static func weighted(_ values: [Float], _ weights: MaskPlane) -> MaskPlane {
+    static func weighted(_ values: [Float], _ weights: MaskPlane) -> MaskPlane {
         var plane = MaskPlane(width: weights.width, height: weights.height)
         for i in values.indices { plane.data[i] = UInt8(min(255, max(0, (values[i] * Float(weights.data[i]) / 255).rounded()))) }
         return plane
@@ -1183,7 +1183,7 @@ nonisolated enum FaceMasks {
     /// The weighted average of `values` about each pixel, from `blurred`, the blur of `weighted(values, weights)`, and
     /// `weightBlur`, the blur of the weights: blur(x·w) / blur(w), so what carries no weight (lips, hair, background)
     /// counts for nothing in the average.
-    private static func average(_ blurred: MaskPlane, _ weightBlur: MaskPlane, at i: Int) -> Float {
+    static func average(_ blurred: MaskPlane, _ weightBlur: MaskPlane, at i: Int) -> Float {
         Float(blurred.data[i]) / max(0.004, Float(weightBlur.data[i]) / 255)
     }
 
@@ -1250,7 +1250,9 @@ nonisolated enum FaceMasks {
 
     /// The skin's own color, smoothed: every pixel the weighted average of the skin round it (`sigma` pixels), so lips, hair
     /// and background take no part; as an image the size of the working pixels, beyond the skin the face's mean skin color.
-    static func skinColorField(pixels: [UInt8], skin: MaskPlane, sigma: Double, width: Int, height: Int) throws -> CGImage? {
+    /// With `faceWidth`, in those pixels, freckles and moles are in their own color: in the skin's, as dark as they are, they
+    /// would be gray.
+    static func skinColorField(pixels: [UInt8], skin: MaskPlane, sigma: Double, faceWidth: Double? = nil, width: Int, height: Int) throws -> CGImage? {
         guard let box = box(of: skin, over: 60, margin: Int(sigma * 2)) else { return nil }
         let w = box.x1 - box.x0, h = box.y1 - box.y0
         var weight = skin.cropped(x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1)
@@ -1270,6 +1272,7 @@ nonisolated enum FaceMasks {
         let mean = (0..<3).map { UInt8(min(255, sum[$0] / total)) }
         let weightBlur = weight.blurred(sigma: sigma)
         let blurred = channels.map { weighted($0, weight).blurred(sigma: sigma) }
+        let spots = try faceWidth.map { try freckles(channels, weight: weight, faceWidth: $0) }
         let context = try BrushRaster.context(width: width, height: height, mask: false)
         guard let data = context.data?.assumingMemoryBound(to: UInt8.self) else { throw ExportError.render }
         for y in 0..<height {
@@ -1282,9 +1285,10 @@ nonisolated enum FaceMasks {
                 let j = y * w + x
                 // A little of the mean where the weight is thin, so a pixel with almost no skin near it stays sensible.
                 let share = min(1, Float(weightBlur.data[j]) / 255 / 0.15)
+                let spot = spots?[j] ?? 0
                 for c in 0..<3 {
-                    let value = average(blurred[c], weightBlur, at: j)
-                    row[(box.x0 + x) * 4 + c] = UInt8(min(255, max(0, value * share + Float(mean[c]) * (1 - share))))
+                    let value = average(blurred[c], weightBlur, at: j) * share + Float(mean[c]) * (1 - share)
+                    row[(box.x0 + x) * 4 + c] = UInt8(min(255, max(0, value + (channels[c][j] - value) * spot)))
                 }
             }
         }
@@ -1292,14 +1296,15 @@ nonisolated enum FaceMasks {
     }
 
     /// The same with `sigma` of each face's own width, both in the working pixels, `scale` of those to one of the photo's.
-    static func skinColorField(pixels: [UInt8], skin: MaskPlane, sizes: FaceSizes, scale: Double, sigma: (Double) -> Double,
+    static func skinColorField(pixels: [UInt8], skin: MaskPlane, sizes: FaceSizes, scale: Double, keepsFreckles: Bool = false, sigma: (Double) -> Double,
                                width: Int, height: Int) throws -> CGImage? {
-        guard let whole = try skinColorField(pixels: pixels, skin: skin, sigma: sigma(Double(sizes.largest) * scale), width: width, height: height) else { return nil }
+        guard let whole = try skinColorField(pixels: pixels, skin: skin, sigma: sigma(Double(sizes.largest) * scale),
+                                              faceWidth: keepsFreckles ? Double(sizes.largest) * scale : nil, width: width, height: height) else { return nil }
         return try sizes.blended([whole], width: width, height: height, scale: CGFloat(scale), reach: { sigma(Double($0) * scale) * 3.2 }) { face, part in
             let columns = Int(part.minX)..<Int(part.maxX), rows = Int(part.minY)..<Int(part.maxY)
             let field = try skinColorField(pixels: Self.part(of: pixels, width: width, columns: columns, rows: rows),
                                            skin: skin.cropped(x0: columns.lowerBound, y0: rows.lowerBound, x1: columns.upperBound, y1: rows.upperBound),
-                                           sigma: sigma(Double(face.width) * scale), width: columns.count, height: rows.count)
+                                           sigma: sigma(Double(face.width) * scale), faceWidth: keepsFreckles ? Double(face.width) * scale : nil, width: columns.count, height: rows.count)
             // Without skin of its own to read, the larger faces' stands.
             return [try field ?? PortraitPixels.part(whole, part)]
         }[0]
