@@ -70,6 +70,19 @@ import Testing
         #expect(after.skin.data == before.skin.data && strange == nil)
     }
 
+    /// What is kept clear about lips goes by the face they are in, not by a larger one beside it.
+    @Test func aClothAtASmallFacesMouthIsNoSkinBesideALargeFace() throws {
+        let cloth = CGRect(x: 470, y: 359, width: 20, height: 10)
+        var masks = FaceMaskSet(width: Self.width, height: Self.height)
+        masks.boxes = [CGRect(x: 40, y: 60, width: 300, height: 360), CGRect(x: 450, y: 300, width: 60, height: 72)]
+        for box in masks.boxes { for y in Int(box.minY)..<Int(box.maxY) { for x in Int(box.minX)..<Int(box.maxX) { masks.skin.data[y * Self.width + x] = 255 } } }
+        for y in 350..<356 { for x in 470..<490 { masks.lips.data[y * Self.width + x] = 255 } }
+        let pixels = [UInt8](repeating: 0, count: Self.width * Self.height * 4).indices.map { [216, 168, 140, 255][$0 % 4] as UInt8 }
+        _ = try masks.keepToSkin(by: Self.segments(cloth), places: masks.boxes.map { FacePlace(box: $0) }, pixels: pixels)
+        #expect(value(masks.skin, 480, 364) < 10)
+        #expect(value(masks.skin, 480, 340) == 255 && value(masks.skin, 200, 200) == 255)
+    }
+
     /// Petals pass for skin with the finder too.
     @Test func aFlowerHasFarMoreColorThanTheSkin() throws {
         for found in [Self.segments(.null), nil] {

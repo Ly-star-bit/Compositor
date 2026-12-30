@@ -28,7 +28,7 @@ extension FaceMaskSet {
         guard isSeen.count == places.count, isSeen.contains(true) else { return }
         let hair = try found.plane(.hair, width: width, height: height), beard = try found.plane(.beard, width: width, height: height)
         // Lids and lips are no skin to it, and it takes a little of what is about them along.
-        let features = [eyeWhites, irises, lids, lips].reduce(brows) { $0.union($1) }.grown(by: max(1, Int(places.map(\.width).max()! * 0.03)))
+        let features = [eyeWhites, irises, lids, lips].reduce(brows) { $0.union($1) }.grown(by: 0.03, of: places)
         let light = tones(places: places, seen: seen, pixels: pixels)
         var out = MaskPlane(width: width, height: height)
         pixels.withUnsafeBufferPointer { buffer in
@@ -65,6 +65,23 @@ extension FaceMaskSet {
     }
 }
 
+private extension MaskPlane {
+    /// The mask wider all round by `share` of the width of whichever of `places` each part of it is on.
+    nonisolated func grown(by share: CGFloat, of places: [FacePlace]) -> MaskPlane {
+        let radii = places.map { max(1, Int($0.width * share)) }
+        guard let most = radii.max() else { return self }
+        var result = grown(by: most)
+        for radius in Set(radii) where radius < most {
+            let own = grown(by: radius)
+            for y in 0..<height { for x in 0..<width {
+                let i = y * width + x
+                if result.data[i] > own.data[i], radii[FacePlace.owner(Float(x), Float(y), of: places)] == radius { result.data[i] = own.data[i] }
+            } }
+        }
+        return result
+    }
+}
+
 extension FaceMasks {
     /// What lies on `skin` and has far more color than the skin of whoever it is on: petals, a glove. Skin in the shade, an ear, a
     /// lid or a flush have some more too, but hardly ever as much, and a spot that does is small. Nil when there is nothing.
@@ -79,7 +96,7 @@ extension FaceMasks {
         var color = [Float](repeating: 0, count: w * h), light = color, owner = [UInt8](repeating: 255, count: w * h)
         var own = [[(color: Float, light: Float)]](repeating: [], count: places.count)
         // Lips are redder than any skin, and so is the edge of them.
-        let lips = faces.lips.grown(by: max(1, Int(places.map(\.width).max()! * 0.03)))
+        let lips = faces.lips.grown(by: 0.03, of: places)
         small.pixels.withUnsafeBufferPointer { buffer in
             for y in 0..<h { for x in 0..<w where skin.data[at(x, y)] > 100 && lips.data[at(x, y)] < 40 {
                 let i = y * w + x, c = ycc(buffer.baseAddress! + i * 4), px = (Float(x) + 0.5) * step, py = (Float(y) + 0.5) * step

@@ -23,11 +23,33 @@ nonisolated struct MaskPlane: Sendable {
         draw(context)
         guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { throw ExportError.render }
         var plane = MaskPlane(width: width, height: height)
-        for y in 0..<height {
-            let row = bytes + y * context.bytesPerRow
-            for x in 0..<width { plane.data[y * width + x] = row[x] }
+        plane.data.withUnsafeMutableBufferPointer { data in
+            for y in 0..<height { (data.baseAddress! + y * width).update(from: bytes + y * context.bytesPerRow, count: width) }
         }
         return plane
+    }
+
+    /// Every value as `value` makes it of this mask's and `other`'s there. Through pointers, as writing an array's elements one by
+    /// one checks each time whether it is shared.
+    @inline(__always) private func with(_ other: MaskPlane, _ value: (UInt8, UInt8) -> UInt8) -> MaskPlane {
+        var result = self
+        precondition(other.data.count >= data.count)
+        result.data.withUnsafeMutableBufferPointer { result in
+            other.data.withUnsafeBufferPointer { other in
+                for i in result.indices { result[i] = value(result[i], other[i]) }
+            }
+        }
+        return result
+    }
+
+    /// Every value as `value` makes it, worked out once for each there can be.
+    private func mapped(_ value: (UInt8) -> UInt8) -> MaskPlane {
+        let table = (0...255).map { value(UInt8($0)) }
+        var result = self
+        result.data.withUnsafeMutableBufferPointer { result in
+            table.withUnsafeBufferPointer { table in for i in result.indices { result[i] = table[Int(result[i])] } }
+        }
+        return result
     }
 
     static func polygon(_ points: [CGPoint], width: Int, height: Int) throws -> MaskPlane {
@@ -68,10 +90,18 @@ nonisolated struct MaskPlane: Sendable {
     fileprivate var covered: (columns: Range<Int>, rows: Range<Int>)? {
         data.withUnsafeBufferPointer { data in
             var left = width, right = 0, top = height, bottom = 0
+            guard let start = data.baseAddress else { return nil }
             for y in 0..<height {
-                let row = data[(y * width)..<((y + 1) * width)]
-                guard let first = row.firstIndex(where: { $0 > 0 }), let last = row.lastIndex(where: { $0 > 0 }) else { continue }
-                left = min(left, first - y * width); right = max(right, last - y * width + 1)
+                // Most rows of most masks are empty: eight pixels at a time, up to the first that isn't.
+                let row = start + y * width, bytes = UnsafeRawPointer(row)
+                var first = 0
+                while first + 8 <= width, bytes.loadUnaligned(fromByteOffset: first, as: UInt64.self) == 0 { first += 8 }
+                while first < width, row[first] == 0 { first += 1 }
+                guard first < width else { continue }
+                var last = width
+                while last - 8 >= first, bytes.loadUnaligned(fromByteOffset: last - 8, as: UInt64.self) == 0 { last -= 8 }
+                while row[last - 1] == 0 { last -= 1 }
+                left = min(left, first); right = max(right, last)
                 top = min(top, y); bottom = y + 1
             }
             return right > left ? (left..<right, top..<bottom) : nil
@@ -80,9 +110,7 @@ nonisolated struct MaskPlane: Sendable {
 
     /// Where both are: the product, as coverages.
     func multiplied(by other: MaskPlane) -> MaskPlane {
-        var result = self
-        for i in data.indices { result.data[i] = UInt8((Int(data[i]) * Int(other.data[i]) + 127) / 255) }
-        return result
+        with(other) { UInt8((UInt32($0) * UInt32($1) + 127) / 255) }
     }
 
     /// The mask `radius` pixels wider all round.
@@ -109,28 +137,22 @@ nonisolated struct MaskPlane: Sendable {
 
     /// What this covers that `other` doesn't.
     func subtracting(_ other: MaskPlane) -> MaskPlane {
-        var result = self
-        for i in data.indices { result.data[i] = UInt8((Int(data[i]) * (255 - Int(other.data[i])) + 127) / 255) }
-        return result
+        with(other) { UInt8((UInt32($0) * (255 - UInt32($1)) + 127) / 255) }
     }
 
     func union(_ other: MaskPlane) -> MaskPlane {
-        var result = self
-        for i in data.indices { result.data[i] = max(data[i], other.data[i]) }
-        return result
+        with(other) { max($0, $1) }
     }
 
     /// Both together: the sum, as coverages that share an edge add up to the whole there.
     func adding(_ other: MaskPlane) -> MaskPlane {
-        var result = self
-        for i in data.indices { result.data[i] = UInt8(min(255, Int(data[i]) + Int(other.data[i]))) }
-        return result
+        with(other) { UInt8(min(255, UInt32($0) + UInt32($1))) }
     }
 
     /// The part of the mask in columns `x0..<x1` and rows `y0..<y1`, as a mask of its own.
     func cropped(x0: Int, y0: Int, x1: Int, y1: Int) -> MaskPlane {
         var result = MaskPlane(width: x1 - x0, height: y1 - y0)
-        for y in y0..<y1 { for x in x0..<x1 { result.data[(y - y0) * result.width + (x - x0)] = data[y * width + x] } }
+        for y in y0..<y1 { result.data.replaceSubrange((y - y0) * (x1 - x0)..<(y - y0 + 1) * (x1 - x0), with: data[y * width + x0..<y * width + x1]) }
         return result
     }
 
@@ -141,24 +163,26 @@ nonisolated struct MaskPlane: Sendable {
 
     /// `part`, with its top left at `x0`, `y0`, over this: the more of the two everywhere.
     mutating func lay(_ part: MaskPlane, x0: Int, y0: Int) {
-        for y in 0..<part.height {
-            let from = y * part.width, to = (y0 + y) * width + x0
-            for x in 0..<part.width { data[to + x] = max(data[to + x], part.data[from + x]) }
+        let width = width, size = (width: part.width, height: part.height)
+        precondition(x0 >= 0 && y0 >= 0 && x0 + part.width <= width && y0 + part.height <= height)
+        data.withUnsafeMutableBufferPointer { data in
+            part.data.withUnsafeBufferPointer { part in
+                for y in 0..<size.height {
+                    let from = y * size.width, to = (y0 + y) * width + x0
+                    for x in 0..<size.width { data[to + x] = max(data[to + x], part[from + x]) }
+                }
+            }
         }
     }
 
-    /// Every value times `factor` (0…1).
     /// The mask the other way round: what it hides, it shows.
     func inverted() -> MaskPlane {
-        var result = self
-        for i in result.data.indices { result.data[i] = 255 - result.data[i] }
-        return result
+        mapped { 255 - $0 }
     }
 
+    /// Every value times `factor` (0…1).
     func scaled(by factor: Double) -> MaskPlane {
-        var result = self
-        for i in data.indices { result.data[i] = UInt8(min(255, max(0, (Double(data[i]) * factor).rounded()))) }
-        return result
+        mapped { UInt8(min(255, max(0, (Double($0) * factor).rounded()))) }
     }
 
     /// The mask as an 8-bit gray image, the form a layer mask takes, stretched smoothly to `width` × `height`.
@@ -541,8 +565,12 @@ nonisolated enum FaceMasks {
             let seen = plane.scaled(by: Double(frame.sight(of: side)))
             let clip = Float(min(1, (1 - frame.breadth) / 0.15))
             var result = seen
-            for i in result.data.indices where seen.data[i] > 0 {
-                result.data[i] = UInt8(Float(seen.data[i]) * (1 - clip * (1 - min(1, Float(faceShape.data[i]) / 160))))
+            result.data.withUnsafeMutableBufferPointer { result in
+                faceShape.data.withUnsafeBufferPointer { shape in
+                    for i in result.indices where result[i] > 0 {
+                        result[i] = UInt8(Float(result[i]) * (1 - clip * (1 - min(1, Float(shape[i]) / 160))))
+                    }
+                }
             }
             return result
         }
@@ -1075,22 +1103,42 @@ nonisolated enum FaceMasks {
         let radius = max(1, Int(((box - 1) / 2).rounded()))
         let size = Float(radius * 2 + 1)
         var current = values, scratch = [Float](repeating: 0, count: values.count)
-        func pass(_ source: [Float], into target: inout [Float], horizontal: Bool) {
-            let lines = horizontal ? height : width, length = horizontal ? width : height
-            let step = horizontal ? 1 : width, stride = horizontal ? width : 1
-            for line in 0..<lines {
-                let base = line * stride
+        func alongRows(_ source: UnsafeBufferPointer<Float>, into target: UnsafeMutableBufferPointer<Float>) {
+            for y in 0..<height {
+                let base = y * width
                 var sum: Float = 0
-                for k in -radius...radius { sum += source[base + min(length - 1, max(0, k)) * step] }
-                for i in 0..<length {
-                    target[base + i * step] = sum / size
-                    sum += source[base + min(length - 1, i + radius + 1) * step] - source[base + max(0, i - radius) * step]
+                for k in -radius...radius { sum += source[base + min(width - 1, max(0, k))] }
+                for x in 0..<width {
+                    target[base + x] = sum / size
+                    sum += source[base + min(width - 1, x + radius + 1)] - source[base + max(0, x - radius)]
                 }
             }
         }
-        for _ in 0..<3 {
-            pass(current, into: &scratch, horizontal: true)
-            pass(scratch, into: &current, horizontal: false)
+        // All the columns side by side, a row at a time, as the pixels lie in memory.
+        var columnSums = [Float](repeating: 0, count: width)
+        func downColumns(_ source: UnsafeBufferPointer<Float>, into target: UnsafeMutableBufferPointer<Float>, _ sums: UnsafeMutableBufferPointer<Float>) {
+            sums.update(repeating: 0)
+            for k in -radius...radius {
+                let row = min(height - 1, max(0, k)) * width
+                for x in 0..<width { sums[x] += source[row + x] }
+            }
+            for y in 0..<height {
+                let base = y * width, next = min(height - 1, y + radius + 1) * width, last = max(0, y - radius) * width
+                for x in 0..<width {
+                    target[base + x] = sums[x] / size
+                    sums[x] += source[next + x] - source[last + x]
+                }
+            }
+        }
+        current.withUnsafeMutableBufferPointer { current in
+            scratch.withUnsafeMutableBufferPointer { scratch in
+                columnSums.withUnsafeMutableBufferPointer { sums in
+                    for _ in 0..<3 {
+                        alongRows(UnsafeBufferPointer(current), into: scratch)
+                        downColumns(UnsafeBufferPointer(scratch), into: current, sums)
+                    }
+                }
+            }
         }
         return current
     }
@@ -1176,7 +1224,14 @@ nonisolated enum FaceMasks {
     /// A `weights`-weighted copy of `values` (0…255 each) as bytes, for a blur that is a weighted average.
     static func weighted(_ values: [Float], _ weights: MaskPlane) -> MaskPlane {
         var plane = MaskPlane(width: weights.width, height: weights.height)
-        for i in values.indices { plane.data[i] = UInt8(min(255, max(0, (values[i] * Float(weights.data[i]) / 255).rounded()))) }
+        precondition(values.count == plane.data.count && weights.data.count == plane.data.count)
+        plane.data.withUnsafeMutableBufferPointer { plane in
+            values.withUnsafeBufferPointer { values in
+                weights.data.withUnsafeBufferPointer { weights in
+                    for i in plane.indices { plane[i] = UInt8(min(255, max(0, (values[i] * Float(weights[i]) / 255).rounded()))) }
+                }
+            }
+        }
         return plane
     }
 
