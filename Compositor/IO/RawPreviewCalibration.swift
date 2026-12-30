@@ -122,7 +122,63 @@ nonisolated enum RawPreviewCalibration {
             currentCost = cost(next)
             if sqrt(currentCost / Double(count)) < 0.008 { break }
         }
-        let bestRMS = sqrt(currentCost / Double(count))
+        var bestRMS = sqrt(currentCost / Double(count))
+        // A preview in a camera style or LUT the decoder knows nothing of matches neither exposure nor color
+        // exactly: moving the temperature to make up for its tone curve turns the photo red. When the best match
+        // still leaves that much of the preview unexplained, keep the decoder's temperature and fit only exposure
+        // and tint.
+        if bestRMS > 0.04 {
+            func solve2(_ matrix: [[Double]], _ vector: [Double]) -> [Double]? {
+                let determinant = matrix[0][0] * matrix[1][1] - matrix[0][1] * matrix[1][0]
+                guard abs(determinant) > 1e-12 else { return nil }
+                return [(vector[0] * matrix[1][1] - vector[1] * matrix[0][1]) / determinant,
+                        (matrix[0][0] * vector[1] - matrix[1][0] * vector[0]) / determinant]
+            }
+            var pair: [Float] = [settings.exposure, settings.tint]
+            guard var pairResidual = residual([pair[0], settings.temperature, pair[1]]) else { return nil }
+            var pairCost = cost(pairResidual)
+            let pairSteps: [Float] = [0.35, 12]
+            let pairCaps: [Float] = [1.2, 40]
+            for _ in 0..<6 {
+                var columns: [[Double]] = []
+                columns.reserveCapacity(2)
+                for dimension in 0..<2 {
+                    var perturbed = pair
+                    perturbed[dimension] += pairSteps[dimension]
+                    let changed = [perturbed[0], settings.temperature, perturbed[1]]
+                    guard let values = residual(changed), values.count == count else { return nil }
+                    columns.append((0..<count).map { (values[$0] - pairResidual[$0]) / Double(pairSteps[dimension]) })
+                }
+                var normal = [[Double]](repeating: [Double](repeating: 0, count: 2), count: 2)
+                var gradient = [Double](repeating: 0, count: 2)
+                for i in 0..<count {
+                    for a in 0..<2 {
+                        let value = columns[a][i]
+                        gradient[a] += value * pairResidual[i]
+                        for b in 0..<2 { normal[a][b] += value * columns[b][i] }
+                    }
+                }
+                for a in 0..<2 { normal[a][a] = normal[a][a] * 1.001 + 1e-9 }
+                guard let delta = solve2(normal, gradient.map { -$0 }) else { break }
+                var scale = 1.0
+                for dimension in 0..<2 where abs(delta[dimension]) > Double(pairCaps[dimension]) {
+                    scale = min(scale, Double(pairCaps[dimension]) / abs(delta[dimension]))
+                }
+                let candidate: [Float] = [
+                    min(4, max(-3, pair[0] + Float(delta[0] * scale))),
+                    min(150, max(-150, pair[1] + Float(delta[1] * scale))),
+                ]
+                let changed = [candidate[0], settings.temperature, candidate[1]]
+                guard let next = residual(changed), cost(next) < pairCost else { break }
+                pair = candidate
+                pairResidual = next
+                pairCost = cost(next)
+                if sqrt(pairCost / Double(count)) < 0.008 { break }
+            }
+            parameters = [pair[0], settings.temperature, pair[1]]
+            currentCost = pairCost
+            bestRMS = sqrt(currentCost / Double(count))
+        }
         guard bestRMS < baseRMS * 0.7, bestRMS < 0.16 else { return nil }
         let correction = Correction(exposure: parameters[0] - settings.exposure,
                                     temperatureOffset: parameters[1] - settings.temperature,
