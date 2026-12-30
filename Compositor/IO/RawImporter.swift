@@ -22,6 +22,12 @@ nonisolated struct RawDevelopSettings: Equatable, Sendable {
     var lensCorrection = false
     /// Detail brought back in highlights the camera only partly clipped (one or two channels blown).
     var highlightRecovery = false
+    /// What the camera's own preview shows differently from the decoder's starting point: exposure in stops and
+    /// white balance shifts, worked out from the file's embedded preview and added when the file is developed, so
+    /// its first look matches the camera's.
+    var previewExposure: Float = 0
+    var previewTemperatureOffset: Float = 0
+    var previewTintOffset: Float = 0
     /// What the camera itself chose, so Reset has somewhere to go back to.
     var asShotTemperature: Float = 5000
     var asShotTint: Float = 0
@@ -170,6 +176,11 @@ nonisolated enum RawImporter {
         settings.supportsNoiseReduction = filter.isLuminanceNoiseReductionSupported
         settings.supportsLensCorrection = filter.isLensCorrectionSupported
         settings.supportsHighlightRecovery = filter.isHighlightRecoverySupported
+        if let correction = RawPreviewCalibration.fit(filter, settings: settings, context: context) {
+            settings.previewExposure = correction.exposure
+            settings.previewTemperatureOffset = correction.temperatureOffset
+            settings.previewTintOffset = correction.tintOffset
+        }
         return settings
     }
 
@@ -205,9 +216,9 @@ nonisolated enum RawImporter {
 
     /// Applies the settings to a filter that already holds the decoded frame, and reads the pixels out.
     fileprivate static func render(_ filter: CIRAWFilter, settings: RawDevelopSettings, sixteenBit: Bool = false) -> CGImage? {
-        filter.exposure = settings.exposure
-        filter.neutralTemperature = settings.temperature
-        filter.neutralTint = settings.tint
+        filter.exposure = settings.exposure + settings.previewExposure
+        filter.neutralTemperature = min(50000, max(2000, settings.temperature + settings.previewTemperatureOffset))
+        filter.neutralTint = min(150, max(-150, settings.tint + settings.previewTintOffset))
         filter.boostAmount = settings.boost
         if settings.supportsNoiseReduction { filter.luminanceNoiseReductionAmount = settings.noiseReduction }
         if settings.supportsLensCorrection { filter.isLensCorrectionEnabled = settings.lensCorrection }
