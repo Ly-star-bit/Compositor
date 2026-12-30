@@ -16,8 +16,8 @@ struct ContentView: View {
     @State private var filterPanel = FloatingPanelController(name: "filterPanel", sharing: "editPanel")
     @State private var effectsPanel = FloatingPanelController(name: "effectsPanel", sharing: "editPanel")
     @State private var isDropTargeted = false
-    /// The window's width, so the tab strip can use the toolbar's free space. Until it's known, the least there is: a strip
-    /// too wide at first has the toolbar put itself and what is over the column in a menu.
+    /// The window's width, which limits the column's. Until it's known, the least there is: a column too wide at first
+    /// has the toolbar put what is over it in a menu.
     @State private var windowWidth: CGFloat = 800
     /// What was dragged, as far as this window has room for it.
     private var shownColumnWidth: Binding<Double> {
@@ -188,10 +188,12 @@ struct ContentView: View {
             if let workspace = applicationDelegate?.workspace {
                 ToolbarItem(placement: .navigation) {
                     ProjectTabStrip(workspace: workspace, newButton: AnyView(newCanvasButton))
-                        // As wide as the toolbar allows: the window less the traffic lights before it and the column's
-                        // pages after it. Bounded, so adding tabs never pushes those aside; those with no room are
-                        // behind a menu of their own instead.
-                        .frame(width: max(200, windowWidth - shownColumnWidth.wrappedValue - 136), height: 34, alignment: .center)
+                        // The toolbar gives it the room left between the traffic lights and the column's pages, in the
+                        // same pass as it places those, so nothing shifts as the window is resized. A width worked out
+                        // here from the window's arrived a pass late. Tabs with no room are behind a menu of their own.
+                        .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 34)
+                        .background(ToolbarItemStretch())
                 }
                 .sharedBackgroundVisibility(.hidden)
             } else {
@@ -546,6 +548,8 @@ struct ToolHint: View {
         case .brush:
             session.brushMode == .erase
                 ? String(localized: "Drag to erase · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 opacity · Escape cancel · Space to pan")
+                : session.brushKind == .light && !session.isMaskSelected
+                ? session.lightBrushAction + " · " + String(localized: "D black and white · X swap · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 opacity · Escape cancel")
                 : String(localized: "Drag to paint · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 opacity · Escape cancel · Space to pan")
         case .blur:
             session.blurMode == .blur

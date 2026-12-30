@@ -281,7 +281,11 @@ final class EditorSession {
     var projectURL: URL?
     /// The image file the document began as, opened or dropped into an empty window: until the document is saved as a
     /// project, Export offers that file's name, folder and format, so editing a PNG and writing it back is quick.
-    @ObservationIgnored var sourceImageURL: URL?
+    @ObservationIgnored var sourceImageURL: URL? {
+        didSet { if sourceImageURL != oldValue { originalImage = nil } }
+    }
+    /// That file as it was opened, when Save can write back to it (see `DirectImageSave`).
+    @ObservationIgnored var originalImage: DirectImageSave.Original?
     /// What the camera recorded for the picture the document began as, read while that file was open: shown under
     /// the histogram panel, never saved in a project, so a document opened from disk has none.
     var exposureInfo: ExposureInfo?
@@ -376,7 +380,9 @@ final class EditorSession {
         }
     }
     var viewport = CanvasViewport()
-    var tool: NavigationTool = .move
+    var tool: NavigationTool = .move {
+        didSet { if tool != oldValue { focusedBrushTipField = nil } }
+    }
     var collapsedGroupIDs: Set<UUID> = []
     /// The Layers panel's search text and type filter (see LayerType). Panel state, not saved with the project.
     var layerSearchText = ""
@@ -452,6 +458,8 @@ final class EditorSession {
     var hiddenSelectionEdges: DocumentSelection?
     /// The copies an Option-drag made, and what was selected before it, so Escape can take them away again.
     @ObservationIgnored var transformDuplicate: (copies: [UUID], source: Set<UUID>, primary: UUID?)?
+    enum BrushTipField { case size, hardness }
+    var focusedBrushTipField: BrushTipField?
     var brushSettings = BrushSettings() { didSet { refreshGradient() } }
     var spotHealingMode: SpotHealingMode = .contentAware
     /// Spot Healing: from every visible layer up to the active one rather than the active layer alone.
@@ -475,8 +483,11 @@ final class EditorSession {
     var brushKind = BrushKind.airbrush {
         didSet {
             guard brushKind != oldValue else { return }
-            brushKindSizes[oldValue] = brushSettings.diameter
-            if let size = brushKindSizes[brushKind] { brushSettings.diameter = size }
+            focusedBrushTipField = nil
+            let from = Self.tipFamily(tool, oldValue), to = Self.tipFamily(tool, brushKind)
+            if from == .brush { brushKindSizes[oldValue] = brushSettings.diameter }
+            switchTip(from: from, to: to)
+            if to == .brush, let size = brushKindSizes[brushKind] { brushSettings.diameter = size }
         }
     }
     @ObservationIgnored var brushKindSizes: [BrushKind: CGFloat] = [.pen: 6, .pencil: 4]
@@ -490,12 +501,29 @@ final class EditorSession {
     /// stroke has started — the offset from brush to source that aligned strokes keep.
     var cloneSource: CGPoint?
     var cloneSettings = CloneSettings()
-    /// The brush tip (size, hardness, opacity) of the side not in use: Clone Stamp keeps its own,
-    /// soft by default, while Brush and Spot Healing share theirs.
-    /// The tips of the brush families not in use: Clone Stamp and Smear each keep their own size, hardness and
-    /// opacity (both starting soft); the other brushes share one.
-    @ObservationIgnored var parkedBrushTips: [Int: (diameter: CGFloat, hardness: CGFloat, opacity: CGFloat)] = [1: (40, 0, 1), 2: (40, 0, 1)]
-    static func tipFamily(_ tool: NavigationTool) -> Int { tool == .cloneStamp ? 1 : tool == .blur ? 2 : 0 }
+    /// The tips (size, hardness, opacity) of the brush families not in use: Clone Stamp, Smear and the Light brush each
+    /// keep their own, all starting soft; the other brushes share one. Light's stays out of Spot Healing too.
+    enum TipFamily: CaseIterable { case brush, light, clone, smear }
+    @ObservationIgnored var parkedBrushTips: [TipFamily: (diameter: CGFloat, hardness: CGFloat, opacity: CGFloat)] = [
+        .clone: (40, 0, 1), .smear: (40, 0, 1), .light: (200, 0, 1)
+    ]
+    static func tipFamily(_ tool: NavigationTool, _ kind: BrushKind) -> TipFamily {
+        switch tool {
+        case .cloneStamp: .clone
+        case .blur: .smear
+        case .spotHealing: .brush
+        default: kind == .light ? .light : .brush
+        }
+    }
+    private func switchTip(from: TipFamily, to: TipFamily) {
+        guard from != to, let parked = parkedBrushTips[to] else { return }
+        parkedBrushTips[from] = (brushSettings.diameter, brushSettings.hardness, brushSettings.opacity)
+        var settings = brushSettings
+        settings.diameter = parked.diameter
+        settings.hardness = parked.hardness
+        settings.opacity = parked.opacity
+        brushSettings = settings
+    }
     @ObservationIgnored var cloneOffset: CGSize?
     /// What Clone Stamp copies from, sampling all layers.
     @ObservationIgnored let shownComposite = ShownComposite()
@@ -674,6 +702,8 @@ final class EditorSession {
     var colorPicker: ColorPickerState?
     var brushError: String?
     var brushRevision = 0
+    /// When the canvas has no layers, Light creates one for the stroke and discards it on cancellation.
+    @ObservationIgnored var firstBrushLayerID: UUID?
     /// Not observed by the UI, so controls don't dim for the length of every stroke;
     /// a stroke keeps the settings it started with, so edits made mid-stroke are harmless.
     @ObservationIgnored var brushStroke: BrushStroke? { didSet { resumeFileRequests() } }
@@ -735,15 +765,7 @@ final class EditorSession {
         // A Liquify session holds a copy of the layer and its offsets on the GPU: let them go with the tool, keeping the
         // freeze mask for when Liquify comes back to the layer.
         if value != .blur { liquifySession?.releaseWorkingCopy() }
-        let from = Self.tipFamily(tool), to = Self.tipFamily(value)
-        if from != to, let parked = parkedBrushTips[to] {
-            parkedBrushTips[from] = (brushSettings.diameter, brushSettings.hardness, brushSettings.opacity)
-            var settings = brushSettings
-            settings.diameter = parked.diameter
-            settings.hardness = parked.hardness
-            settings.opacity = parked.opacity
-            brushSettings = settings
-        }
+        switchTip(from: Self.tipFamily(tool, brushKind), to: Self.tipFamily(value, brushKind))
         tool = value
         if value == .shape { adoptShapeKindFromSelection() }
         if value.isBrushTool { _ = MetalBrushCoverage.shared }
@@ -759,12 +781,12 @@ final class EditorSession {
         brushKind = other.brushKind
         brushKindSizes = other.brushKindSizes
         // Each family of brushes has a tip of its own: the one in the other tab's hand may be parked here.
-        func tip(_ family: Int) -> (diameter: CGFloat, hardness: CGFloat, opacity: CGFloat)? {
+        func tip(_ family: TipFamily) -> (diameter: CGFloat, hardness: CGFloat, opacity: CGFloat)? {
             let settings = other.brushSettings
-            return family == Self.tipFamily(other.tool) ? (settings.diameter, settings.hardness, settings.opacity) : other.parkedBrushTips[family]
+            return family == Self.tipFamily(other.tool, other.brushKind) ? (settings.diameter, settings.hardness, settings.opacity) : other.parkedBrushTips[family]
         }
-        let family = Self.tipFamily(tool)
-        for parked in 0...2 where parked != family { parkedBrushTips[parked] = tip(parked) }
+        let family = Self.tipFamily(tool, brushKind)
+        for parked in TipFamily.allCases where parked != family { parkedBrushTips[parked] = tip(parked) }
         var settings = other.brushSettings
         if let tip = tip(family) { (settings.diameter, settings.hardness, settings.opacity) = tip }
         brushSettings = settings
@@ -1322,6 +1344,7 @@ final class EditorSession {
 
     private struct ImportRequest {
         let files: [(url: URL, scoped: Bool)]
+        let directSave: Bool
         let point: CGPoint?
         let raws: RawSeries
         let rawOverrides: ((RawDevelopSettings) throws -> RawDevelopSettings)?
@@ -1329,8 +1352,9 @@ final class EditorSession {
     }
     private var pendingImports: [ImportRequest] = []
 
-    /// `raws`: the RAW files these came with, when they're brought in one at a time.
-    func importImages(_ urls: [URL], at point: CGPoint? = nil, raws: RawSeries? = nil) async {
+    /// `raws`: the RAW files these came with, when they're brought in one at a time. `allowDirectSave`: false for a
+    /// temporary copy, which Save must not write back to.
+    func importImages(_ urls: [URL], at point: CGPoint? = nil, raws: RawSeries? = nil, allowDirectSave: Bool = true) async {
         // A folder brings in the images directly inside it, in name order. Its sandbox grant covers them, so it's
         // held until they're all in.
         var folders: [URL] = []
@@ -1351,7 +1375,8 @@ final class EditorSession {
         if brushStroke != nil { await finishBrush() }
         cancelCrop()
         commitTransform()
-        _ = await enqueueImport(urls, at: point, raws: raws ?? RawSeries(urls), rawOverrides: nil)
+        _ = await enqueueImport(urls, at: point, directSave: allowDirectSave && folders.isEmpty && urls.count == 1
+            && DirectImageSave.isEnabled, raws: raws ?? RawSeries(urls), rawOverrides: nil)
     }
 
     /// A single unattended import. Keep the overrides with this request, so a drop
@@ -1361,13 +1386,13 @@ final class EditorSession {
         return await enqueueImport([url], at: nil, raws: RawSeries([url]), rawOverrides: overrides)
     }
 
-    private func enqueueImport(_ urls: [URL], at point: CGPoint?, raws: RawSeries,
+    private func enqueueImport(_ urls: [URL], at point: CGPoint?, directSave: Bool = false, raws: RawSeries,
                                rawOverrides: ((RawDevelopSettings) throws -> RawDevelopSettings)?) async -> String? {
         // Hold sandbox grants while requests wait behind an in-progress decode.
         let files = urls.map { (url: $0, scoped: $0.startAccessingSecurityScopedResource()) }
         await waitForProjectAccess()
         return await withCheckedContinuation { completion in
-            pendingImports.append(ImportRequest(files: files, point: point, raws: raws, rawOverrides: rawOverrides, completion: completion))
+            pendingImports.append(ImportRequest(files: files, directSave: directSave, point: point, raws: raws, rawOverrides: rawOverrides, completion: completion))
             if !isImporting {
                 isImporting = true
                 Task { await drainImports() }
@@ -1379,6 +1404,7 @@ final class EditorSession {
         var failures: [String] = []
         while !pendingImports.isEmpty {
           let request = pendingImports.removeFirst()
+          var original: DirectImageSave.Source?
           var rawError: String?
           let psdOnly = request.files.allSatisfy { PSDReader.matches($0.0) }
           beginEdit(psdOnly ? "Import Photoshop File" : "Import")
@@ -1491,6 +1517,10 @@ final class EditorSession {
                     }
                     if !(await finishPSDReading(imported.conversions)) { continue }
                     try insertPhotoshop(imported, named: url.deletingPathExtension().lastPathComponent, centeredAt: point)
+                } else if startsDocument, request.directSave, DirectImageSave.format(for: url) != nil {
+                    let (asset, source) = try await ImageImporter.shared.openImage(url, remainingPixels: DocumentLimits.documentPixelBudget)
+                    insert(asset)
+                    original = source
                 } else {
                     let asset = try await ImageImporter.shared.decode(url, remainingPixels: DocumentLimits.documentPixelBudget - usedPixels)
                     insert(asset, centeredAt: point)
@@ -1502,6 +1532,11 @@ final class EditorSession {
             }
           }
           endEdit()
+          if let original, let document, let layer = document.layers.first, let image = layer.asset?.image {
+              originalImage = DirectImageSave.Original(source: original, image: image, transform: layer.transform,
+                                                       size: document.size, resolution: document.resolution)
+              history.markSaved()
+          }
           request.completion.resume(returning: rawError)
         }
         isImporting = false

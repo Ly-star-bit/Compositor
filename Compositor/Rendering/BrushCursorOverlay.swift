@@ -1,7 +1,7 @@
 import AppKit
 
 final class BrushCursorOverlay: NSView {
-    private var circle: CGRect?
+    private(set) var circle: CGRect?
     /// Clone Stamp's source crosshair, in view points.
     private var marker: CGPoint?
     /// Clone Stamp's preview of what a click would stamp, drawn inside the circle.
@@ -10,8 +10,8 @@ final class BrushCursorOverlay: NSView {
     /// One click's coverage (white with alpha), which shapes the preview's edge to the brush hardness.
     private var tip: CGImage?
     private static let markerReach: CGFloat = 7
-    /// While hardness is being dragged: the fraction of the radius painted at full strength, shown as an inner ring.
-    private var hardness: CGFloat?
+    /// The fraction of the radius painted at full strength, shown as an inner ring.
+    private(set) var hardness: CGFloat?
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func update(point: CGPoint?, diameter: CGFloat, sample: CGPoint? = nil, preview: CGImage? = nil,

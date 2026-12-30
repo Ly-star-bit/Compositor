@@ -62,7 +62,7 @@ AI apps that speak MCP, such as ChatGPT, Claude and Claude Code, can work in Com
 
 ### Painting and retouching
 - Brush with size, hardness, opacity and smoothing, in Paint or Erase mode (B and E), and Shift for straight lines. Dragging with Control and Option held, or with the right button, resizes any brush on the canvas; with Shift it sets the hardness
-- Three brushes: Airbrush (soft, with hardness), Pen (smooth ink that tapers at its ends) and Pencil (graphite on the paper's grain, building up as you go over it)
+- Four brushes: Airbrush (soft, with hardness), Pen (smooth ink that tapers at its ends), Pencil (graphite on the paper's grain, building up as you go over it) and the Light Brush (dodge and burn in color). It reads the visible tones on the selected layer and below it as you paint. Try a blank Normal layer above a photo to keep the strokes separate. On transparency, it paints a glow or shadow. Middle gray is neutral. Press D for black and white and X to swap.
 - Pen pressure for the Brush's size and opacity, on a graphics tablet; the Pen and Pencil follow it on their own
 - Spot Healing Brush (content-aware), on the layer itself or sampling all layers, so the healing can sit on an empty layer above the photo
 - Clone Stamp, aligned or not, sampling one layer or all of them

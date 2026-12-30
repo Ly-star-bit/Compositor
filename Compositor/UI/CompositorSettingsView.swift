@@ -106,9 +106,12 @@ struct SettingsWindowMarker: NSViewRepresentable {
 
 private struct GeneralSettings: View {
     @AppStorage(CompositorAppearance.defaultsKey) private var appearance = CompositorAppearance.dark
+    @AppStorage(DirectImageSave.defaultsKey) private var directImageSave = false
+    @AppStorage(DirectImageSave.qualityKey) private var jpegQuality = DirectImageSave.defaultQuality
     @AppStorage(MCPAccess.defaultsKey) private var access = MCPAccess.undecided
     @State private var language = AppLanguage.chosen
     @State private var offersRestart = false
+    private let directImageSaveDescription = String(localized: "Open a compatible PNG or JPEG, then press ⌘S to overwrite the original. Layered images and unsupported edits save as .comp projects.")
     private let mcpDescription = String(localized: "Lets AI apps view and edit your open projects.")
 
     var body: some View {
@@ -155,6 +158,29 @@ private struct GeneralSettings: View {
                 }
                 RecentFilesSettings()
                 AutosaveSettings()
+                SettingsCard {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Save edits to original images").font(SettingsText.title)
+                            Text(directImageSaveDescription).noteStyle()
+                        }
+                        .accessibilityHidden(true)
+                        Spacer()
+                        Toggle("Save edits to original images", isOn: $directImageSave)
+                            .toggleStyle(.studioSwitch).labelsHidden()
+                            .accessibilityHint(directImageSaveDescription)
+                    }
+                    if directImageSave {
+                        Divider()
+                        HStack {
+                            Text("JPEG quality").font(SettingsText.title)
+                            Spacer()
+                            AppSlider(value: $jpegQuality, in: 1...100, step: 1).frame(width: 150)
+                                .accessibilityLabel("JPEG quality")
+                            Text("\(Int(jpegQuality))%").monospacedDigit().frame(width: 48, alignment: .trailing)
+                        }
+                    }
+                }
                 SettingsCard {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {

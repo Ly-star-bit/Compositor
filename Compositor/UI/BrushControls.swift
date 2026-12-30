@@ -2,11 +2,26 @@ import SwiftUI
 
 struct BrushControls: View {
     @Bindable var session: EditorSession
+    /// The size or hardness field being typed in, whose circle the canvas shows meanwhile.
+    @FocusState private var tipField: EditorSession.BrushTipField?
+    private var brushHelp: String {
+        guard session.brushKind == .light else {
+            return String(localized: "The Airbrush is soft, with Hardness to firm it up. The Pen lays smooth ink that tapers; the Pencil lays graphite that builds up on the paper’s grain. The Light Brush dodges and burns in color")
+        }
+        if session.isMaskSelected { return String(localized: "Paint the mask in black or white. Press X to switch.") }
+        if session.brushMode == .erase { return String(localized: "Erase with the Light Brush’s tip. Press B to paint again.") }
+        return String(localized: "Light reads the visible tones on this layer and below. Bright colors dodge, dark colors burn, and middle gray is neutral. Transparent areas get a glow or shadow. Press D for black and white, then X to swap.")
+    }
+
     var body: some View {
         StudioOptionsBar(session.tool == .spotHealing ? "Spot Healing" : session.tool == .cloneStamp ? "Clone Stamp"
                          : session.tool == .blur ? (session.blurMode == .liquify ? "Liquify" : session.blurMode == .blur ? "Blur" : "Smear")
                          : session.brushMode == .erase ? "Eraser" : "Brush", session: session) { options }
         .toolHeaderBar().releasesFocusOnCommit(session)
+        .onChange(of: tipField) { _, field in session.focusedBrushTipField = field }
+        .onChange(of: session.tool) { tipField = nil }
+        .onChange(of: session.brushKind) { tipField = nil }
+        .onDisappear { session.focusedBrushTipField = nil }
         .disabled(session.showsBusy)
     }
 
@@ -21,15 +36,15 @@ struct BrushControls: View {
             }
             // After Paint and Erase, which Tab switches: the tip serves both.
             StudioOption("kind", "Brush", rank: 50) {
-                StudioBarMenu(title: "Brush", shows: session.brushKind.rawValue.localized, selection: $session.brushKind) {
+                StudioBarMenu(title: "Brush", shows: session.brushKind.title, selection: $session.brushKind) {
                     ForEach(BrushKind.allCases, id: \.self) { kind in
-                        Label(kind.rawValue.localized, systemImage: kind.symbol).tag(kind)
+                        Label(kind.title, systemImage: kind.symbol).tag(kind)
                     }
                 } chosen: {
                     Image(systemName: session.brushKind.symbol)
-                    Text(session.brushKind.rawValue.localized)
+                    Text(session.brushKind.title)
                 }
-                .help("The Airbrush is soft, with Hardness to firm it up. The Pen lays smooth ink that tapers; the Pencil lays graphite that builds up on the paper’s grain")
+                .help(brushHelp)
             }
         }
         if session.tool == .blur {
@@ -78,6 +93,7 @@ struct BrushControls: View {
                 TextField("Size", value: Binding<Double>(get: { Double(session.brushSettings.diameter) },
                                                          set: { session.brushSettings.diameter = $0.isFinite ? CGFloat(min(2000, max(1, $0))) : 40 }),
                           format: .number.precision(.fractionLength(0)))
+                .focused($tipField, equals: .size)
                 .arrowSteps(value: { Double(session.brushSettings.diameter) },
                             change: { session.brushSettings.diameter = CGFloat(min(2000, max(1, $0))) })
                 .onChange(of: session.brushSettings.diameter) { _, value in
@@ -87,13 +103,13 @@ struct BrushControls: View {
         }
         // A pen's pressure, as Photoshop's buttons beside Size and Opacity: only once a tablet pen has
         // been used since the app opened.
-        if session.tool == .brush, session.brushKind == .airbrush, PenInput.shared.seen {
+        if session.tool == .brush, session.brushKind.isRound, PenInput.shared.seen {
             pressure("pressureSize", String(localized: "Pressure for size"), $session.brushSettings.pressureSize,
                      help: String(localized: "Pen pressure sets the size: a light touch paints a thinner line"))
         }
         // A pencil is always hard, so Hardness has nothing to do with Anti-alias off. The Pen and Pencil
         // have edges of their own.
-        if session.tool != .brush || session.brushKind == .airbrush {
+        if session.tool != .brush || session.brushKind.isRound {
             StudioOption("hardness", rank: session.tool == .spotHealing ? 90 : 80, naming: .before) {
                 Text("Hardness").scrubbable(sensitivity: 0.01, value: $session.brushSettings.hardness, range: 0...1)
             } content: {
@@ -103,6 +119,7 @@ struct BrushControls: View {
                         TextField("Hardness", value: Binding<Double>(get: { Double(session.brushSettings.hardness * 100) },
                                                                      set: { session.brushSettings.hardness = $0.isFinite ? CGFloat(min(1, max(0, $0 / 100))) : 1 }),
                                   format: .number.precision(.fractionLength(0)))
+                        .focused($tipField, equals: .hardness)
                         .arrowSteps(value: { Double(session.brushSettings.hardness * 100) },
                                     change: { session.brushSettings.hardness = CGFloat(min(1, max(0, $0 / 100))) })
                     }
@@ -127,7 +144,7 @@ struct BrushControls: View {
                 }
             }
         }
-        if session.tool == .brush, session.brushKind == .airbrush, PenInput.shared.seen {
+        if session.tool == .brush, session.brushKind.isRound, PenInput.shared.seen {
             pressure("pressureOpacity", String(localized: "Pressure for opacity"), $session.brushSettings.pressureOpacity,
                      help: String(localized: "Pen pressure sets the opacity: a light touch paints fainter, up to the brush’s Opacity"))
         }
@@ -177,7 +194,7 @@ struct BrushControls: View {
                 }
             }
         }
-        if session.tool == .brush, session.brushKind == .airbrush {
+        if session.tool == .brush, session.brushKind.isRound {
             StudioOption("antialias", rank: 30) {
                 Toggle("Anti-alias", isOn: $session.brushSettings.antialiased)
                     .help("Smooth edges; turn off for hard pixel edges, like a pencil")

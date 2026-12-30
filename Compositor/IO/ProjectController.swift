@@ -41,6 +41,10 @@ final class ProjectController {
         // So does a stroke still being healed.
         await session.healingLanded()
         guard begin() else { return false }
+        if let direct = await prepareDirectImageSave(asNew: asNew) {
+            session.isProjectBusy = false
+            return await writeDirectImage(direct)
+        }
         let prepared = await prepareSave(asNew: asNew)
         // Only the snapshot (and the Save panel) holds the tools. The document is captured, so editing can go on
         // while the package is written in the background, as in Photoshop.
@@ -343,10 +347,57 @@ final class ProjectController {
         gridPanel.close()
     }
 
-    private func saveCurrent(asNew: Bool = false) async -> Bool {
-        guard session.document != nil else { return true }
-        guard let prepared = await prepareSave(asNew: asNew) else { return false }
-        return await write(prepared.snapshot, to: prepared.destination, revision: prepared.revision)
+    private struct ImageSave {
+        let original: DirectImageSave.Original
+        let snapshot: ProjectSnapshot
+        let revision: UUID
+    }
+
+    /// Check eligibility once, before showing the close prompt. The prompt and Save must agree on the destination.
+    private func prepareDirectImageSave(asNew: Bool = false) async -> ImageSave? {
+        guard !asNew, session.projectURL == nil, DirectImageSave.isEnabled, let original = session.originalImage,
+              session.sourceImageURL == original.source.target.url, session.document?.layers.count == 1,
+              let snapshot = session.projectSnapshot() else { return nil }
+        let source = original.source
+        let revision = session.history.currentRevision
+        let compatible = await Task.detached(priority: .userInitiated) {
+            DirectImageSave.target(for: snapshot, source: source.target.url, projectURL: nil) == source.target
+                && (source.depth == 16) == (snapshot.images.values.first?.deep != nil)
+        }.value
+        return compatible ? ImageSave(original: original, snapshot: snapshot, revision: revision) : nil
+    }
+
+    private func writeDirectImage(_ save: ImageSave) async -> Bool {
+        if save.original.matches(save.snapshot) {
+            session.history.markSaved(save.revision)
+            workspace?.autosave?.saveFinished(session)
+            return true
+        }
+        workspace?.autosave?.saveBegan(session)
+        let task = Task { @MainActor [self] () -> Bool in
+            let source = save.original.source
+            let destination = source.target.url
+            let scoped = destination.startAccessingSecurityScopedResource()
+            defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+            do {
+                let m = save.snapshot.manifest
+                guard let layer = m.layers.first, let image = save.snapshot.images[layer.id]?.image else { return false }
+                let written = try await ImageExporter.shared.exportDirect(save.snapshot, source: source)
+                session.originalImage = DirectImageSave.Original(source: written, image: image, transform: layer.transform,
+                    size: CGSize(width: m.width, height: m.height), resolution: m.resolution ?? 72)
+                session.history.markSaved(save.revision)
+                workspace?.autosave?.saveFinished(session)
+                saveGeneration += 1
+                return true
+            } catch {
+                await showError(String(localized: "Couldn’t overwrite “\(destination.lastPathComponent)”"), error: error)
+                return false
+            }
+        }
+        writing = task
+        let saved = await task.value
+        if writing == task { writing = nil }
+        return saved
     }
 
     /// The document as it is now, and where it goes: asks with the Save panel when it has no file yet (or Save As).
@@ -514,20 +565,36 @@ final class ProjectController {
         // A save still writing finishes before the project can be closed or replaced, so its file is never cut short.
         await finishWriting()
         guard session.isModified || session.holdsEffectsWork, session.document != nil else { return true }
-        let response = if let answer { answer } else { await askToSave() }
+        // What the effects panel holds makes it a project: an image file can't keep it.
+        let direct = session.holdsEffectsWork ? nil : await prepareDirectImageSave()
+        if let direct, direct.original.matches(direct.snapshot) { return await writeDirectImage(direct) }
+        // A Save answered before the panel's work was in the document didn't say it would replace the original: asked again.
+        let response = if let answer, direct == nil || answer != .alertFirstButtonReturn { answer }
+            else { await askToSave(replacing: direct?.original.source.target.url) }
         // Asked about while the effects panel is open, as Camera Raw's is: Cancel leaves it as it was, and either other
         // answer is its OK too.
         if response != .alertSecondButtonReturn { session.finishEffectsEditing(commit: true) }
-        if response == .alertFirstButtonReturn { return await saveCurrent() }
+        if response == .alertFirstButtonReturn {
+            if let direct { return await writeDirectImage(direct) }
+            guard let prepared = await prepareSave(asNew: false) else { return false }
+            return await write(prepared.snapshot, to: prepared.destination, revision: prepared.revision)
+        }
         return response == .alertThirdButtonReturn
     }
 
-    private func askToSave() async -> NSApplication.ModalResponse {
+    /// `original`: the image file Save would write over, which the question then names.
+    private func askToSave(replacing original: URL? = nil) async -> NSApplication.ModalResponse {
         if let answersSaving { return await answersSaving() }
         let alert = NSAlert()
-        alert.messageText = String(localized: "Save changes to \(savePromptName)?")
-        alert.informativeText = String(localized: "Your changes will be lost if you don’t save them.")
-        alert.addButton(withTitle: String(localized: "Save"))
+        if let original {
+            alert.messageText = String(localized: "Overwrite “\(original.lastPathComponent)”?")
+            alert.informativeText = String(localized: "Saving will replace the original image. To keep both, cancel and choose File › Save As.")
+            alert.addButton(withTitle: String(localized: "Overwrite"))
+        } else {
+            alert.messageText = String(localized: "Save changes to \(savePromptName)?")
+            alert.informativeText = String(localized: "Your changes will be lost if you don’t save them.")
+            alert.addButton(withTitle: String(localized: "Save"))
+        }
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.addButton(withTitle: String(localized: "Don’t Save"))
         return await show(alert)
@@ -550,19 +617,20 @@ final class ProjectController {
     private struct Incoming {
         let files: [(URL, Bool)]
         let point: CGPoint?
+        let allowDirectSave: Bool
         let completion: CheckedContinuation<Void, Never>
     }
     private var incoming: [Incoming] = []
     private var processing = false
 
-    func receive(_ urls: [URL], at point: CGPoint? = nil) async {
+    func receive(_ urls: [URL], at point: CGPoint? = nil, allowDirectSave: Bool = true) async {
         if let workspace, let tab = workspace.tabs.first(where: { $0.controller === self }) {
-            await workspace.receive(urls, into: tab.id, at: point); return
+            await workspace.receive(urls, into: tab.id, at: point, allowDirectSave: allowDirectSave); return
         }
         guard !urls.isEmpty else { return }
         let files = urls.map { ($0, $0.startAccessingSecurityScopedResource()) }
         await withCheckedContinuation { completion in
-            incoming.append(Incoming(files: files, point: point, completion: completion))
+            incoming.append(Incoming(files: files, point: point, allowDirectSave: allowDirectSave, completion: completion))
             if !processing {
                 processing = true
                 Task { await drainIncoming() }
@@ -583,7 +651,7 @@ final class ProjectController {
                 if let project = projects.first { proceed = await open(project) }
                 if proceed {
                     await session.importImages(urls.filter { $0.pathExtension.lowercased() != "comp" },
-                                               at: projects.isEmpty ? request.point : nil)
+                                               at: projects.isEmpty ? request.point : nil, allowDirectSave: request.allowDirectSave)
                 }
             }
             for (url, scoped) in request.files where scoped { url.stopAccessingSecurityScopedResource() }

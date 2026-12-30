@@ -1690,7 +1690,6 @@
 "That text box exceeds the %@-pixel or %lld-megapixel limit." = "该文本框超出了 %@ 像素或 %lld 百万像素的上限。";
 "The 2012 response. Calibration reaches most of the strength used by Version 6." = "2012 年的响应方式。校准可达到版本 6 所用强度的大部分。";
 "The AI panel uses the one chosen here, and sends it the area you're working on." = "AI 面板使用这里选中的服务，并把你正在编辑的区域发送给它。";
-"The Airbrush is soft, with Hardness to firm it up. The Pen lays smooth ink that tapers; the Pencil lays graphite that builds up on the paper’s grain" = "喷枪质感柔和，可通过硬度调整其边缘。钢笔落墨顺滑且笔锋渐细；铅笔则像石墨一样沿纸张纹理层层累积";
 "The Brush on the neutral gray, soft at 6%: white lightens, X swaps to black, which darkens" = "中性灰上的画笔，柔边、不透明度 6%：白色提亮，按 X 换成黑色压暗";
 "The Brush on the skin smoothing’s mask, soft at 30%: each stroke smooths a little more" = "磨皮层蒙版上的画笔，柔边、不透明度 30%：每刷一笔就更光滑一些";
 "The ComfyUI workflow for %@ finished without an image. It needs a Save Image node." = "“%@”的 ComfyUI 工作流运行完毕但没有图像。工作流中需要一个 Save Image 节点。";
@@ -3221,3 +3220,22 @@
 "A large area goes at its own size to services that take one, for a sharper result. It can cost more." = "区域大时按原尺寸发给支持的服务，结果更清晰，费用可能更高。";
 "Match Color and Grain" = "匹配颜色和颗粒";
 "What’s filled or removed is matched to the color and grain around it." = "填充和移除的结果会自动对齐周围的颜色和颗粒。";
+
+/* Light Brush, saving to the original image */
+"Light Brush" = "光照画笔";
+"Dodge" = "减淡";
+"Burn" = "加深";
+"D black and white · X swap · [ ] or ⌃⌥-drag size · Shift-[ ] hardness · 1–0 opacity · Escape cancel" = "D 恢复黑白 · X 交换颜色 · [ ] 或 ⌃⌥ 拖移调大小 · Shift-[ ] 硬度 · 1–0 不透明度 · Esc 取消";
+"The Airbrush is soft, with Hardness to firm it up. The Pen lays smooth ink that tapers; the Pencil lays graphite that builds up on the paper’s grain. The Light Brush dodges and burns in color" = "喷枪质感柔和，可通过硬度调整其边缘。钢笔落墨顺滑且笔锋渐细；铅笔则像石墨一样沿纸张纹理层层累积。光照画笔可用任意颜色减淡和加深";
+"Paint the mask in black or white. Press X to switch." = "用黑色或白色涂抹蒙版，按 X 切换。";
+"Erase with the Light Brush’s tip. Press B to paint again." = "用光照画笔的笔头擦除，按 B 恢复绘画。";
+"Light reads the visible tones on this layer and below. Bright colors dodge, dark colors burn, and middle gray is neutral. Transparent areas get a glow or shadow. Press D for black and white, then X to swap." = "光照画笔会读取此图层及下方图层的可见明暗：亮色减淡，暗色加深，中灰不起作用；透明处会画出光晕或阴影。按 D 恢复黑白，再按 X 交换。";
+"Save edits to original images" = "将修改存回原图";
+"Open a compatible PNG or JPEG, then press ⌘S to overwrite the original. Layered images and unsupported edits save as .comp projects." = "打开兼容的 PNG 或 JPEG 后，按 ⌘S 直接覆盖原图。有多个图层或原格式存不下的修改，仍存为 .comp 项目。";
+"JPEG quality" = "JPEG 质量";
+"Overwrite “%@”?" = "要覆盖“%@”吗？";
+"Overwrite" = "覆盖";
+"Saving will replace the original image. To keep both, cancel and choose File › Save As." = "存储会替换原图。如果两份都要保留，请取消，然后选择“文件 › 存储为”。";
+"Couldn’t overwrite “%@”" = "无法覆盖“%@”";
+"The original has changed or is no longer available. Use Save As to keep your edits in a separate project." = "原图已被更改或已不存在。请用“存储为”把修改另存为项目。";
+"The original image’s format could not be preserved. Use Save As to keep your edits in a project." = "无法保持原图的格式。请用“存储为”把修改存为项目。";

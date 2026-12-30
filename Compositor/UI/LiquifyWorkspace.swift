@@ -288,9 +288,9 @@ final class LiquifyWorkspaceController {
 private extension EditorSession {
     /// The Liquify brush as it was left in the window, whichever tool each has in hand.
     func takeLiquifyBrush(of other: EditorSession) {
-        let family = Self.tipFamily(.blur), used = other.brushSettings
-        let tip = Self.tipFamily(other.tool) == family ? (used.diameter, used.hardness, used.opacity) : other.parkedBrushTips[family]
-        if let tip, Self.tipFamily(tool) == family {
+        let family = TipFamily.smear, used = other.brushSettings
+        let tip = Self.tipFamily(other.tool, other.brushKind) == family ? (used.diameter, used.hardness, used.opacity) : other.parkedBrushTips[family]
+        if let tip, Self.tipFamily(tool, brushKind) == family {
             (brushSettings.diameter, brushSettings.hardness, brushSettings.opacity) = tip
         } else if let tip {
             parkedBrushTips[family] = tip

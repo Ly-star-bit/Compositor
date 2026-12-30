@@ -8,12 +8,24 @@ nonisolated enum SpotHealingMode: String, CaseIterable, Sendable, Hashable {
 
 /// The Brush's tips. Each works as it is, with nothing to set: the Airbrush is the soft round brush, with Hardness to
 /// firm it up; the Pen lays smooth ink that tapers at its ends and with a pen's pressure; the Pencil lays graphite that
-/// catches on the paper's grain and builds up as it goes over itself.
+/// catches on the paper's grain and builds up as it goes over itself. Light paints a glow or shadow in the foreground hue.
 nonisolated enum BrushKind: String, CaseIterable, Sendable {
     case airbrush = "Airbrush"
     case pen = "Pen"
     case pencil = "Pencil"
-    var symbol: String { self == .airbrush ? "aqi.medium" : self == .pen ? "scribble.variable" : "pencil" }
+    case light = "Light"
+    var symbol: String {
+        switch self {
+        case .airbrush: "aqi.medium"
+        case .pen: "scribble.variable"
+        case .pencil: "pencil"
+        case .light: "sun.max"
+        }
+    }
+    /// Its name in menus. "Light" alone is the light appearance's.
+    var title: String { self == .light ? String(localized: "Light Brush") : rawValue.localized }
+    /// The round brush, with its hardness, anti-aliasing and pen pressure buttons.
+    var isRound: Bool { self == .airbrush || self == .light }
 }
 
 nonisolated struct BrushSettings: Sendable {
@@ -57,7 +69,8 @@ nonisolated struct BrushSettings: Sendable {
     var tipDiameter: CGFloat { diameter * (1 + 0.35 * feather) }
     // Shared by software dabs and Metal's continuous deposition integral.
     var dabSpacing: CGFloat {
-        kind == .pencil ? max(0.25, tipDiameter * 0.1)
+        if kind == .light { return max(0.25, tipDiameter * 0.025) }
+        return kind == .pencil ? max(0.25, tipDiameter * 0.1)
             : max(0.25, tipDiameter * (hardness >= 1 ? 0.015 : 0.025 + 0.135 * feather))
     }
 
@@ -69,7 +82,7 @@ nonisolated struct BrushSettings: Sendable {
         switch kind {
         case .pen: return (max(pressure, min(1, 0.5 / diameter)), 1)
         case .pencil: return fromPen ? (0.7 + 0.3 * pressure, 0.15 + 1.6 * pow(pressure, 1.5)) : (1, 1)
-        case .airbrush:
+        case .airbrush, .light:
             // Never smaller than a pixel across, so the lightest touch still leaves a line.
             return (pressureSize ? max(pressure, min(1, 1 / diameter)) : 1, pressureOpacity ? pressure : 1)
         }
@@ -238,6 +251,8 @@ final class BrushStroke {
     /// The clone sample replaces what's under the tip rather than drawing over it, so it can also clear pixels. The
     /// stroke's opacity is then the sample's own business.
     var replacesWithClone = false
+    private let light: LightBrush?
+    var lightSample: ((CGContext, CGAffineTransform, CGImage?) -> Void)?
     /// The undo name, when the stroke's kind doesn't say it.
     var editName: String?
     /// The last drawing laid over the whole canvas (a gradient, a fill, a clear), in document coordinates, to draw again
@@ -264,7 +279,13 @@ final class BrushStroke {
     private var tailBackup: [Int: CGImage?] = [:]
     private var distanceToNext: CGFloat = 0
     private(set) var dirtyDocumentRect: CGRect?
-    private struct Tile { let rect: CGRect; let context: CGContext; var image: CGImage?; let base: CGImage? }
+    private struct Tile {
+        let rect: CGRect
+        let context: CGContext
+        var image: CGImage?
+        let base: CGImage?
+        var tones: [UInt16] = []
+    }
     private var tiles: [Int: Tile] = [:]
     private let gpu: MetalBrushCoverage?
     private var gpuTiles: [Int: MetalBrushCoverage.Tile] = [:]
@@ -306,6 +327,7 @@ final class BrushStroke {
         self.layer = layer
         isMask = mask
         self.settings = settings
+        light = settings.kind == .light && !mask && !settings.erasing ? LightBrush(settings) : nil
         self.canvas = CGRect(origin: .zero, size: canvas)
         // A mask on its own placement is painted in its own pixel grid; otherwise the grid is the layer's.
         let placedMask = mask ? layer.mask.flatMap { mask in mask.placement.map { (mask.asset.image, $0) } } : nil
@@ -339,10 +361,7 @@ final class BrushStroke {
         let space = mask ? CGColorSpaceCreateDeviceGray() : CGColorSpace(name: CGColorSpace.sRGB)!
         let components: [CGFloat] = mask ? [settings.red, 1] : [settings.red, settings.green, settings.blue, 1]
         paintColor = CGColor(colorSpace: space, components: components)!
-        let steps = 24
-        let locations = (0...steps).map { CGFloat($0) / CGFloat(steps) }
-        let levels: [CGFloat] = locations.flatMap { [BrushRaster.falloff($0), CGFloat(1)] }
-        falloff = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: levels, locations: locations, count: locations.count)
+        falloff = Self.tipGradient(strength: 1)
         source = mask ? layer.mask?.asset.image : layer.asset?.image
         let scaleX = hypot(pixelToDocument.a, pixelToDocument.b)
         let scaleY = hypot(pixelToDocument.c, pixelToDocument.d)
@@ -356,6 +375,13 @@ final class BrushStroke {
         let stampDiameter = settings.tipDiameter / min(1, scaleX, scaleY)
         stamp = gpu == nil && settings.kind != .pencil && settings.antialiased && gridTip == nil && stampDiameter <= Self.stampLimit
             ? try Self.tip(diameter: stampDiameter, hardness: settings.hardness, falloff: falloff) : nil
+    }
+
+    private static func tipGradient(strength: CGFloat) -> CGGradient? {
+        let steps = 24
+        let locations = (0...steps).map { CGFloat($0) / CGFloat(steps) }
+        let levels: [CGFloat] = locations.flatMap { [strength * BrushRaster.falloff($0), CGFloat(1)] }
+        return CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: levels, locations: locations, count: locations.count)
     }
 
     /// The tip as grayscale coverage: white at full strength, fading to black at the rim.
@@ -679,7 +705,7 @@ final class BrushStroke {
             if coverage[key] == nil {
                 coverage[key] = try BrushRaster.context(width: Int(tile.rect.width), height: Int(tile.rect.height), mask: true)
                 gpuTiles[key] = try gpu.tile(width: Int(tile.rect.width), height: Int(tile.rect.height),
-                                             capped: settings.pressureOpacity && settings.hardness < 1)
+                                             capped: settings.pressureOpacity && settings.hardness < 1 && light == nil)
             }
             work.append((gpuTiles[key]!, tile.rect, coverage[key]!))
         }
@@ -778,8 +804,6 @@ final class BrushStroke {
                 let dirty = (dirtyTiles[key] ?? local).integral.intersection(local)
                 dirtyTiles[key] = nil
                 guard !dirty.isNull, !dirty.isEmpty else { continue }
-                guard let mask = settings.kind == .pencil ? try grained(coverage, key: key, tile: tile.rect) : coverage.makeImage()
-                else { throw ExportError.render }
                 tile.context.saveGState()
                 tile.context.clip(to: dirty)
                 tile.context.clear(dirty)
@@ -791,24 +815,30 @@ final class BrushStroke {
                     tile.context.concatenate(pixelToDocument)
                     tile.context.translateBy(x: tile.rect.minX, y: tile.rect.minY)
                 }
-                if let clone, !isMask || isBlur {
-                    // Clone Stamp: the sample, shifted by the source offset, painted through the coverage.
-                    // Where the sample doesn't reach, there's nothing to paint.
-                    if let piece = clonePiece(key, tile: tile.rect, clone: clone) {
-                        drawClone(piece, inGrid: clone.inGrid, coverage: mask, tile: tile.rect, in: tile.context)
-                    }
-                } else if settings.healing, !isMask {
-                    // While painting, the area to heal shows as a dark wash, as in Photoshop;
-                    // `heal()` rebuilds it from its surroundings when the stroke ends.
-                    BrushRaster.fill(Self.healingWash, coverage: mask, in: local, alpha: 0.45, context: tile.context)
-                } else if settings.erasing, !isMask {
-                    // Erasing takes the coverage out of the layer's alpha, leaving the pixels under it transparent.
-                    tile.context.saveGState()
-                    tile.context.setBlendMode(.destinationOut)
-                    BrushRaster.fill(Self.eraseColor, coverage: mask, in: local, alpha: settings.opacity, context: tile.context)
-                    tile.context.restoreGState()
+                if let light {
+                    try light.draw(coverage, sample: tile.tones, in: tile.context)
                 } else {
-                    BrushRaster.fill(paintColor, coverage: mask, in: local, alpha: settings.opacity, context: tile.context)
+                    guard let mask = settings.kind == .pencil ? try grained(coverage, key: key, tile: tile.rect) : coverage.makeImage()
+                    else { throw ExportError.render }
+                    if let clone, !isMask || isBlur {
+                        // Clone Stamp: the sample, shifted by the source offset, painted through the coverage.
+                        // Where the sample doesn't reach, there's nothing to paint.
+                        if let piece = clonePiece(key, tile: tile.rect, clone: clone) {
+                            drawClone(piece, inGrid: clone.inGrid, coverage: mask, tile: tile.rect, in: tile.context)
+                        }
+                    } else if settings.healing, !isMask {
+                        // While painting, the area to heal shows as a dark wash, as in Photoshop;
+                        // `heal()` rebuilds it from its surroundings when the stroke ends.
+                        BrushRaster.fill(Self.healingWash, coverage: mask, in: local, alpha: 0.45, context: tile.context)
+                    } else if settings.erasing, !isMask {
+                        // Erasing takes the coverage out of the layer's alpha, leaving the pixels under it transparent.
+                        tile.context.saveGState()
+                        tile.context.setBlendMode(.destinationOut)
+                        BrushRaster.fill(Self.eraseColor, coverage: mask, in: local, alpha: settings.opacity, context: tile.context)
+                        tile.context.restoreGState()
+                    } else {
+                        BrushRaster.fill(paintColor, coverage: mask, in: local, alpha: settings.opacity, context: tile.context)
+                    }
                 }
                 tile.context.restoreGState()
             }
@@ -853,7 +883,7 @@ final class BrushStroke {
         return piece
     }
 
-    private static func piece(of clone: (image: CGImage, placed: CGRect, inGrid: Bool), render cloneRender: ((CGRect) -> CGImage?)?,
+    static func piece(of clone: (image: CGImage, placed: CGRect, inGrid: Bool), render cloneRender: ((CGRect) -> CGImage?)?,
                               tile: CGRect, pixelToDocument: CGAffineTransform) -> (image: CGImage, placed: CGRect)? {
         let placed = clone.placed
         guard placed.width > 0, placed.height > 0 else { return nil }
@@ -930,6 +960,9 @@ final class BrushStroke {
         let affected = (blit ?? clipped.applying(inverse)).intersection(pixelCanvas)
             .integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
         guard !affected.isNull, !affected.isEmpty else { return }
+        // With .lighten, pressure must scale the gray itself. Repeated translucent white dabs would build to white.
+        let pressedTip = light != nil && dynamics.strength < 1 && settings.hardness < 1
+            ? Self.tipGradient(strength: dynamics.strength) : nil
         let columns = (width + Self.tileSize - 1) / Self.tileSize
         for y in Int(affected.minY) / Self.tileSize...Int(ceil(affected.maxY) - 1) / Self.tileSize {
             for x in Int(affected.minX) / Self.tileSize...Int(ceil(affected.maxX) - 1) / Self.tileSize {
@@ -949,7 +982,7 @@ final class BrushStroke {
                 context.saveGState()
                 if full, let gridTip, let blit {
                     context.clip(to: pixelCanvas.offsetBy(dx: -tile.rect.minX, dy: -tile.rect.minY))
-                    context.setBlendMode(settings.hardness >= 1 ? .lighten : .screen)
+                    context.setBlendMode(settings.hardness >= 1 || light != nil ? .lighten : .screen)
                     context.interpolationQuality = .none
                     context.draw(gridTip, in: blit.offsetBy(dx: -tile.rect.minX, dy: -tile.rect.minY))
                     context.restoreGState()
@@ -960,7 +993,7 @@ final class BrushStroke {
                 context.concatenate(inverse)
                 context.clip(to: canvas)
                 context.setShouldAntialias(settings.antialiased)
-                context.setBlendMode(settings.hardness >= 1 && settings.kind != .pencil ? .lighten : .screen)
+                context.setBlendMode(light != nil || (settings.hardness >= 1 && settings.kind != .pencil) ? .lighten : .screen)
                 if settings.kind == .pencil {
                     // Graphite builds up: each dab lays a little, so one pass lays as much as the GPU's does.
                     let alpha = 1 - exp(-Self.pencilDeposit * dynamics.strength * settings.dabSpacing / max(1, 2 * radius))
@@ -970,7 +1003,7 @@ final class BrushStroke {
                     // Lighten with a gray as strong as the press: the stroke builds to the firmest press, never past it.
                     context.setFillColor(gray: dynamics.strength, alpha: 1)
                     context.fillEllipse(in: circle)
-                } else if let stamp {
+                } else if let stamp, pressedTip == nil {
                     context.setAlpha(dynamics.strength)
                     // Stamp the pre-rendered tip: drawing the falloff procedurally for every
                     // dab (a 60 px brush lays ~14 per mouse move) is what made strokes stutter.
@@ -979,9 +1012,9 @@ final class BrushStroke {
                 } else if settings.hardness >= 1 {
                     context.setFillColor(gray: 1, alpha: 1)
                     context.fillEllipse(in: circle)
-                } else if let falloff {
-                    context.setAlpha(dynamics.strength)
-                    context.drawRadialGradient(falloff, startCenter: point, startRadius: radius * settings.hardness,
+                } else if let gradient = pressedTip ?? falloff {
+                    if pressedTip == nil { context.setAlpha(dynamics.strength) }
+                    context.drawRadialGradient(gradient, startCenter: point, startRadius: radius * settings.hardness,
                         endCenter: point, endRadius: radius, options: [.drawsBeforeStartLocation])
                 }
                 context.restoreGState()
@@ -1030,7 +1063,19 @@ final class BrushStroke {
                 BrushRaster.draw(source, in: initialRect, mask: isMask, context: context)
             }
         }
-        tiles[key] = Tile(rect: rect, context: context, base: context.makeImage())
+        var tile = Tile(rect: rect, context: context, base: context.makeImage())
+        if light != nil {
+            // Capture each tile once, before it has any paint from this stroke.
+            if let lightSample {
+                let reference = try BrushRaster.context(width: context.width, height: context.height, mask: false)
+                let documentToTile = pixelToDocument.translatedBy(x: rect.minX, y: rect.minY).inverted()
+                lightSample(reference, documentToTile, tile.base)
+                tile.tones = try LightBrush.sample(reference)
+            } else {
+                tile.tones = try LightBrush.sample(context)
+            }
+        }
+        tiles[key] = tile
     }
 
     /// Replaces this edit with a gradient over the whole canvas (or the selection),
@@ -1306,7 +1351,7 @@ final class BrushStroke {
 
     /// Painting only adds alpha. Existing content bounds remain valid, so only the
     /// changed 256px tiles need inspecting; there is no full-document bounds scan.
-    func paintSnapshot() throws -> (asset: ImportedImage, transform: LayerTransform, bounds: CGRect) {
+    func paintSnapshot() throws -> (asset: ImportedImage, transform: LayerTransform, bounds: CGRect, hasPixels: Bool) {
         var bounds: CGRect? = source == nil ? nil : sourceRect
         for tile in tiles.values where !isMask {
             guard let bytes = tile.context.data else { throw ExportError.render }
@@ -1321,8 +1366,8 @@ final class BrushStroke {
         let crop = isMask ? committedBounds : bounds ?? committedBounds
         let raster = RasterSnapshot.replacing(source: isMask ? layer.mask?.asset : layer.asset, sourceRect: sourceRect, patches: patches, crop: crop,
                                               isMask: isMask, fill: maskBackground)
-        if !isMask, deepClone != nil, let deep = try deepPainted(layer.asset, crop: crop) {
-            return (try DeepLayer.asset(deep, name: layer.name), transform(for: crop), crop)
+        if !isMask, deepClone != nil || light != nil, let deep = try deepPainted(layer.asset, crop: crop) {
+            return (try DeepLayer.asset(deep, name: layer.name), transform(for: crop), crop, bounds != nil)
         }
         // Painted over a region at once (a Smudge or Liquify result): drawn again over the 16-bit pixels.
         if !isMask, let asset = layer.asset, asset.deep != nil, let paint = canvasPaintAgain(over: crop),
@@ -1332,14 +1377,14 @@ final class BrushStroke {
             wide.saveGState()
             try paint(wide)
             wide.restoreGState()
-            if let painted = wide.makeImage() { return (try DeepLayer.asset(painted, name: layer.name), transform(for: crop), crop) }
+            if let painted = wide.makeImage() { return (try DeepLayer.asset(painted, name: layer.name), transform(for: crop), crop, bounds != nil) }
         }
         let image = try raster.makeImage()
         // A 16-bit layer stays one: its 16-bit pixels are still this raster's base, with the strokes over them.
         let source = isMask ? nil : layer.asset
         let deep = source?.deep.flatMap { raster.base === (source?.raster?.base ?? source?.image) ? $0 : nil }
         return (ImportedImage(image: image, thumbnail: try raster.thumbnail(), name: layer.name, raster: raster, deep: deep),
-                transform(for: crop), crop)
+                transform(for: crop), crop, bounds != nil)
     }
 
     /// What `paintCanvas` drew into each tile, drawn again into a context holding `bounds` of the stroke's grid at once:
@@ -1358,19 +1403,16 @@ final class BrushStroke {
         }
     }
 
-    /// A clone stroke (Blur, Smudge, Liquify) on a 16-bit layer, at 16 bits: the layer's 16-bit pixels with `deepClone`
-    /// painted through each tile's coverage, as `publish` paints `clone` at 8, over `crop` of the stroke's grid. A layer
-    /// without pixels yet starts clear.
+    /// A clone stroke (Blur, Smudge, Liquify) or a Light one on a 16-bit layer, at 16 bits: the layer's 16-bit pixels with
+    /// `deepClone` or the light painted through each tile's coverage, as `publish` paints them at 8, over `crop` of the
+    /// stroke's grid. For a clone stroke, a layer without pixels yet starts clear.
     private func deepPainted(_ asset: ImportedImage?, crop: CGRect) throws -> CGImage? {
-        guard let deepClone else { return nil }
         let deep = try asset.flatMap(DeepLayer.flattened)
-        guard deep != nil || asset == nil else { return nil }
+        guard deep != nil || (asset == nil && deepClone != nil) else { return nil }
         let wide = try DeepLayer.context(width: Int(crop.width), height: Int(crop.height), hdr: deep.map(DeepLayer.isHDR) ?? false)
         if let deep { BrushRaster.draw(deep, in: sourceRect.offsetBy(dx: -crop.minX, dy: -crop.minY), mask: false, context: wide) }
         for (key, tile) in tiles {
-            guard let coverage = coverage[key], let mask = coverage.makeImage(),
-                  let piece = Self.piece(of: deepClone, render: deepCloneRender, tile: tile.rect, pixelToDocument: pixelToDocument)
-            else { continue }
+            guard let coverage = coverage[key] else { continue }
             wide.saveGState()
             wide.translateBy(x: tile.rect.minX - crop.minX, y: tile.rect.minY - crop.minY)
             wide.clip(to: CGRect(origin: .zero, size: tile.rect.size))
@@ -1381,7 +1423,12 @@ final class BrushStroke {
                 wide.concatenate(pixelToDocument)
                 wide.translateBy(x: tile.rect.minX, y: tile.rect.minY)
             }
-            drawClone(piece, inGrid: deepClone.inGrid, coverage: mask, tile: tile.rect, in: wide)
+            if let light {
+                try light.draw(coverage, sample: tile.tones, in: wide)
+            } else if let deepClone, let mask = coverage.makeImage(),
+                      let piece = Self.piece(of: deepClone, render: deepCloneRender, tile: tile.rect, pixelToDocument: pixelToDocument) {
+                drawClone(piece, inGrid: deepClone.inGrid, coverage: mask, tile: tile.rect, in: wide)
+            }
             wide.restoreGState()
         }
         return wide.makeImage()
