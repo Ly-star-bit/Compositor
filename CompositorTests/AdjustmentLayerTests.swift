@@ -132,6 +132,16 @@ import Testing
         await s.beginAdjustmentEditing(id)
         #expect(s.adjustmentEditingID == nil && !s.history.isEditing && s.canEditLayers && s.canStartProjectOperation && s.canUndo)
     }
+    /// A layer's name is typed in the Layers panel, which Canvas Only takes away: Rename Layer isn't offered there, as it would hold the document.
+    @Test func aLayerIsNotRenamedWithoutItsPanel() {
+        let s = EditorSession(); s.createDocument(width: 2, height: 2, emptyLayer: true)
+        #expect(s.canRenameLayer)
+        s.canvasOnly = true
+        #expect(!s.canRenameLayer)
+        s.canvasOnly = false
+        s.selectLayer(nil)
+        #expect(!s.canRenameLayer)
+    }
     @Test func invertAppliesWithoutAnEditor() throws {
         let fixtures = AdjustmentLayerTests()
         let session = EditorSession()

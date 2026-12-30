@@ -1080,6 +1080,8 @@ final class EditorSession {
         }
     }
     var renamingLayerID: UUID? { didSet { resumeFileRequests() } }
+    /// Not in Canvas Only: the name is typed in the Layers panel, which that takes away, and everything else would wait for it.
+    var canRenameLayer: Bool { canEditLayers && activeLayer != nil && !canvasOnly }
     let history = DocumentHistory()
     var isModified: Bool { history.isModified }
     var canUseHistory: Bool {

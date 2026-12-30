@@ -571,7 +571,7 @@ struct CompositorApp: App {
                         .configuredKeyboardShortcut("n", modifiers: [.command, .shift]).disabled(!session.canEditLayers)
                     Button("Rename Layer…") { session.renamingLayerID = session.activeLayerID }
                         .assignableShortcut("Rename Layer")
-                        .disabled(!session.canEditLayers || session.activeLayer == nil)
+                        .disabled(!session.canRenameLayer)
                     Button(session.visibilityTitle) {
                         session.toggleSelectedLayersVisibility()
                     }.assignableShortcut("Show / Hide Layers").disabled(!session.canEditLayers || session.activeLayer == nil)
