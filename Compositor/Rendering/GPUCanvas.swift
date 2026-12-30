@@ -171,13 +171,6 @@ import QuartzCore
         return read.transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY)).cropped(to: extent)
     }
 
-    /// `image` kept on its own, showing only `visible` of it when given. A processor kernel such as Lighting Effects'
-    /// rendered with the frame in one tiled command buffer can be handed another tile's textures; kept first, its tiles
-    /// are written out before the frame reads them.
-    func keep(_ image: CIImage, showing visible: CGRect?) -> CIImage? {
-        keep(visible.map { image.cropped(to: $0) } ?? image)
-    }
-
     func image(_ image: CGImage, level: Int = 0, mask: Bool = false, transient: Bool = false) -> CIImage? {
         texture(image, level: level, mask: mask, transient: transient, drawing: true)
     }
@@ -554,18 +547,24 @@ import QuartzCore
     /// tones already on a level (everything 8-bit) round to themselves exactly as before.
     func present(_ image: CIImage, in layer: CAMetalLayer, dither: Bool = false) {
         guard let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
-        let size = layer.drawableSize
-        let image = dither ? Self.dithered(image) : image
-        // Core Image writes a texture that can be rendered to bottom row first (a plain one, top row first), so the
-        // frame is turned over to land top row first.
-        let upright = drawable.texture.usage.contains(.renderTarget)
-            ? image.transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: size.height)) : image
-        context.render(upright, to: drawable.texture, commandBuffer: buffer,
-                       bounds: CGRect(x: 0, y: 0, width: size.width, height: size.height), colorSpace: space)
+        draw(dither ? Self.dithered(image) : image, into: drawable.texture)
+        // An empty one, behind the frame's own on the same queue: once it's scheduled, so are they.
         buffer.commit()
         buffer.waitUntilScheduled()
         drawable.present()
         endFrame()
+    }
+
+    /// Draws the frame `image` over all of `texture`, top row first. In Core Image's own commands, as for `keep`: given
+    /// one buffer of ours, it works a large frame in tiles that share a kernel's textures, and Lighting Effects showed
+    /// one tile's picture in another's place.
+    func draw(_ image: CIImage, into texture: MTLTexture) {
+        let bounds = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
+        // Core Image writes a texture that can be rendered to bottom row first (a plain one, top row first), so the
+        // frame is turned over to land top row first.
+        let upright = texture.usage.contains(.renderTarget)
+            ? image.transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.height)) : image
+        context.render(upright, to: texture, commandBuffer: nil, bounds: bounds, colorSpace: space)
     }
 }
 

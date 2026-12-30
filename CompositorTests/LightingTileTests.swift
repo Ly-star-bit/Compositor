@@ -1,76 +1,104 @@
+import AppKit
 import CoreGraphics
 import CoreImage
 import Foundation
 import Metal
+import QuartzCore
 import Testing
 @testable import Compositor
 
-/// Lighting Effects on the GPU canvas at a zoom where the document is drawn larger than its own pixels: Core Image
-/// tiles the frame within one command buffer, and the lighting kernel must still light every tile.
+/// Lighting Effects in a frame large enough for Core Image to work it in tiles: every tile shows its own part, lit.
 @MainActor struct LightingTileTests {
-    private func deepImage(_ width: Int, _ height: Int) throws -> CGImage {
-        let context = try DeepLayer.context(width: width, height: height)
-        let colors: [(CGFloat, CGFloat, CGFloat)] = [(0.85, 0.15, 0.15), (0.15, 0.75, 0.2), (0.15, 0.25, 0.85), (0.9, 0.8, 0.1)]
-        for row in 0..<2 {
-            for col in 0..<2 {
-                let color = colors[row * 2 + col]
-                context.setFillColor(CGColor(srgbRed: color.0, green: color.1, blue: color.2, alpha: 1))
-                context.fill(CGRect(x: col * width / 2, y: row * height / 2, width: width / 2, height: height / 2))
+    /// Red and green over blue and yellow.
+    private static let colors: [[Int]] = [[217, 38, 38], [38, 191, 51], [38, 64, 217], [230, 204, 26]]
+
+    private func quarters(_ width: Int, _ height: Int) throws -> CGImage {
+        let context = try BrushRaster.context(width: width, height: height, mask: false)
+        for (index, color) in Self.colors.enumerated() {
+            context.setFillColor(CGColor(srgbRed: CGFloat(color[0]) / 255, green: CGFloat(color[1]) / 255, blue: CGFloat(color[2]) / 255, alpha: 1))
+            context.fill(CGRect(x: index % 2 * width / 2, y: index / 2 * height / 2, width: width / 2, height: height / 2))
+        }
+        return try #require(context.makeImage())
+    }
+
+    /// The frame a canvas `view` points across draws of a lit `document` at 190%.
+    private func frame(document size: CGSize, view: CGSize, clipped: Bool) throws -> (image: CIImage, size: CGSize) {
+        let session = EditorSession()
+        session.createDocument(width: Int(size.width), height: Int(size.height))
+        let picture = try quarters(Int(size.width), Int(size.height))
+        session.insert(ImportedImage(image: picture, thumbnail: picture, name: "Picture"))
+        let base = try #require(session.activeLayerID)
+        try session.addLighting(at: CGPoint(x: size.width * 0.25, y: size.height * 0.3))
+        if clipped {
+            let index = try #require(session.document?.layers.firstIndex { $0.id == session.activeLayerID })
+            session.document?.layers[index].maskSourceID = base
+        }
+        let canvas = CanvasView(session: session)
+        canvas.frame = CGRect(origin: .zero, size: view)
+        session.viewport.resize(to: view, backingScale: 2, documentSize: size)
+        session.zoom(to: 1.9)
+        let pixels = CGSize(width: view.width * 2, height: view.height * 2)
+        return (try #require(canvas.gpuFrame(size: pixels)), pixels)
+    }
+
+    /// How much of `texture` shows another quarter's color than its own: light changes how bright a color is, not which it is.
+    private func misplaced(_ texture: MTLTexture, renderer: GPUCanvasRenderer) throws -> Double {
+        let width = texture.width, height = texture.height
+        let buffer = try #require(renderer.device.makeBuffer(length: width * height * 4, options: .storageModeShared))
+        let command = try #require(renderer.queue.makeCommandBuffer()), blit = try #require(command.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(), sourceSize: MTLSize(width: width, height: height, depth: 1),
+                  to: buffer, destinationOffset: 0, destinationBytesPerRow: width * 4, destinationBytesPerImage: width * height * 4)
+        blit.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        let bytes = buffer.contents().assumingMemoryBound(to: UInt8.self)
+        var wrong = 0, total = 0
+        for y in stride(from: 8, to: height, by: 16) {
+            for x in stride(from: 8, to: width, by: 16) {
+                let at = (y * width + x) * 4, shown = [Int(bytes[at + 2]), Int(bytes[at + 1]), Int(bytes[at])]
+                let color = Self.colors[(y < height / 2 ? 0 : 2) + (x < width / 2 ? 0 : 1)]
+                // Its strong channels stand well above its weak ones.
+                let strong = zip(shown, color).filter { $0.1 > 127 }.map(\.0).min()!, weak = zip(shown, color).filter { $0.1 <= 127 }.map(\.0).max()!
+                total += 1
+                if strong < weak + 40 { wrong += 1 }
             }
         }
-        return try #require(context.makeImage())
+        return Double(wrong) / Double(total)
     }
 
-    private func cutOut(_ width: Int = 200, _ height: Int = 150) throws -> CGImage {
-        let context = try BrushRaster.context(width: width, height: height, mask: false)
-        context.setFillColor(CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
-        let side = CGFloat(min(width, height)) * 0.8
-        context.fillEllipse(in: CGRect(x: (CGFloat(width) - side) / 2, y: (CGFloat(height) - side) / 2, width: side, height: side))
-        return try #require(context.makeImage())
-    }
-
-    private func pixels(_ image: CIImage, bounds: CGRect, commandBuffer: Bool, renderer: GPUCanvasRenderer) throws -> [UInt8] {
-        let width = Int(bounds.width), height = Int(bounds.height)
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-        descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
-        descriptor.storageMode = .shared
-        let texture = try #require(renderer.device.makeTexture(descriptor: descriptor))
-        let upright = image.transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.height))
-        if commandBuffer {
-            let command = try #require(renderer.queue.makeCommandBuffer())
-            renderer.context.render(upright, to: texture, commandBuffer: command, bounds: CGRect(origin: .zero, size: bounds.size), colorSpace: renderer.space)
-            command.commit()
-            command.waitUntilCompleted()
-        } else {
-            renderer.context.render(upright, to: texture, commandBuffer: nil, bounds: CGRect(origin: .zero, size: bounds.size), colorSpace: renderer.space)
-        }
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        bytes.withUnsafeMutableBytes { buffer in
-            texture.getBytes(buffer.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        }
-        return bytes
-    }
-
-    @Test func everyTileIsLitWhenTheDocumentIsDrawnEnlarged() throws {
+    /// Larger than an adjustment's result can be kept at, clipped to a layer (never kept), and on a 6K screen.
+    @Test(arguments: [(CGSize(width: 4000, height: 3000), CGSize(width: 1400, height: 900), false),
+                      (CGSize(width: 1600, height: 1000), CGSize(width: 1400, height: 900), true),
+                      (CGSize(width: 3400, height: 1900), CGSize(width: 3008, height: 1692), false)])
+    func everyTileShowsItsOwnPart(_ document: CGSize, _ view: CGSize, _ clipped: Bool) throws {
         NoDepthModel.begin()
         defer { NoDepthModel.end() }
-        let document = CGSize(width: 1400, height: 900), scale: CGFloat = 2
-        let full = CGRect(x: 0, y: 0, width: 2800, height: 1800)
-        let mapping = CGAffineTransform(scaleX: scale, y: scale)
         let renderer = try #require(GPUCanvasRenderer.shared)
-        var adjustment = LayerAdjustment(kind: .lighting)
-        adjustment.lighting = LightingLayerSettings(canvas: document)
-        adjustment.lighting.relight.position = CGPoint(x: 300, y: 250)
+        let frame = try frame(document: document, view: view, clipped: clipped)
+        // The canvas's own surface, in no window.
+        let layer = try #require(MetalCanvasView(frame: CGRect(origin: .zero, size: view)).makeBackingLayer() as? CAMetalLayer)
+        layer.drawableSize = frame.size
+        let drawable = try #require(layer.nextDrawable())
+        renderer.draw(frame.image, into: drawable.texture)
+        let share = try misplaced(drawable.texture, renderer: renderer)
+        #expect(share < 0.01, "\(share) of the frame shows another part's colors")
+    }
+}
+
+extension EditorSession {
+    /// A lighting layer on top, its light at `position`, read from a subject in the middle rather than by the models.
+    func addLighting(at position: CGPoint) throws {
+        addAdjustment(.lighting, opensEditor: false)
+        let id = try #require(activeLayerID), size = try #require(document?.size)
+        var adjustment = try #require(activeLayer?.adjustment)
+        adjustment.lighting = LightingLayerSettings(canvas: size)
+        adjustment.lighting.relight.position = position
         adjustment.lighting.relight.subjectOnly = false
         adjustment.lighting.relight.catchLights = 0
-        adjustment.lighting.analysis = try LightingAnalysis.reading(try cutOut(), settings: adjustment.lighting.relight)
-        let placement = GPUPlacement(mapping: mapping, scale: scale, renderer: renderer, shows: full)
-        let placed = try #require(placement.place(try deepImage(1400, 900), transform: LayerTransform(origin: .zero, size: document)))
-        let lit = try #require(GPUAdjustment.apply(adjustment, to: placed, scale: scale, mapping: mapping, document: document))
-        let staged = try #require(renderer.keep(lit, showing: full))
-        let frame = try pixels(staged, bounds: full, commandBuffer: true, renderer: renderer)
-        let reference = try pixels(lit, bounds: full, commandBuffer: false, renderer: renderer)
-        let difference = zip(frame, reference).map { abs(Int($0) - Int($1)) }.max() ?? 0
-        #expect(difference <= 2, "a tile of the frame differed from the picture rendered on its own by \(difference)")
+        let context = try BrushRaster.context(width: 200, height: 150, mask: false)
+        context.setFillColor(CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        context.fillEllipse(in: CGRect(x: 20, y: 15, width: 160, height: 120))
+        adjustment.lighting.analysis = try LightingAnalysis.reading(try #require(context.makeImage()), settings: adjustment.lighting.relight)
+        updateAdjustment(id, value: adjustment)
     }
 }
