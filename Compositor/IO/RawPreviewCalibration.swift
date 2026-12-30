@@ -15,11 +15,10 @@ nonisolated enum RawPreviewCalibration {
 
     private static let width = 32, height = 48
 
-    /// The correction for a RAW file whose embedded preview is at least 320 pixels across and agrees with the
-    /// detected image proportions. Nil when the preview is missing or unhelpful, or when the decoder already
-    /// matches it.
-    static func fit(_ filter: CIRAWFilter, settings: RawDevelopSettings, context: CIContext) -> Correction? {
-        guard let preview = filter.previewImage else { return nil }
+    /// The correction for a RAW file whose embedded `preview`, turned as the file holds it, is at least 320 pixels
+    /// across and agrees with the detected image proportions. Nil when the preview is unhelpful, in black and white or
+    /// toned by a style of the camera's, or when the decoder already matches it.
+    static func fit(_ filter: CIRAWFilter, to preview: CIImage, settings: RawDevelopSettings, context: CIContext) -> Correction? {
         let extent = preview.extent
         guard max(extent.width, extent.height) >= 320 else { return nil }
         let native = filter.nativeSize
@@ -76,11 +75,16 @@ nonisolated enum RawPreviewCalibration {
         let baseRMS = sqrt(baseCost / Double(count))
         // A normal file already looks like its camera's preview; only correct one that doesn't.
         guard baseRMS > 0.06 else { return nil }
+        // A photo taken in black and white or sepia keeps its colors in the RAW: moved to that preview, the white
+        // balance would tint them. Color previews hold at least three quarters of the RAW's own; a gray scene has too
+        // few to tell by.
+        let variety = colorVariety(zip(base, target).map { $0 + $1 })
+        guard variety < 0.01 || colorVariety(target) > variety * 0.5 else { return nil }
         var current = base
         var currentCost = baseCost
         let steps: [Float] = [0.35, 180, 12]
-        let caps: [Float] = [1.2, 600, 25]
-        for _ in 0..<4 {
+        let caps: [Float] = [1.2, 1200, 40]
+        for _ in 0..<6 {
             var columns: [[Double]] = []
             columns.reserveCapacity(3)
             for dimension in 0..<3 {
@@ -98,7 +102,9 @@ nonisolated enum RawPreviewCalibration {
                     for b in 0..<3 { normal[a][b] += value * columns[b][i] }
                 }
             }
-            for a in 0..<3 { normal[a][a] += 1e-4 }
+            // In proportion to each: a kelvin changes the picture thousands of times less than a stop, so one amount for
+            // all three held the temperature where it was and left the tint to make up for it.
+            for a in 0..<3 { normal[a][a] = normal[a][a] * 1.001 + 1e-9 }
             guard let delta = solve(normal, gradient.map { -$0 }) else { break }
             var scale = 1.0
             for dimension in 0..<3 where abs(delta[dimension]) > Double(caps[dimension]) {
@@ -106,7 +112,8 @@ nonisolated enum RawPreviewCalibration {
             }
             let candidate: [Float] = [
                 min(4, max(-3, parameters[0] + Float(delta[0] * scale))),
-                min(12000, max(2000, parameters[1] + Float(delta[1] * scale))),
+                // A photo in deep shade may start past 12,000 K.
+                min(max(12000, settings.temperature), max(min(2000, settings.temperature), parameters[1] + Float(delta[1] * scale))),
                 min(150, max(-150, parameters[2] + Float(delta[2] * scale))),
             ]
             guard let next = residual(candidate), cost(next) < currentCost else { break }
@@ -123,6 +130,24 @@ nonisolated enum RawPreviewCalibration {
         guard abs(correction.exposure) > 0.05 || abs(correction.temperatureOffset) > 20
                 || abs(correction.tintOffset) > 3 else { return nil }
         return correction
+    }
+
+    /// How much red and blue vary among pixels of about the same green: nothing in black and white, next to nothing in a
+    /// picture toned in one color, whatever that is.
+    static func colorVariety(_ values: [Double]) -> Double {
+        let levels = 24
+        var count = [Double](repeating: 0, count: levels)
+        var sums = [SIMD2<Double>](repeating: .zero, count: levels), squares = sums
+        for i in stride(from: 0, to: values.count, by: 3) {
+            let green = values[i + 1], level = min(levels - 1, max(0, Int(green * Double(levels))))
+            let color = SIMD2(values[i] - green, values[i + 2] - green)
+            count[level] += 1
+            sums[level] += color
+            squares[level] += color * color
+        }
+        var left = 0.0
+        for level in 0..<levels where count[level] > 0 { left += (squares[level] - sums[level] * sums[level] / count[level]).sum() }
+        return sqrt(max(0, left) / Double(max(1, values.count / 3)))
     }
 
     /// The image reduced to a small grid of sRGB values, three channels a pixel.

@@ -176,7 +176,8 @@ nonisolated enum RawImporter {
         settings.supportsNoiseReduction = filter.isLuminanceNoiseReductionSupported
         settings.supportsLensCorrection = filter.isLensCorrectionSupported
         settings.supportsHighlightRecovery = filter.isHighlightRecoverySupported
-        if let correction = RawPreviewCalibration.fit(filter, settings: settings, context: context) {
+        if let preview = filter.previewImage,
+           let correction = RawPreviewCalibration.fit(filter, to: preview, settings: settings, context: context) {
             settings.previewExposure = correction.exposure
             settings.previewTemperatureOffset = correction.temperatureOffset
             settings.previewTintOffset = correction.tintOffset

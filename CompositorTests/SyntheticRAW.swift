@@ -1,7 +1,8 @@
 import Foundation
 
 /// A camera RAW made here, small enough to need no file in the project: a DNG of a gray ramp, with a camera's fields, which
-/// macOS's RAW engine develops as it does a real one. `neutral` is how much red its white has, as a fraction.
+/// macOS's RAW engine develops as it does a real one. `neutral` is how much red its white has, as a fraction;
+/// `patches` colors the ramp in squares.
 enum SyntheticRAW {
     private enum Value {
         case bytes([UInt8]), text(String), shorts([UInt16]), longs([UInt32]), fractions([(Int32, Int32)], signed: Bool)
@@ -20,7 +21,7 @@ enum SyntheticRAW {
     }
 
     static func write(to url: URL, width: Int = 512, height: Int = 384, artist: String = "Zhang San",
-                      neutral: (Int32, Int32) = (1, 2)) throws {
+                      neutral: (Int32, Int32) = (1, 2), patches: Bool = false) throws {
         let thumbnail = (width: 64, height: 48)
         let exif: [(UInt16, Value)] = [
             (0x829A, .fractions([(1, 125)], signed: false)), (0x829D, .fractions([(28, 10)], signed: false)), (0x8827, .shorts([400])),
@@ -75,8 +76,18 @@ enum SyntheticRAW {
         var file = Array("II".utf8) + little(UInt16(42)) + little(UInt32(8)) + directory(main) + directory(exif) + directory(raw) + stored
         file += Array(repeating: 0, count: parts["thumbnail"]! - file.count)
         file += Array(repeating: 110, count: thumbnail.width * thumbnail.height * 3)
-        let row = (0..<width).flatMap { little(UInt16(8000 + 40_000 * $0 / width)) }
-        for _ in 0..<height { file += row }
+        // How much of the ramp's light each square gives the red, green and blue photosites.
+        let colors: [[Double]] = patches ? [[1, 1, 1], [0.9, 0.45, 0.3], [0.35, 0.8, 0.4], [0.3, 0.5, 0.9], [0.8, 0.75, 0.3]] : [[1, 1, 1]]
+        var rows: [[UInt8]] = []
+        for y in 0..<(patches ? height : 1) {
+            var row: [UInt8] = []
+            for x in 0..<width {
+                let light = Double(8000 + 40_000 * x / width), square = (x / 32 + y / 32 * 2) % colors.count
+                row += little(UInt16(light * colors[square][x % 2 + y % 2]))
+            }
+            rows.append(row)
+        }
+        for y in 0..<height { file += rows[y % rows.count] }
         try Data(file).write(to: url)
     }
 }
