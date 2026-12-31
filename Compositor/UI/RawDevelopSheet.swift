@@ -6,6 +6,7 @@ import SwiftUI
 struct RawDevelopSheet: View {
     let session: EditorSession
     let url: URL
+    static let matchesPreviewKey = "rawMatchesCameraPreview"
     /// How many RAW files opened or imported with this one are still to come.
     let waiting: Int
     @State private var settings: RawDevelopSettings
@@ -67,6 +68,9 @@ struct RawDevelopSheet: View {
                                                                  : "Not available for this camera")
                 }
                 .padding(.leading, 120)
+                Toggle("Match Camera Preview", isOn: $settings.matchesPreview)
+                    .help("Brings brightness, contrast and color close to the camera’s own picture. Off, the photo is as the RAW decoder has it")
+                    .padding(.leading, 120)
 
                 if waiting > 0 {
                     Toggle(waiting == 1 ? String(localized: "Use these settings for the RAW file still to come")
@@ -94,6 +98,8 @@ struct RawDevelopSheet: View {
         .interactiveDismissDisabled(session.rawImporting)
         .task(id: revision) { await refreshPreview() }
         .onChange(of: settings) { _, _ in revision += 1 }
+        // The next photo's sheet opens with the same choice.
+        .onChange(of: settings.matchesPreview) { _, matches in UserDefaults.standard.set(matches, forKey: Self.matchesPreviewKey) }
     }
 
     /// Develops a screen-sized copy. `task(id:)` cancels the previous one, so dragging a slider
@@ -105,8 +111,12 @@ struct RawDevelopSheet: View {
         guard !Task.isCancelled else { return }
         working = true
         defer { working = false }
-        let current = settings
         let file = url
+        // The camera's own picture until the first develop is in: the match to it takes a second after launch.
+        if preview == nil, settings.matchesPreview, let camera = await RawImporter.Queue.shared.cameraPreview(file, limit: 800), preview == nil { preview = camera }
+        guard !Task.isCancelled else { return }
+        let current = await RawImporter.Queue.shared.calibrated(settings, for: file)
+        guard !Task.isCancelled else { return }
         let image = await RawImporter.Queue.shared.develop(file, settings: current, limit: 800)
         guard !Task.isCancelled else { return }
         if let image { preview = image }

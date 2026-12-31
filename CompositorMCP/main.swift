@@ -33,7 +33,7 @@ let raw: Schema = [
         "tint": ["type": "number", "minimum": -150, "maximum": 150],
         "boost": ["type": "number", "minimum": 0, "maximum": 1],
         "noise_reduction": ["type": "number", "minimum": 0, "maximum": 1],
-        "lens_correction": boolean, "highlight_recovery": boolean,
+        "lens_correction": boolean, "highlight_recovery": boolean, "match_preview": boolean,
     ] as Schema,
     "additionalProperties": false,
 ]

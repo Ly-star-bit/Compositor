@@ -196,6 +196,7 @@
 "Brightness" = "亮度";
 "Brightness added by this wheel." = "此色轮添加的亮度。";
 "Brings back detail in bright areas the camera partly clipped" = "找回相机部分裁切的明亮区域中的细节";
+"Brings brightness, contrast and color close to the camera’s own picture. Off, the photo is as the RAW decoder has it" = "让亮度、反差和颜色接近相机直出的画面。关闭后保持 RAW 解码器的原始结果";
 "Brings the colors around the picked one together, as red cheeks and a pale neck. Light and shade stay. Pick evenly lit skin, not a shiny spot; on a layer, a mask keeps hair, lips and background out." = "把取色范围内的颜色向所选颜色靠拢，例如发红的脸颊和偏白的脖子；明暗保持不变。请点光线均匀的皮肤，不要点反光处；用图层时可加蒙版，让头发、嘴唇和背景不受影响。";
 "Brush" = "画笔";
 "Brush (B) · Eraser (E)" = "画笔 (B) · 橡皮擦 (E)";
@@ -1071,6 +1072,7 @@
 "Mask's Black Areas" = "蒙版的黑色区域";
 "Masking" = "蒙版";
 "Master" = "主控";
+"Match Camera Preview" = "匹配相机预览";
 "Match the clicked pixel, or the average of the pixels around it" = "匹配所点按的像素，或其周围像素的平均值";
 "Medium Blue" = "中蓝色";
 "Medium Contrast" = "中对比度";

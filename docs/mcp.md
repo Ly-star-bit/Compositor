@@ -55,6 +55,7 @@ Use your active project ID and a local RAW file. The result is a full-resolution
 | `tint` | −150 to 150 |
 | `boost`, `noise_reduction` | 0 to 1 |
 | `lens_correction`, `highlight_recovery` | `true` or `false` |
+| `match_preview` | `true` (the default) brings brightness, contrast and color close to the camera’s own preview in the file; `false` keeps the RAW decoder’s own |
 
 Noise reduction, lens correction, and highlight recovery depend on camera support. An unsupported or invalid field returns an error naming that field. Supplying `raw` for a non-RAW file also fails.
 

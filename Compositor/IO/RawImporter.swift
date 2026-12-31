@@ -29,6 +29,9 @@ nonisolated struct RawDevelopSettings: Equatable, Sendable {
     var previewTintOffset: Float = 0
     /// The camera's tones and colors where they differ from the decoder's, from the same preview.
     var previewLook: RawCameraLook?
+    /// Whether those three are used: without them the photo is as the system's decoder has it, whatever the camera's
+    /// preview shows.
+    var matchesPreview = true
     /// What the camera itself chose, so Reset has somewhere to go back to.
     var asShotTemperature: Float = 5000
     var asShotTint: Float = 0
@@ -62,6 +65,7 @@ nonisolated struct RawDevelopSettings: Equatable, Sendable {
         var result = asShot
         result.exposure = exposure
         result.boost = boost
+        result.matchesPreview = matchesPreview
         if temperature != asShotTemperature || tint != asShotTint {
             result.temperature = temperature
             result.tint = tint
@@ -109,10 +113,28 @@ nonisolated enum RawImporter {
         private var cached: (url: URL, limit: CGFloat, filter: CIRAWFilter)?
         /// The layer the sheet's file makes if it's imported as it was first shown, made while the person looks at it.
         private var prepared: (url: URL, settings: RawDevelopSettings, layer: Task<ImportedImage?, Never>)?
+        /// The sheet's file as shot, with what its embedded preview shows differently.
+        private var measured: (url: URL, asShot: RawDevelopSettings?)?
 
         /// Off the main thread, as `asShot` is: each is quick, but the first after launch loads the system's RAW engine.
         func pixelSize(_ url: URL) -> (width: Int, height: Int)? { RawImporter.pixelSize(url) }
         func asShot(_ url: URL) -> RawDevelopSettings? { RawImporter.asShot(url) }
+        /// The same without the match to the camera's preview, which takes renders of its own: enough for the sheet to
+        /// open with. `calibrated` adds the match.
+        func starting(_ url: URL) -> RawDevelopSettings? { CIRAWFilter(imageURL: url).map(RawImporter.starting) }
+        func cameraPreview(_ url: URL, limit: CGFloat) -> CGImage? { RawImporter.cameraPreview(url, limit: limit) }
+
+        /// `settings` with the match to the camera's preview, worked out once for the sheet's file, unless they do without.
+        func calibrated(_ settings: RawDevelopSettings, for url: URL) -> RawDevelopSettings {
+            guard settings.matchesPreview else { return settings }
+            if measured?.url != url { measured = (url, RawImporter.asShot(url)) }
+            guard let asShot = measured?.asShot else { return settings }
+            var result = settings
+            result.previewExposure = asShot.previewExposure
+            result.previewTintOffset = asShot.previewTintOffset
+            result.previewLook = asShot.previewLook
+            return result
+        }
 
         /// Starts on the layer for `url` before it's asked for. Only while its copies fit easily in memory.
         func prepare(_ url: URL, settings: RawDevelopSettings) {
@@ -151,6 +173,7 @@ nonisolated enum RawImporter {
         func release(_ url: URL) {
             if cached?.url == url { cached = nil }
             if prepared?.url == url { prepared = nil }
+            if measured?.url == url { measured = nil }
         }
     }
 
@@ -162,9 +185,21 @@ nonisolated enum RawImporter {
     }
 
     /// The camera's own white balance and the engine's own starting points for this camera, which is where the
-    /// controls start.
+    /// controls start, matched to the camera's preview.
     static func asShot(_ url: URL) -> RawDevelopSettings? {
         guard let filter = CIRAWFilter(imageURL: url) else { return nil }
+        var settings = starting(filter)
+        if let preview = filter.previewImage,
+           let correction = RawPreviewCalibration.fit(filter, to: preview, settings: settings, context: context) {
+            settings.previewExposure = correction.exposure
+            settings.previewTintOffset = correction.tintOffset
+            settings.previewLook = correction.look
+        }
+        return settings
+    }
+
+    /// Where the controls start, as the file and the engine have it.
+    fileprivate static func starting(_ filter: CIRAWFilter) -> RawDevelopSettings {
         var settings = RawDevelopSettings(temperature: filter.neutralTemperature, tint: filter.neutralTint)
         settings.noiseReduction = filter.isLuminanceNoiseReductionSupported ? filter.luminanceNoiseReductionAmount : 0
         settings.lensCorrection = filter.isLensCorrectionSupported && filter.isLensCorrectionEnabled
@@ -177,13 +212,18 @@ nonisolated enum RawImporter {
         settings.supportsNoiseReduction = filter.isLuminanceNoiseReductionSupported
         settings.supportsLensCorrection = filter.isLensCorrectionSupported
         settings.supportsHighlightRecovery = filter.isHighlightRecoverySupported
-        if let preview = filter.previewImage,
-           let correction = RawPreviewCalibration.fit(filter, to: preview, settings: settings, context: context) {
-            settings.previewExposure = correction.exposure
-            settings.previewTintOffset = correction.tintOffset
-            settings.previewLook = correction.look
-        }
         return settings
+    }
+
+    /// The camera's own picture from the file, no longer than `limit` on its long side, to look at while the RAW is
+    /// developed. Nil when the file has only a thumbnail.
+    static func cameraPreview(_ url: URL, limit: CGFloat) -> CGImage? {
+        guard let filter = CIRAWFilter(imageURL: url), let image = filter.previewImage?.oriented(filter.orientation) else { return nil }
+        let longest = max(image.extent.width, image.extent.height)
+        guard longest >= 320 else { return nil }
+        let scale = min(1, limit / longest)
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        return context.createCGImage(scaled, from: scaled.extent.integral, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
     }
 
     /// Whether a layer of `pixels` may be made ahead of time: at 12 bytes a pixel, within a sixteenth of the memory there
@@ -218,16 +258,17 @@ nonisolated enum RawImporter {
 
     /// Applies the settings to a filter that already holds the decoded frame, and reads the pixels out.
     fileprivate static func render(_ filter: CIRAWFilter, settings: RawDevelopSettings, sixteenBit: Bool = false) -> CGImage? {
-        filter.exposure = settings.exposure + settings.previewExposure
+        let matches = settings.matchesPreview
+        filter.exposure = settings.exposure + (matches ? settings.previewExposure : 0)
         filter.neutralTemperature = settings.temperature
-        filter.neutralTint = min(150, max(-150, settings.tint + settings.previewTintOffset))
+        filter.neutralTint = min(150, max(-150, settings.tint + (matches ? settings.previewTintOffset : 0)))
         filter.boostAmount = settings.boost
         if settings.supportsNoiseReduction { filter.luminanceNoiseReductionAmount = settings.noiseReduction }
         if settings.supportsLensCorrection { filter.isLensCorrectionEnabled = settings.lensCorrection }
         if settings.supportsHighlightRecovery { filter.isHighlightRecoveryEnabled = settings.highlightRecovery }
         guard var output = filter.outputImage else { return nil }
         // The look is a tone curve of the camera's, so it goes with Apple's: none of it at a Boost of 0.
-        if let look = settings.previewLook { output = look.applied(to: output, amount: Double(settings.boost)) }
+        if matches, let look = settings.previewLook { output = look.applied(to: output, amount: Double(settings.boost)) }
         if sixteenBit {
             return context.createCGImage(output, from: output.extent.integral, format: .RGBA16,
                                          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)

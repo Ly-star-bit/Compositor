@@ -547,6 +547,7 @@ final class EditorAutomation {
             case "highlight_recovery":
                 guard asShot.supportsHighlightRecovery else { throw unsupported }
                 settings.highlightRecovery = try flag()
+            case "match_preview": settings.matchesPreview = try flag()
             default: throw Failure("Unknown field raw.\(key).")
             }
         }

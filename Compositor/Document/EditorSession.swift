@@ -1023,13 +1023,18 @@ final class EditorSession {
 
     /// Puts the develop sheet up and waits for the choice; nil means the import was cancelled.
     func developRaw(_ url: URL, of raws: RawSeries) async -> RawDevelopSettings? {
-        let asShot = await RawImporter.Queue.shared.asShot(url) ?? RawDevelopSettings()
-        if let confirmRawDevelop { return await confirmRawDevelop(url, asShot) }
-        return await withCheckedContinuation { continuation in
+        if let confirmRawDevelop { return await confirmRawDevelop(url, RawImporter.Queue.shared.asShot(url) ?? RawDevelopSettings()) }
+        // Up at once: the match to the camera's preview is worked out behind the sheet (`refreshPreview`).
+        var starting = await RawImporter.Queue.shared.starting(url) ?? RawDevelopSettings()
+        starting.matchesPreview = UserDefaults.standard.object(forKey: RawDevelopSheet.matchesPreviewKey) as? Bool ?? true
+        let chosen = await withCheckedContinuation { continuation in
             rawContinuation = continuation
-            rawDevelop = (url, asShot, raws)
+            rawDevelop = (url, starting, raws)
             showsRawDevelop = true
         }
+        // Import may be pressed before it's done.
+        guard let chosen else { return nil }
+        return await RawImporter.Queue.shared.calibrated(chosen, for: url)
     }
     /// `forTheRest`: the RAW files still waiting are developed with these settings too, with no sheet of their own. They
     /// don't open in Camera Raw: that's for the one it was asked for on.

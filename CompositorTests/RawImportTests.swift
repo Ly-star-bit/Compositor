@@ -42,6 +42,51 @@ struct RawImportTests {
         #expect(bytes(changed.deep) != bytes(plain.deep))
     }
 
+    /// The sheet opens before the match to the camera's preview is worked out; the layer has it all the same.
+    @Test func theSheetsSettingsGetTheMatchToThePreview() async throws {
+        guard let file else { return }
+        let queue = RawImporter.Queue()
+        let shot = try #require(RawImporter.asShot(file))
+        let clock = ContinuousClock(), began = clock.now
+        var starting = try #require(await queue.starting(file))
+        let opened = clock.now - began
+        #expect(starting.previewLook == nil && starting.previewExposure == 0 && starting.previewTintOffset == 0)
+        #expect(await queue.calibrated(starting, for: file) == shot)
+        let matched = clock.now - began
+        print("RAW sheet: settings after \(opened), matched after \(matched)")
+        // What was changed on the sheet meanwhile stays.
+        starting.exposure = 0.5
+        var expected = shot
+        expected.exposure = 0.5
+        #expect(await queue.calibrated(starting, for: file) == expected)
+
+        let session = EditorSession()
+        let importing = Task { await session.importImages([file]) }
+        while !session.showsRawDevelop { try await Task.sleep(for: .milliseconds(5)) }
+        var chosen = try #require(session.rawDevelop?.settings)
+        chosen.matchesPreview = true
+        session.finishRawDevelop(chosen)
+        await importing.value
+        #expect(bytes(session.activeLayer?.asset?.deep) == bytes(try RawImporter.layer(file, settings: shot).deep))
+        #expect(!session.showsRawDevelop)
+    }
+
+    /// Without the match, the photo is as the decoder has it.
+    @Test func withoutTheMatchThePhotoIsTheDecoders() async throws {
+        guard let file else { return }
+        let queue = RawImporter.Queue()
+        var plain = try #require(await queue.starting(file))
+        let decoded = bytes(try RawImporter.layer(file, settings: plain).deep)
+        plain.matchesPreview = false
+        #expect(await queue.calibrated(plain, for: file) == plain)
+        var shot = try #require(RawImporter.asShot(file))
+        #expect(shot.matchesPreview)
+        shot.matchesPreview = false
+        #expect(bytes(try RawImporter.layer(file, settings: shot).deep) == decoded)
+        let automated = try EditorAutomation.rawSettings(RawDevelopSettings(), with: ["match_preview": false])
+        #expect(!automated.matchesPreview)
+    }
+
     /// The whole import, with the main thread's longest silence.
     @Test func importingLeavesTheWindowResponsive() async throws {
         guard let file else { return }
