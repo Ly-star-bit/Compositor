@@ -27,6 +27,8 @@ nonisolated struct RawDevelopSettings: Equatable, Sendable {
     /// look matches the camera's.
     var previewExposure: Float = 0
     var previewTintOffset: Float = 0
+    /// The camera's tones and colors where they differ from the decoder's, from the same preview.
+    var previewLook: RawCameraLook?
     /// What the camera itself chose, so Reset has somewhere to go back to.
     var asShotTemperature: Float = 5000
     var asShotTint: Float = 0
@@ -179,6 +181,7 @@ nonisolated enum RawImporter {
            let correction = RawPreviewCalibration.fit(filter, to: preview, settings: settings, context: context) {
             settings.previewExposure = correction.exposure
             settings.previewTintOffset = correction.tintOffset
+            settings.previewLook = correction.look
         }
         return settings
     }
@@ -222,7 +225,9 @@ nonisolated enum RawImporter {
         if settings.supportsNoiseReduction { filter.luminanceNoiseReductionAmount = settings.noiseReduction }
         if settings.supportsLensCorrection { filter.isLensCorrectionEnabled = settings.lensCorrection }
         if settings.supportsHighlightRecovery { filter.isHighlightRecoveryEnabled = settings.highlightRecovery }
-        guard let output = filter.outputImage else { return nil }
+        guard var output = filter.outputImage else { return nil }
+        // The look is a tone curve of the camera's, so it goes with Apple's: none of it at a Boost of 0.
+        if let look = settings.previewLook { output = look.applied(to: output, amount: Double(settings.boost)) }
         if sixteenBit {
             return context.createCGImage(output, from: output.extent.integral, format: .RGBA16,
                                          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)

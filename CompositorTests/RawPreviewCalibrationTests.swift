@@ -60,4 +60,72 @@ struct RawPreviewCalibrationTests {
             }
         }
     }
+
+    /// A camera style's contrast and muted, turned colors, which no exposure or tint holds, come with the photo.
+    @Test func theCamerasTonesAndColorsAreMatched() throws {
+        try withRAW { url, shot in
+            #expect(shot.previewLook == nil, "a thumbnail is too small to tell by")
+            let style = RawCameraLook(lift: 0.2, slope: -0.3, red: [0.12, 0.05], green: [0.08, 0.1], blue: [-0.02, 0.06])
+            var styled = shot
+            styled.previewLook = style
+            let preview = CIImage(cgImage: try RawImporter.develop(url, settings: styled))
+            let found = try #require(try fit(url, shot, to: preview))
+            #expect(found.exposure == 0 && found.tintOffset == 0, "\(found)")
+            var matched = shot
+            #expect(found.look != nil)
+            matched.previewLook = found.look
+            let target = try bytes(url, styled)
+            let before = difference(try bytes(url, shot), target), after = difference(try bytes(url, matched), target)
+            #expect(before > 3 && after < before * 0.35, "\(before) to \(after)")
+
+            // Dark besides: the exposure and the look each make up for their part.
+            var dark = shot
+            dark.exposure = -1.5
+            let both = try #require(try fit(url, dark, to: preview))
+            #expect(abs(both.exposure - 1.5) < 0.4, "\(both)")
+            dark.previewExposure = both.exposure
+            dark.previewTintOffset = both.tintOffset
+            dark.previewLook = both.look
+            #expect(difference(try bytes(url, dark), target) < before * 0.6)
+        }
+    }
+
+    @Test func theLookKeepsGraysNeutralAndGoesWithBoost() throws {
+        let look = RawCameraLook(lift: 0.4, slope: -0.6, red: [0.2, 0.1], green: [-0.1, 0.2], blue: [0.1, -0.2])
+        for gray in stride(from: 0.0, through: 1, by: 0.125) {
+            let shown = look(SIMD3(repeating: gray))
+            #expect(shown.max() - shown.min() < 1e-9, "\(gray)")
+        }
+        #expect(look(.zero) == .zero && look(.one).min() > 1 - 1e-9)
+        try withRAW { url, shot in
+            var flat = shot
+            flat.boost = 0
+            var looked = flat
+            looked.previewLook = look
+            let shown = try bytes(url, looked), plain = try bytes(url, flat)
+            #expect(shown == plain)
+        }
+    }
+
+    @Test func anImplausibleLookIsLeftOut() {
+        #expect(RawCameraLook().isPlausible)
+        #expect(!RawCameraLook(lift: -1.5).isPlausible, "dark tones turned over")
+        #expect(!RawCameraLook(red: [0.9, 0]).isPlausible, "red made of green")
+        // Colors that have nothing to do with the photo's.
+        let photo = (0..<900).map { Double(($0 * 37) % 101) / 100 }, other = (0..<900).map { Double(($0 * 53 + 11) % 97) / 96 }
+        #expect(RawCameraLook.fit(photo, to: other) == nil)
+        #expect(RawCameraLook.fit(photo, to: photo) == nil)
+    }
+
+    private func bytes(_ url: URL, _ settings: RawDevelopSettings) throws -> [UInt8] {
+        let image = try RawImporter.develop(url, settings: settings, sixteenBit: true)
+        var result = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let target = try #require(CGContext(data: &result, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        target.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return result
+    }
+    private func difference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        zip(a, b).reduce(0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(a.count)
+    }
 }

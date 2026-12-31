@@ -2,16 +2,131 @@ import CoreGraphics
 import CoreImage
 import ImageIO
 
+/// The camera's own rendering, as a change to the decoder's: a tone curve and a color matrix, both on sRGB values. It
+/// holds what exposure and white balance can't, a camera's contrast and the way its style (Classic Chrome, a Photo
+/// Style) mutes or turns colors. Black, white and every neutral gray stay neutral, so it can't bring in a cast.
+nonisolated struct RawCameraLook: Equatable, Sendable {
+    /// The curve is x + x(1 − x)(lift + slope·x), which leaves black and white where they are.
+    var lift = 0.0, slope = 0.0
+    /// How much of each other channel goes into red (of green, blue), green (of red, blue) and blue (of red, green).
+    /// Each row of the matrix sums to one.
+    var red = SIMD2<Double>.zero, green = SIMD2<Double>.zero, blue = SIMD2<Double>.zero
+
+    var rows: [SIMD3<Double>] {
+        [SIMD3(1 - red.sum(), red.x, red.y), SIMD3(green.x, 1 - green.sum(), green.y), SIMD3(blue.x, blue.y, 1 - blue.sum())]
+    }
+    func curve(_ x: SIMD3<Double>) -> SIMD3<Double> { x + x * (1 - x) * (lift + slope * x) }
+    func callAsFunction(_ color: SIMD3<Double>) -> SIMD3<Double> {
+        let toned = curve(color), rows = rows
+        return SIMD3((rows[0] * toned).sum(), (rows[1] * toned).sum(), (rows[2] * toned).sum()).clamped(lowerBound: .zero, upperBound: .one)
+    }
+
+    /// Whether it's one a camera could have: brighter stays brighter, and no channel is mostly made of the others.
+    var isPlausible: Bool {
+        let steepness = stride(from: 0.0, through: 1, by: 0.05).map { 1 + lift * (1 - 2 * $0) + slope * $0 * (2 - 3 * $0) }
+        return steepness.allSatisfy { $0 > 0.15 && $0 < 4 }
+            && [red, green, blue].allSatisfy { abs($0.x) < 0.6 && abs($0.y) < 0.6 && abs($0.sum()) < 0.7 }
+    }
+
+    /// `image`, in the linear working space, with `amount` of the look on it.
+    func applied(to image: CIImage, amount: Double) -> CIImage {
+        guard amount > 0 else { return image }
+        var part = self
+        part.lift *= amount
+        part.slope *= amount
+        part.red *= amount
+        part.green *= amount
+        part.blue *= amount
+        let curve = CIVector(x: 0, y: 1 + part.lift, z: part.slope - part.lift, w: -part.slope)
+        let rows = part.rows.map { CIVector(x: $0.x, y: $0.y, z: $0.z, w: 0) }
+        // Held to what sRGB shows first, as the layer's pixels are anyway: the curve means nothing past white.
+        return image.applyingFilter("CILinearToSRGBToneCurve").applyingFilter("CIColorClamp")
+            .applyingFilter("CIColorPolynomial", parameters: ["inputRedCoefficients": curve, "inputGreenCoefficients": curve,
+                                                              "inputBlueCoefficients": curve])
+            .applyingFilter("CIColorMatrix", parameters: ["inputRVector": rows[0], "inputGVector": rows[1], "inputBVector": rows[2]])
+            .applyingFilter("CISRGBToneCurveToLinear")
+    }
+
+    /// The look that takes the colors `shown` to `target`, both three values a pixel. Nil when they're alike already or
+    /// it wouldn't bring them clearly closer.
+    static func fit(_ shown: [Double], to target: [Double]) -> RawCameraLook? {
+        func colors(_ values: [Double]) -> [SIMD3<Double>] {
+            stride(from: 0, to: values.count - 2, by: 3).map { SIMD3(values[$0], values[$0 + 1], values[$0 + 2]) }
+        }
+        let from = colors(shown), to = colors(target)
+        guard !from.isEmpty, from.count == to.count else { return nil }
+        func rms(_ look: RawCameraLook) -> Double {
+            var total = 0.0
+            for i in from.indices {
+                let off = look(from[i]) - to[i]
+                total += (off * off).sum()
+            }
+            return sqrt(total / Double(from.count * 3))
+        }
+        let before = rms(RawCameraLook())
+        guard before > 0.008 else { return nil }
+
+        /// Two unknowns by least squares, held toward zero by `hold`, so colors the photo hasn't got are left alone.
+        struct Pair {
+            var aa: Double, ab = 0.0, bb: Double, a = 0.0, b = 0.0
+            init(hold: Double) { (aa, bb) = (hold, hold) }
+            mutating func add(_ x: Double, _ y: Double, is value: Double, weight: Double) {
+                aa += weight * x * x
+                ab += weight * x * y
+                bb += weight * y * y
+                a += weight * x * value
+                b += weight * y * value
+            }
+            var solution: SIMD2<Double> {
+                let determinant = aa * bb - ab * ab
+                return determinant > 0 ? SIMD2(a * bb - b * ab, b * aa - a * ab) / determinant : .zero
+            }
+        }
+        var look = RawCameraLook()
+        let hold = Double(from.count) * 0.001
+        // The curve and the matrix in turn, each with the other as it stands.
+        for _ in 0..<24 {
+            // Less say for pixels far off: the preview's framing or lens correction can differ from the RAW's.
+            let weights = from.indices.map { i in
+                let off = look(from[i]) - to[i]
+                return 1 / (1 + (off * off).sum() / 0.0036)
+            }
+            let rows = look.rows
+            var tone = Pair(hold: hold * 0.1)
+            for i in from.indices {
+                let bend = from[i] * (1 - from[i])
+                for channel in 0..<3 {
+                    let row = rows[channel]
+                    tone.add((row * bend).sum(), (row * bend * from[i]).sum(), is: to[i][channel] - (row * from[i]).sum(), weight: weights[i])
+                }
+            }
+            (look.lift, look.slope) = (tone.solution.x, tone.solution.y)
+            var mixes = [Pair](repeating: Pair(hold: hold), count: 3)
+            for i in from.indices {
+                let toned = look.curve(from[i])
+                for (channel, others) in [(1, 2), (0, 2), (0, 1)].enumerated() {
+                    mixes[channel].add(toned[others.0] - toned[channel], toned[others.1] - toned[channel],
+                                       is: to[i][channel] - toned[channel], weight: weights[i])
+                }
+            }
+            (look.red, look.green, look.blue) = (mixes[0].solution, mixes[1].solution, mixes[2].solution)
+        }
+        guard look.isPlausible, rms(look) < before * 0.85 else { return nil }
+        return look
+    }
+}
+
 /// Fits the RAW decoder's starting look to the camera's own embedded preview. Some cameras' files come out of the
 /// system decoder dark or green; the camera's preview shows what they should look like as shot, so the default
 /// exposure and tint can be moved to it while the sliders stay at zero. The temperature stays the camera's own, from the
 /// file: a preview in a camera style or LUT the decoder knows nothing of would pull it far off to make up for the
-/// style's colors, turning the photo red or blue.
+/// style's colors, turning the photo red or blue. What's left, the camera's tones and colors, is a look of its own.
 nonisolated enum RawPreviewCalibration {
     /// What the preview shows that the decoder's starting point does not, added when the file is developed.
     struct Correction: Equatable, Sendable {
         var exposure: Float
         var tintOffset: Float
+        var look: RawCameraLook?
     }
 
     private static let width = 32, height = 48
@@ -53,13 +168,19 @@ nonisolated enum RawPreviewCalibration {
         guard let base = residual(exposure, tint) else { return nil }
         let baseCost = cost(base)
         let baseRMS = sqrt(baseCost / Double(count))
-        // A normal file already looks like its camera's preview; only correct one that doesn't.
-        guard baseRMS > 0.06 else { return nil }
         // A photo taken in black and white or sepia keeps its colors in the RAW: moved to that preview, the tint
         // would color them. Color previews hold at least three quarters of the RAW's own; a gray scene has too
         // few to tell by.
         let variety = colorVariety(zip(base, target).map { $0 + $1 })
         guard variety < 0.01 || colorVariety(target) > variety * 0.5 else { return nil }
+        /// With the look for what the exposure and tint leave of the difference.
+        func correction(exposure: Float, tint: Float, leaving residual: [Double]) -> Correction? {
+            let look = RawCameraLook.fit(zip(residual, target).map { $0 + $1 }, to: target)
+            guard look != nil || exposure != 0 || tint != 0 else { return nil }
+            return Correction(exposure: exposure, tintOffset: tint, look: look)
+        }
+        // A normal file is exposed about as its camera's preview; only move one that isn't.
+        guard baseRMS > 0.06 else { return correction(exposure: 0, tint: 0, leaving: base) }
         var current = base
         var currentCost = baseCost
         let exposureStep: Float = 0.35, tintStep: Float = 12
@@ -92,10 +213,11 @@ nonisolated enum RawPreviewCalibration {
             if sqrt(currentCost / Double(count)) < 0.008 { break }
         }
         let bestRMS = sqrt(currentCost / Double(count))
-        guard bestRMS < baseRMS * 0.7, bestRMS < 0.16 else { return nil }
-        let correction = Correction(exposure: exposure - settings.exposure, tintOffset: tint - settings.tint)
-        guard abs(correction.exposure) > 0.05 || abs(correction.tintOffset) > 3 else { return nil }
-        return correction
+        let moreExposure = exposure - settings.exposure, moreTint = tint - settings.tint
+        guard bestRMS < baseRMS * 0.7, bestRMS < 0.16, abs(moreExposure) > 0.05 || abs(moreTint) > 3 else {
+            return correction(exposure: 0, tint: 0, leaving: base)
+        }
+        return correction(exposure: moreExposure, tint: moreTint, leaving: current)
     }
 
     /// How much red and blue vary among pixels of about the same green: nothing in black and white, next to nothing in a
@@ -120,8 +242,11 @@ nonisolated enum RawPreviewCalibration {
     private static func pixels(of image: CIImage, context: CIContext) -> [Double] {
         let extent = image.extent
         guard extent.width > 0, extent.height > 0 else { return [] }
-        let scaled = image.transformed(by: CGAffineTransform(scaleX: CGFloat(width) / extent.width,
-                                                              y: CGFloat(height) / extent.height))
+        // Each value from all the pixels it stands for: fine detail picked out by the odd pixel differs between the two.
+        let scale = CGFloat(height) / extent.height
+        let scaled = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)).clampedToExtent()
+            .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale,
+                                                                   kCIInputAspectRatioKey: CGFloat(width) / extent.width / scale])
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         context.render(scaled, toBitmap: &bytes, rowBytes: width * 4, bounds: bounds, format: .RGBA8,
